@@ -25,8 +25,13 @@
 - `vite preview` 跟随构建 base（修复默认构建下 `pnpm preview` 资源 404）；开发服务器仍为 `/`。
 - 中英文 README 新增「自动部署」小节与 `VITE_BASE` 配置表；开发手册同步版本与分发方式。
 
+### Fixed
+
+- `.github/workflows/ci.yml`：bench 步骤参数 `pnpm bench -- --no-write` 改为 `pnpm bench --no-write`（前者会把 `--` 原样传给 CLI 导致失败；此前的 CI 运行因此报错）。
+
 ### Verified
 
+- 线上 GitHub Pages（<https://ntars.github.io/chartear/>，v1.0.0-alpha.3）：示例图 5/5 点、置信度 95%、OCR 三个资源 200、Service Worker 作用域 `/chartear/`、零页面错误；推送 `main` 自动触发 `Deploy Pages` 成功。
 - 本地模拟 GitHub Pages 子路径（`http://127.0.0.1:5200/chartear/`）与 EdgeOne 根路径（`http://127.0.0.1:5201/`）：示例图 5/5 点、置信度 95%、OCR 资源 200、Service Worker 作用域分别为 `/chartear/` 与 `/`、零页面错误。
 - 11 个测试文件 37 条测试通过；单文件 165.21 kB（gzip 55.27 kB）、PWA 预缓存 8 项 161.70 KiB 不变。
 
