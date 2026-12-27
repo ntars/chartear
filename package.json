@@ -3,7 +3,7 @@
   "version": "1.0.0-alpha.0",
   "private": true,
   "type": "module",
-  "description": "听图 ChartEar — 面向视障用户的纯浏览器图表转译与自我验证系统",
+  "description": "听图 ChartEar — 纯浏览器图表阅读器：面向视障用户的图表转译与自我验证系统",
   "license": "MIT",
   "packageManager": "pnpm@12.31.0",
   "engines": {
@@ -20,6 +20,7 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "demo:ir": "tsx scripts/demo-ir.ts",
     "bench": "pnpm --filter @chartear/bench bench"
   },
   "devDependencies": {
