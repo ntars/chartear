@@ -1,46 +1,63 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import { CHART_IR_VERSION, type ChartIR } from "@chartear/ir";
-import { detectTier } from "@chartear/extract-vlm";
-import { answer, overview, point } from "@chartear/narrate";
+import { CHART_IR_VERSION } from "@chartear/ir";
 import {
-  createAudioEngine,
-  createExplorer,
-  type AudioEngine,
-  type Explorer,
-} from "@chartear/media";
+  VLM_DEFAULT_REMOTE_HOST,
+  describeChart,
+  detectTier,
+  loadWebGpuVlm,
+  type VlmBackend,
+} from "@chartear/extract-vlm";
+import { overview } from "@chartear/narrate";
+import { createAudioEngine, type AudioEngine } from "@chartear/media";
+import { ChartReadError, analyzeChart, enrichWithVlm } from "./pipeline";
 import { downloadText, exportHtml, exportJson } from "./export";
-import { analyzeChart, type AnalyzeTimings } from "./pipeline";
+import {
+  clearRecent,
+  listRecent,
+  makeRecentRecord,
+  saveRecent,
+  type RecentRecord,
+} from "./history";
 import { loadSettings, normalizeSettings, saveSettings, type Settings } from "./settings";
-import { loadSampleImage, pickChartImage } from "./ui/upload";
+import type { ChartState, ReadingMode } from "./types";
+import { loadBitmapFromDataUrl, loadSampleImage, makeThumbnail, pickChartImage } from "./ui/upload";
+import { ExplorePanel } from "./ui/ExplorePanel";
+import { AskPanel } from "./ui/AskPanel";
+import { VerifyPanel } from "./ui/VerifyPanel";
+import { SettingsPanel } from "./ui/SettingsPanel";
+import { HistoryPanel } from "./ui/HistoryPanel";
+import { Tutorial } from "./ui/Tutorial";
 
-interface ChartState {
-  ir: ChartIR;
-  bitmap: ImageBitmap;
-  timings: AnalyzeTimings;
-  ocrError?: string;
+const TUTORIAL_KEY = "chartear.tutorial.v1";
+
+const MODES: { id: ReadingMode; label: string; intro: string }[] = [
+  { id: "overview", label: "概览", intro: "概览模式。可以再听一遍整张图的摘要。" },
+  { id: "explore", label: "探索", intro: "探索模式。在图上滑动，停住听数字，轻点钉住。" },
+  { id: "ask", label: "提问", intro: "提问模式。点预设问题，或直接输入、语音提问。" },
+  { id: "verify", label: "核验", intro: "核验模式。这里列出不确定之处和核验规则。" },
+];
+
+const SAMPLES: { kind: "bar" | "line" | "pie"; label: string }[] = [
+  { kind: "bar", label: "柱状图" },
+  { kind: "line", label: "折线图" },
+  { kind: "pie", label: "饼图" },
+];
+
+function tutorialDone(): boolean {
+  try {
+    return localStorage.getItem(TUTORIAL_KEY) === "done";
+  } catch {
+    return true;
+  }
 }
 
-const SOURCE_LABEL: Record<string, string> = {
-  fused: "几何+文字一致",
-  geometry: "几何测量",
-  ocr: "图上标注",
-  vlm: "模型估计",
-};
-
-const FLAG_LABEL: Record<string, string> = {
-  no_calibration: "刻度缺失",
-  label_mismatch: "标注冲突",
-  label_soft: "标注轻微不一致",
-};
-
-const PRESET_QUESTIONS = [
-  "最高是哪年",
-  "最低是哪年",
-  "一共几根",
-  "总和是多少",
-  "整体趋势",
-  "哪些不确定",
-];
+function markTutorialDone(): void {
+  try {
+    localStorage.setItem(TUTORIAL_KEY, "done");
+  } catch {
+    // 忽略存储不可用
+  }
+}
 
 export function App() {
   const [status, setStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
@@ -50,17 +67,27 @@ export function App() {
   const [transcript, setTranscript] = useState("");
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   const [pinnedIndex, setPinnedIndex] = useState<number | null>(null);
-  const [question, setQuestion] = useState("");
-  const [qaAnswer, setQaAnswer] = useState("");
+  const [mode, setMode] = useState<ReadingMode>("overview");
   const [settings, setSettings] = useState<Settings>(() => loadSettings());
   const [tier] = useState<"tier0" | "tier1">(() => detectTier());
+  const [recent, setRecent] = useState<RecentRecord[]>([]);
+  const [showTutorial, setShowTutorial] = useState<boolean>(() => !tutorialDone());
+  const [historyNote, setHistoryNote] = useState("");
+  const [audio] = useState<AudioEngine>(() => createAudioEngine());
+  const [vlmStatus, setVlmStatus] = useState<"idle" | "loading" | "ready" | "unavailable">("idle");
+  const [vlmProgress, setVlmProgress] = useState(0);
+  const [vlmReason, setVlmReason] = useState("");
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const explorerRef = useRef<Explorer | null>(null);
-  const audioRef = useRef<AudioEngine | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const lastBitmapRef = useRef<ImageBitmap | null>(null);
+  const runIdRef = useRef(0);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  const touchRef = useRef<{ x: number; y: number } | null>(null);
+  const vlmBackendRef = useRef<VlmBackend | null>(null);
+  const vlmAbortRef = useRef<AbortController | null>(null);
+  const vlmAttemptedRef = useRef<Set<string>>(new Set());
 
   const updateSettings = useCallback((patch: Partial<Settings>) => {
     setSettings((prev) => {
@@ -72,21 +99,141 @@ export function App() {
 
   const stopSpeaking = useCallback(() => {
     if (typeof speechSynthesis !== "undefined") speechSynthesis.cancel();
-    audioRef.current?.silence?.();
+    audio.duck?.(false);
+    audio.silence?.();
+  }, [audio]);
+
+  const speak = useCallback(
+    (text: string) => {
+      setTranscript(text);
+      const current = settingsRef.current;
+      // 读屏接管模式：只写进 aria-live 状态区，由读屏朗读，不再叠系统 TTS
+      if (current.voiceChannel !== "system-tts") return;
+      if (
+        typeof speechSynthesis === "undefined" ||
+        typeof SpeechSynthesisUtterance === "undefined"
+      ) {
+        return;
+      }
+      speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.lang = "zh-CN";
+      utter.rate = current.speechRate;
+      utter.onstart = () => audio.duck?.(true);
+      utter.onend = () => audio.duck?.(false);
+      utter.onerror = () => audio.duck?.(false);
+      speechSynthesis.speak(utter);
+    },
+    [audio],
+  );
+
+  const announce = useCallback((text: string) => {
+    setTranscript(text);
   }, []);
 
-  const speak = useCallback((text: string) => {
-    setTranscript(text);
-    if (typeof speechSynthesis === "undefined") return;
-    speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(text);
-    utter.lang = "zh-CN";
-    utter.rate = settingsRef.current.speechRate;
-    speechSynthesis.speak(utter);
+  const refreshRecent = useCallback(async () => {
+    setRecent(await listRecent());
   }, []);
+
+  useEffect(() => {
+    void refreshRecent();
+  }, [refreshRecent]);
+
+  const startVlmLoad = useCallback(async () => {
+    if (vlmBackendRef.current || vlmAbortRef.current) return;
+    let host = VLM_DEFAULT_REMOTE_HOST;
+    try {
+      const override = localStorage.getItem("chartear.vlmHost");
+      if (override) host = override;
+    } catch {
+      // 忽略存储不可用
+    }
+    const envHost = import.meta.env.VITE_VLM_HOST;
+    if (envHost) host = envHost;
+    const controller = new AbortController();
+    vlmAbortRef.current = controller;
+    setVlmStatus("loading");
+    setVlmProgress(0);
+    setVlmReason("");
+    const res = await loadWebGpuVlm({
+      remoteHost: host,
+      signal: controller.signal,
+      onProgress: (p) => {
+        if (!controller.signal.aborted) setVlmProgress(p.progress);
+      },
+    });
+    if (vlmAbortRef.current === controller) vlmAbortRef.current = null;
+    if (controller.signal.aborted) {
+      setVlmStatus("idle");
+      return;
+    }
+    if (res.status === "ready") {
+      vlmBackendRef.current = res.backend;
+      setVlmProgress(1);
+      setVlmStatus("ready");
+    } else {
+      setVlmReason(res.reason);
+      setVlmStatus("unavailable");
+    }
+  }, []);
+
+  // 首次出结果后后台懒加载增强模型（不阻塞 Tier 0 首屏）；仅基础模式或非 Tier 1 设备不加载
+  useEffect(() => {
+    if (tier !== "tier1" || settings.basicOnly || !chart || vlmStatus !== "idle") return;
+    void startVlmLoad();
+  }, [chart, tier, settings.basicOnly, vlmStatus, startVlmLoad]);
+
+  // 切到仅基础模式时取消正在进行的下载
+  useEffect(() => {
+    if (!settings.basicOnly) return;
+    const controller = vlmAbortRef.current;
+    if (!controller) return;
+    vlmAbortRef.current = null;
+    controller.abort();
+    setVlmStatus("idle");
+    setVlmProgress(0);
+  }, [settings.basicOnly]);
+
+  // 模型就绪后对当前图做一次 C 路只补缺增强（不覆盖几何/OCR 读数）
+  useEffect(() => {
+    if (vlmStatus !== "ready" || settings.basicOnly || !chart) return;
+    const backend = vlmBackendRef.current;
+    if (!backend || vlmAttemptedRef.current.has(chart.ir.id)) return;
+    vlmAttemptedRef.current.add(chart.ir.id);
+    let cancelled = false;
+    const { bitmap, ir } = chart;
+    void (async () => {
+      const vlm = await describeChart(bitmap, { id: backend.id, backend });
+      if (cancelled) return;
+      if (!vlm.title && !vlm.axisSemantics && vlm.readings.length === 0) return;
+      const enriched = enrichWithVlm(ir, vlm);
+      if (!enriched) return;
+      setChart((prev) => (prev && prev.ir.id === ir.id ? { ...prev, ir: enriched } : prev));
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [vlmStatus, settings.basicOnly, chart]);
+
+  useEffect(
+    () => () => {
+      abortRef.current?.abort();
+      vlmAbortRef.current?.abort();
+      audio.stop();
+      if (typeof speechSynthesis !== "undefined") speechSynthesis.cancel();
+    },
+    [audio],
+  );
 
   const runPipeline = useCallback(
     async (bitmap: ImageBitmap) => {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      const runId = runIdRef.current + 1;
+      runIdRef.current = runId;
+      lastBitmapRef.current = bitmap;
+
       stopSpeaking();
       setStatus("loading");
       setError(null);
@@ -94,35 +241,74 @@ export function App() {
       setChart(null);
       setPinnedIndex(null);
       setHoverIndex(null);
-      setQaAnswer("");
+      setMode("overview");
       setTranscript("正在看这张图…");
+      speak("正在看这张图");
       try {
         const result = await analyzeChart(bitmap, {
           assetBase: `${import.meta.env.BASE_URL}ocr`,
-          onProgress: (p, s) => setProgress(`${s} ${Math.round(p * 100)}%`),
+          signal: controller.signal,
+          onProgress: (p, s) => {
+            if (runIdRef.current === runId) setProgress(`${s} ${Math.round(p * 100)}%`);
+          },
         });
+        if (runIdRef.current !== runId) return;
         setChart({ ...result, bitmap });
         setStatus("ready");
+        setMode("overview");
         speak(overview(result.ir));
+        void (async () => {
+          const thumbnail = await makeThumbnail(bitmap);
+          const record = makeRecentRecord(result.ir, thumbnail);
+          await saveRecent(record);
+          if (runIdRef.current === runId) await refreshRecent();
+        })();
       } catch (err) {
+        if (runIdRef.current !== runId) return;
+        if (err instanceof ChartReadError && err.code === "aborted") return;
+        if (err instanceof Error && err.name === "AbortError") return;
         const message = err instanceof Error ? err.message : String(err);
         setError(message);
         setStatus("error");
-        setTranscript("");
+        speak(message);
       }
     },
-    [speak, stopSpeaking],
+    [refreshRecent, speak, stopSpeaking],
   );
 
-  const onPickSample = useCallback(async () => {
-    try {
-      const bitmap = await loadSampleImage(`${import.meta.env.BASE_URL}samples/bar.svg`);
-      await runPipeline(bitmap);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-      setStatus("error");
-    }
-  }, [runPipeline]);
+  const cancelAnalysis = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    runIdRef.current += 1;
+    stopSpeaking();
+    setStatus("idle");
+    setProgress("");
+    setError(null);
+    setTranscript("已取消");
+  }, [stopSpeaking]);
+
+  const dismissTutorial = useCallback(() => {
+    markTutorialDone();
+    setShowTutorial(false);
+  }, []);
+
+  const onPickSample = useCallback(
+    async (kind: "bar" | "line" | "pie") => {
+      try {
+        const bitmap = await loadSampleImage(`${import.meta.env.BASE_URL}samples/${kind}.svg`);
+        await runPipeline(bitmap);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        setStatus("error");
+      }
+    },
+    [runPipeline],
+  );
+
+  const onTrySample = useCallback(() => {
+    dismissTutorial();
+    void onPickSample("bar");
+  }, [dismissTutorial, onPickSample]);
 
   const onFileChange = useCallback(
     async (ev: Event) => {
@@ -141,56 +327,71 @@ export function App() {
     [runPipeline],
   );
 
-  // 画图 + 挂载探索器
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!chart || !canvas) return;
-    canvas.width = chart.bitmap.width;
-    canvas.height = chart.bitmap.height;
-    const ctx = canvas.getContext("2d");
-    if (ctx) {
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(chart.bitmap, 0, 0);
-    }
-    if (!audioRef.current) audioRef.current = createAudioEngine();
-    const explorer = createExplorer(canvas, chart.ir, {
-      audio: audioRef.current,
-      dwellMs: settings.dwellMs,
-      callbacks: {
-        onSpeak: (text) => speak(text),
-        onHover: (info) => setHoverIndex(info.pointIndex),
-        onPin: (info) => setPinnedIndex(info ? info.pointIndex : null),
-        onBoundary: () => setTranscript("到边了"),
-      },
-      describePoint: (seriesIndex, pointIndex) => point(chart.ir, seriesIndex, pointIndex),
-    });
-    explorerRef.current = explorer;
-    return () => {
-      explorer.destroy();
-      explorerRef.current = null;
-    };
-  }, [chart, speak, settings.dwellMs]);
+  const onRetry = useCallback(() => {
+    const bitmap = lastBitmapRef.current;
+    if (bitmap) void runPipeline(bitmap);
+  }, [runPipeline]);
 
-  useEffect(() => {
-    return () => {
-      audioRef.current?.stop();
-      audioRef.current = null;
-      if (typeof speechSynthesis !== "undefined") speechSynthesis.cancel();
-    };
-  }, []);
-
-  const ask = useCallback(
-    (q: string) => {
-      if (!chart) return;
-      const text = q.trim();
-      if (!text) return;
-      const result = answer(chart.ir, text);
-      setQuestion(text);
-      setQaAnswer(result.text);
-      speak(result.text);
+  const switchMode = useCallback(
+    (next: ReadingMode) => {
+      setMode(next);
+      const info = MODES.find((m) => m.id === next);
+      if (info) speak(info.intro);
     },
-    [chart, speak],
+    [speak],
+  );
+
+  const cycleMode = useCallback(
+    (delta: number) => {
+      const index = MODES.findIndex((m) => m.id === mode);
+      const next = MODES[(index + delta + MODES.length) % MODES.length]!;
+      switchMode(next.id);
+    },
+    [mode, switchMode],
+  );
+
+  const onModeTabKeyDown = useCallback(
+    (ev: KeyboardEvent, index: number) => {
+      let nextIndex = -1;
+      if (ev.key === "ArrowRight") nextIndex = (index + 1) % MODES.length;
+      else if (ev.key === "ArrowLeft") nextIndex = (index - 1 + MODES.length) % MODES.length;
+      else if (ev.key === "Home") nextIndex = 0;
+      else if (ev.key === "End") nextIndex = MODES.length - 1;
+      if (nextIndex < 0) return;
+      ev.preventDefault();
+      const next = MODES[nextIndex]!;
+      switchMode(next.id);
+      document.getElementById(`mode-${next.id}`)?.focus();
+    },
+    [switchMode],
+  );
+
+  const openRecent = useCallback(
+    async (record: RecentRecord) => {
+      abortRef.current?.abort();
+      runIdRef.current += 1;
+      stopSpeaking();
+      setError(null);
+      const bitmap = await loadBitmapFromDataUrl(record.thumbnail);
+      if (!bitmap) {
+        setError("这条历史记录的缩略图读不出来，请重新上传原图。");
+        setStatus("error");
+        return;
+      }
+      lastBitmapRef.current = bitmap;
+      setChart({
+        ir: record.ir,
+        bitmap,
+        timings: { geoMs: 0, ocrMs: 0, fuseMs: 0, totalMs: 0 },
+        fromHistory: true,
+      });
+      setStatus("ready");
+      setMode("overview");
+      setPinnedIndex(null);
+      setHoverIndex(null);
+      speak(overview(record.ir));
+    },
+    [speak, stopSpeaking],
   );
 
   const handleExportJson = useCallback(() => {
@@ -200,15 +401,85 @@ export function App() {
 
   const handleExportHtml = useCallback(() => {
     if (!chart) return;
-    downloadText("chartear-report.html", exportHtml(chart.ir), "text/html;charset=utf-8");
+    downloadText(
+      "chartear-report.html",
+      exportHtml(chart.ir, { version: __APP_VERSION__, generatedAt: new Date() }),
+      "text/html;charset=utf-8",
+    );
   }, [chart]);
 
+  const handleReplayOverview = useCallback(() => {
+    if (chart) speak(overview(chart.ir));
+  }, [chart, speak]);
+
+  const handleClearHistory = useCallback(() => {
+    void (async () => {
+      const count = recent.length;
+      await clearRecent();
+      await refreshRecent();
+      setHistoryNote(count > 0 ? `已清空 ${count} 条历史记录。` : "历史记录本来就是空的。");
+      speak("历史记录已清空");
+    })();
+  }, [recent.length, refreshRecent, speak]);
+
+  const handleReplayTutorial = useCallback(() => {
+    setShowTutorial(true);
+    document.getElementById("tutorial")?.scrollIntoView({ block: "nearest" });
+    speak("已打开 30 秒教程。");
+  }, [speak]);
+
+  const onTouchStart = useCallback((ev: Event) => {
+    const e = ev as unknown as TouchEvent;
+    if (e.touches.length === 2) {
+      const a = e.touches[0]!;
+      const b = e.touches[1]!;
+      touchRef.current = { x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 };
+    } else {
+      touchRef.current = null;
+    }
+  }, []);
+
+  const onTouchEnd = useCallback(
+    (ev: Event) => {
+      const e = ev as unknown as TouchEvent;
+      const start = touchRef.current;
+      if (!start) return;
+      if (e.touches.length > 0) return;
+      touchRef.current = null;
+      const touch = e.changedTouches[0];
+      if (!touch) return;
+      const dx = touch.clientX - start.x;
+      const dy = touch.clientY - start.y;
+      if (Math.abs(dx) >= 60 && Math.abs(dx) > Math.abs(dy)) {
+        cycleMode(dx < 0 ? 1 : -1);
+      } else if (dy >= 60 && Math.abs(dy) > Math.abs(dx)) {
+        document.getElementById("recent-panel")?.scrollIntoView({ block: "start" });
+        announce("已跳到最近记录。");
+      }
+    },
+    [announce, cycleMode],
+  );
+
+  const effectiveTier =
+    settings.basicOnly || tier !== "tier1" || vlmStatus !== "ready" ? "tier0" : "tier1";
+  const vlmNote = settings.basicOnly
+    ? undefined
+    : vlmStatus === "loading"
+      ? `增强模型下载中 ${Math.round(vlmProgress * 100)}%（不影响基础功能）`
+      : vlmStatus === "ready"
+        ? "增强模型已就绪（只补缺，不覆盖基础读数）"
+        : vlmStatus === "unavailable" && vlmReason
+          ? `增强模型不可用：${vlmReason}，保持基础模式`
+          : undefined;
   const report = chart?.ir.verification;
-  const points = chart?.ir.series[0]?.points ?? [];
-  const effectiveTier = settings.basicOnly ? "tier0" : tier;
 
   return (
-    <main class="app" aria-labelledby="app-title">
+    <main
+      class="app"
+      aria-labelledby="app-title"
+      onTouchStart={onTouchStart}
+      onTouchEnd={onTouchEnd}
+    >
       <header class="hero">
         <h1 id="app-title">
           听图 <span lang="en">ChartEar</span>
@@ -216,6 +487,8 @@ export function App() {
         <p class="tagline">图表的屏幕阅读器：可听、可摸、可问、可核验。</p>
         <p class="privacy">所有识别都在你的浏览器里完成；图片不上传、不保存、不用于训练。</p>
       </header>
+
+      {showTutorial && <Tutorial onDismiss={dismissTutorial} onTrySample={onTrySample} />}
 
       <section class="actions" aria-labelledby="actions-title">
         <h2 id="actions-title">{chart ? "换一张图" : "开始"}</h2>
@@ -228,14 +501,19 @@ export function App() {
           >
             拍照 / 上传图表
           </button>
-          <button
-            type="button"
-            class="action"
-            disabled={status === "loading"}
-            onClick={() => void onPickSample()}
-          >
-            听示例图（柱状图）
-          </button>
+          <div class="sample-row" role="group" aria-label="示例图">
+            {SAMPLES.map((s) => (
+              <button
+                key={s.kind}
+                type="button"
+                class="action"
+                disabled={status === "loading"}
+                onClick={() => void onPickSample(s.kind)}
+              >
+                示例{s.label}
+              </button>
+            ))}
+          </div>
         </div>
         <input
           ref={fileInputRef}
@@ -247,236 +525,162 @@ export function App() {
           onChange={(ev) => void onFileChange(ev)}
         />
         <p class="note">
-          当前演示版：柱状图 Tier 0 全链路（几何 + OCR + 融合 + 核验 + 播报 + 探索 +
-          规则问答）。折线图、饼图在 W2 计划中。
+          支持柱状图、折线图、饼图：几何 + 文字识别 + 融合核验 + 语音播报 + 触摸/键盘探索 +
+          规则问答，全部在浏览器内完成。
         </p>
       </section>
 
       {status === "loading" && (
-        <p class="loading" role="status" aria-live="polite">
-          正在看这张图… {progress}
-        </p>
+        <div class="loading" role="status" aria-live="polite">
+          <span>正在看这张图… {progress}</span>
+          <button type="button" class="action small" onClick={cancelAnalysis}>
+            取消
+          </button>
+        </div>
       )}
-      {error && (
-        <p class="error" role="alert">
-          {error}
-        </p>
+
+      {status === "error" && error && (
+        <div class="error-box" role="alert">
+          <p class="error-message">{error}</p>
+          <div class="toolbar">
+            {lastBitmapRef.current && (
+              <button type="button" class="action small" onClick={onRetry}>
+                重试
+              </button>
+            )}
+            <button
+              type="button"
+              class="action small"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              换一张
+            </button>
+            <button type="button" class="action small" onClick={() => void onPickSample("bar")}>
+              听示例（柱状图）
+            </button>
+          </div>
+        </div>
       )}
 
       {chart && report && (
-        <>
-          <section class="panel result" aria-labelledby="result-title">
-            <h2 id="result-title">识别结果</h2>
-            <p class="hint" id="explore-hint">
-              在图上滑动手指或鼠标：音高随数值变化，声像随左右位置变化；停住 {settings.dwellMs}{" "}
-              毫秒读出该点；轻点钉住。键盘可用方向键选点、空格朗读。
-            </p>
-            <div class="canvas-wrap">
-              <canvas
-                ref={canvasRef}
-                class="chart-canvas"
-                tabIndex={0}
-                role="application"
-                aria-label="图表探索区域：用方向键在点之间移动，空格朗读当前点"
-                aria-describedby="explore-hint"
-              />
-            </div>
-            <div class="toolbar">
-              <button type="button" class="action small" onClick={() => speak(overview(chart.ir))}>
-                重听概览
+        <div class="result-shell">
+          <nav class="mode-bar" role="tablist" aria-label="阅读模式">
+            {MODES.map((m, index) => (
+              <button
+                key={m.id}
+                id={`mode-${m.id}`}
+                type="button"
+                role="tab"
+                class={`mode-tab ${mode === m.id ? "active" : ""}`}
+                aria-selected={mode === m.id}
+                aria-controls={`${m.id}-panel`}
+                tabIndex={mode === m.id ? 0 : -1}
+                onClick={() => switchMode(m.id)}
+                onKeyDown={(ev) => onModeTabKeyDown(ev as unknown as KeyboardEvent, index)}
+              >
+                {m.label}
               </button>
-              <button type="button" class="action small" onClick={stopSpeaking}>
-                停止朗读
-              </button>
-              <button type="button" class="action small" onClick={handleExportJson}>
-                导出 JSON
-              </button>
-              <button type="button" class="action small" onClick={handleExportHtml}>
-                导出 HTML 报告
-              </button>
-            </div>
-            <p class="transcript" role="status" aria-live="polite">
-              {transcript || "（还没有播报）"}
-            </p>
-            <p class="meta-line">
-              总耗时 {chart.timings.totalMs} ms（几何 {chart.timings.geoMs} ms · OCR{" "}
-              {chart.timings.ocrMs} ms · 融合核验 {chart.timings.fuseMs} ms） · 当前：
-              {pinnedIndex !== null
-                ? `已钉住第 ${pinnedIndex + 1} 根`
-                : hoverIndex !== null
-                  ? `第 ${hoverIndex + 1} 根`
-                  : "无"}
-              {pinnedIndex !== null ? "（再点一次取消钉住）" : ""}
-            </p>
-            {chart.ocrError && (
-              <p class="note warn">
-                文字识别未完成：{chart.ocrError}（已降级为仅几何，数值可能缺失）
-              </p>
-            )}
-          </section>
+            ))}
+          </nav>
 
-          <section class="panel" aria-labelledby="verify-title">
-            <h2 id="verify-title">
-              自我核验
-              <span class={`badge ${report.status}`}>
-                {report.status === "pass"
-                  ? "通过"
-                  : report.status === "warn"
-                    ? "有不确定"
-                    : "有冲突"}
-              </span>
-            </h2>
-            <p class="confidence">
-              整体置信度 <strong>{Math.round(report.overallConfidence * 100)}%</strong>
-              <span class="muted">
-                {report.overallConfidence >= 0.85
-                  ? "（很有把握）"
-                  : report.overallConfidence >= 0.6
-                    ? "（大致可靠）"
-                    : report.overallConfidence >= 0.45
-                      ? "（把握不大）"
-                      : "（只作参考，建议换图）"}
-              </span>
-            </p>
-            {report.conflicts.length > 0 && (
-              <ul class="conflict-list">
-                {report.conflicts.map((c, i) => (
-                  <li key={i}>
-                    <strong>{c.messageToUser}</strong>
-                    <span class="muted"> 处理：{c.resolution}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-            <details class="checks">
-              <summary>核验规则明细（{report.checks.length} 条）</summary>
-              <ul>
-                {report.checks.map((c) => (
-                  <li key={c.id}>
-                    <span class={`dot ${c.passed ? "ok" : "warn"}`} aria-hidden="true" />
-                    {c.passed ? "通过" : "注意"} · {c.name}：{c.detail}
-                  </li>
-                ))}
-              </ul>
-            </details>
-          </section>
-
-          <section class="panel" aria-labelledby="qa-title">
-            <h2 id="qa-title">问这张图</h2>
-            <div class="presets">
-              {PRESET_QUESTIONS.map((q) => (
-                <button key={q} type="button" class="chip" onClick={() => ask(q)}>
-                  {q}
-                </button>
-              ))}
-            </div>
-            <form
-              class="qa-form"
-              onSubmit={(ev) => {
-                ev.preventDefault();
-                ask(question);
-              }}
+          <div hidden={mode !== "overview"}>
+            <section
+              id="overview-panel"
+              class="panel"
+              role="tabpanel"
+              aria-labelledby="mode-overview"
             >
-              <input
-                type="text"
-                class="text-input"
-                value={question}
-                placeholder="例如：2022 年多少 / 2021 到 2023 涨了多少"
-                aria-label="输入你的问题"
-                onInput={(ev) => setQuestion((ev.currentTarget as HTMLInputElement).value)}
-              />
-              <button type="submit" class="action small">
-                提问
-              </button>
-            </form>
-            {qaAnswer && (
-              <p class="answer" role="status" aria-live="polite">
-                {qaAnswer}
+              <h2 id="overview-title">图表概览</h2>
+              <p class="summary">{overview(chart.ir)}</p>
+              <p class="meta-line">
+                {chart.ir.title?.text ? `标题：${chart.ir.title.text} · ` : ""}
+                整体置信度 {Math.round(report.overallConfidence * 100)}%
+                {report.conflicts.length > 0
+                  ? ` · ${report.conflicts.length} 处不确定`
+                  : " · 未发现冲突"}
               </p>
-            )}
-          </section>
+              <div class="toolbar">
+                <button type="button" class="action primary small" onClick={handleReplayOverview}>
+                  重听概览
+                </button>
+                <button type="button" class="action small" onClick={() => switchMode("explore")}>
+                  开始探索
+                </button>
+                <button type="button" class="action small" onClick={() => switchMode("ask")}>
+                  去提问
+                </button>
+                <button type="button" class="action small" onClick={() => switchMode("verify")}>
+                  听核验
+                </button>
+              </div>
+              <div class="toolbar">
+                <button type="button" class="action small" onClick={handleExportJson}>
+                  导出 JSON
+                </button>
+                <button type="button" class="action small" onClick={handleExportHtml}>
+                  导出 HTML 报告
+                </button>
+              </div>
+            </section>
+          </div>
 
-          <section class="panel" aria-labelledby="data-title">
-            <h2 id="data-title">逐点数据</h2>
-            <div class="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>#</th>
-                    <th>标签</th>
-                    <th>数值</th>
-                    <th>置信度</th>
-                    <th>来源</th>
-                    <th>标记</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {points.map((p) => (
-                    <tr key={p.index} class={p.index === hoverIndex ? "hover" : ""}>
-                      <td>{p.index + 1}</td>
-                      <td>{p.label ?? "—"}</td>
-                      <td>{p.value === null ? "—" : p.value}</td>
-                      <td>{Math.round(p.confidence * 100)}%</td>
-                      <td>{SOURCE_LABEL[p.source] ?? p.source}</td>
-                      <td>{p.flags?.map((f) => FLAG_LABEL[f] ?? f).join("、") ?? "—"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        </>
+          <div hidden={mode !== "explore"}>
+            <ExplorePanel
+              chart={chart}
+              settings={settings}
+              audio={audio}
+              transcript={transcript}
+              hoverIndex={hoverIndex}
+              pinnedIndex={pinnedIndex}
+              onSpeak={speak}
+              onStopSpeaking={stopSpeaking}
+              onReplayOverview={handleReplayOverview}
+              onExportJson={handleExportJson}
+              onExportHtml={handleExportHtml}
+              onHoverChange={setHoverIndex}
+              onPinChange={setPinnedIndex}
+              onBoundaryText={() => announce("到边了")}
+            />
+          </div>
+
+          <div hidden={mode !== "ask"}>
+            <AskPanel
+              key={`${chart.ir.id}-ask`}
+              ir={chart.ir}
+              pinnedIndex={pinnedIndex}
+              onSpeak={speak}
+            />
+          </div>
+
+          <div hidden={mode !== "verify"}>
+            <VerifyPanel
+              ir={chart.ir}
+              onSpeak={speak}
+              onExportJson={handleExportJson}
+              onExportHtml={handleExportHtml}
+            />
+          </div>
+        </div>
       )}
 
-      <section class="panel settings" aria-labelledby="settings-title">
-        <h2 id="settings-title">设置</h2>
-        <p class="note">设置只保存在本机浏览器，刷新后仍然生效。</p>
-        <div class="setting-row">
-          <label htmlFor="setting-rate">朗读语速：{settings.speechRate.toFixed(2)} 倍</label>
-          <input
-            id="setting-rate"
-            type="range"
-            min="0.8"
-            max="2"
-            step="0.05"
-            value={settings.speechRate}
-            onInput={(ev) =>
-              updateSettings({ speechRate: Number((ev.currentTarget as HTMLInputElement).value) })
-            }
-          />
-        </div>
-        <div class="setting-row">
-          <label htmlFor="setting-dwell">停住朗读延迟：{settings.dwellMs} 毫秒</label>
-          <input
-            id="setting-dwell"
-            type="range"
-            min="300"
-            max="800"
-            step="50"
-            value={settings.dwellMs}
-            onInput={(ev) =>
-              updateSettings({ dwellMs: Number((ev.currentTarget as HTMLInputElement).value) })
-            }
-          />
-        </div>
-        <label class="setting-check">
-          <input
-            type="checkbox"
-            checked={settings.basicOnly}
-            onChange={(ev) =>
-              updateSettings({ basicOnly: (ev.currentTarget as HTMLInputElement).checked })
-            }
-          />
-          仅基础模式（不加载增强模型，始终走 Tier 0）
-        </label>
-        <p class="note">
-          当前档位：
-          {effectiveTier === "tier1"
-            ? "Tier 1 可探测（增强模型尚未接入，仍按 Tier 0 工作）"
-            : "Tier 0（基础）"}
-          。
+      <HistoryPanel records={recent} onOpen={(record) => void openRecent(record)} />
+
+      {historyNote && (
+        <p class="note" role="status" aria-live="polite">
+          {historyNote}
         </p>
-      </section>
+      )}
+
+      <SettingsPanel
+        settings={settings}
+        tier={tier}
+        effectiveTier={effectiveTier}
+        vlmNote={vlmNote}
+        historyCount={recent.length}
+        onChange={updateSettings}
+        onClearHistory={handleClearHistory}
+        onReplayTutorial={handleReplayTutorial}
+      />
 
       <footer class="meta">
         <span>v{__APP_VERSION__}</span>

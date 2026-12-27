@@ -25,11 +25,65 @@ const RULE_NAMES: Record<RuleId, string> = {
   no_calibration: "刻度可用",
 };
 
-function parseLabel(text: string | undefined): number | null {
+interface Tolerances {
+  /** value_agree 硬阈值（柱/折线为相对误差，饼为百分点）。 */
+  hard: number;
+  /** data_label_agree 软阈值。 */
+  soft: number;
+}
+
+/** 手册 §14.1：柱 ≤5%、折线 ≤8%、饼 ≤5 个百分点；标签一致统一 ≤2%（饼为 2 个百分点）。 */
+export function tolerancesFor(chartType: ChartIR["chartType"]): Tolerances {
+  if (chartType === "line") return { hard: 0.08, soft: 0.02 };
+  if (chartType === "pie") return { hard: 5, soft: 2 };
+  return { hard: 0.05, soft: 0.02 };
+}
+
+const FULLWIDTH_DIGITS: Record<string, string> = {
+  "０": "0",
+  "１": "1",
+  "２": "2",
+  "３": "3",
+  "４": "4",
+  "５": "5",
+  "６": "6",
+  "７": "7",
+  "８": "8",
+  "９": "9",
+  "．": ".",
+  "，": ",",
+  "％": "%",
+};
+
+function normalizeText(text: string): string {
+  return Array.from(text)
+    .map((ch) => FULLWIDTH_DIGITS[ch] ?? ch)
+    .join("");
+}
+
+/** 解析图上标签中的读数：饼图取百分比（「研发 40%」→ 40），其余取第一个数字。 */
+export function parseValueText(
+  text: string | undefined,
+  chartType: ChartIR["chartType"],
+): number | null {
   if (!text) return null;
-  const s = text.replace(/,/g, "").replace(/\s+/g, "");
-  const m = /^-?\d+(\.\d+)?$/.exec(s);
-  return m ? Number(s) : null;
+  const s = normalizeText(text).replace(/,/g, "");
+  if (chartType === "pie") {
+    const pct = /(-?\d+(?:\.\d+)?)\s*%/.exec(s);
+    if (pct) return Number(pct[1]);
+  }
+  const m = /-?\d+(?:\.\d+)?/.exec(s);
+  return m ? Number(m[0]) : null;
+}
+
+/** 数值比较差异：饼用绝对百分点差，其余用相对误差。 */
+export function difference(
+  predicted: number,
+  label: number,
+  chartType: ChartIR["chartType"],
+): number {
+  if (chartType === "pie") return Math.abs(predicted - label);
+  return Math.abs(predicted - label) / Math.max(Math.abs(label), Math.abs(predicted), 1e-6);
 }
 
 function fitR2(points: { x: number; y: number }[]): number {
@@ -61,12 +115,32 @@ function spacingCv(values: number[]): number {
   return Math.sqrt(variance) / Math.abs(mean);
 }
 
+function round(value: number, digits = 1): number {
+  const f = 10 ** digits;
+  return Math.round(value * f) / f;
+}
+
+function fmt(value: number): string {
+  if (Number.isInteger(value)) return String(value);
+  return String(round(value, 2));
+}
+
+function pointName(ir: ChartIR, point: PointIR): string {
+  if (point.label) return point.label;
+  if (ir.chartType === "bar") return `第 ${point.index + 1} 根`;
+  if (ir.chartType === "pie") return `第 ${point.index + 1} 块`;
+  return `第 ${point.index + 1} 个点`;
+}
+
 /** 核验引擎（手册 §14）：8 条规则 + 置信度聚合，不修改数值本身。 */
 export function verify(ir: ChartIR): VerificationReport {
   const checks: CheckResult[] = [];
   const conflicts: Conflict[] = [];
   const seriesId = ir.series[0]?.id ?? "s1";
   const points: PointIR[] = ir.series.flatMap((s) => s.points);
+  const type = ir.chartType;
+  const tol = tolerancesFor(type);
+  const isPie = type === "pie";
 
   const pushCheck = (id: RuleId, passed: boolean, detail: string): void => {
     checks.push({ id, name: RULE_NAMES[id], passed, detail });
@@ -75,7 +149,9 @@ export function verify(ir: ChartIR): VerificationReport {
   // 1. axis_linear
   const yTicks = ir.yAxis?.ticks ?? [];
   const calibrated = Boolean(ir.yAxis?.calibrated) && yTicks.length >= 2;
-  if (!calibrated) {
+  if (isPie) {
+    pushCheck("axis_linear", true, "不适用：饼图按扇形角度计量");
+  } else if (!calibrated) {
     pushCheck("axis_linear", true, "无法检验：刻度未标定");
   } else {
     const pairs = yTicks.map((t) => ({
@@ -97,17 +173,22 @@ export function verify(ir: ChartIR): VerificationReport {
     }
   }
 
-  // 2. value_agree：几何 vs 图上标签（容差 5%，柱）
+  // 2. value_agree：几何 vs 图上标签（柱 5%、折线 8%、饼 5 个百分点）
   let valueFail = 0;
   let valueChecked = 0;
   for (const p of points) {
-    const labelVal = parseLabel(p.valueText);
+    const labelVal = parseValueText(p.valueText, type);
     if (p.value === null || labelVal === null) continue;
     valueChecked += 1;
-    const rel =
-      Math.abs(p.value - labelVal) / Math.max(Math.abs(labelVal), Math.abs(p.value), 1e-6);
-    if (rel > 0.05) {
+    const diff = difference(p.value, labelVal, type);
+    if (diff > tol.hard) {
       valueFail += 1;
+      const basis =
+        type === "pie"
+          ? `按扇形角度量出来是 ${fmt(p.value)}%，我更相信扇形角度。`
+          : type === "line"
+            ? `按折线位置量出来是 ${fmt(p.value)}，我更相信折线位置。`
+            : `按坐标轴量出来是 ${fmt(p.value)}，我更相信坐标轴。`;
       conflicts.push({
         target: { seriesId, pointIndex: p.index },
         kind: "value_mismatch",
@@ -115,28 +196,32 @@ export function verify(ir: ChartIR): VerificationReport {
           { path: "geometry", value: p.value },
           { path: "ocr_label", value: labelVal },
         ],
-        messageToUser: `${p.label ?? `第 ${p.index + 1} 根`}：图上标注是 ${p.valueText ?? labelVal}，按坐标轴量出来是 ${p.value}，我更相信坐标轴。`,
-        resolution: "采信几何测量值（刻度标定）；该点置信度已减半",
+        messageToUser: `${pointName(ir, p)}：图上标注是 ${p.valueText ?? labelVal}，${basis}`,
+        resolution:
+          type === "pie"
+            ? "采信几何角度；该点置信度已减半"
+            : "采信几何测量值（刻度标定）；该点置信度已减半",
       });
     }
   }
+  const hardDesc = type === "pie" ? `${tol.hard} 个百分点` : `${tol.hard * 100}%`;
   pushCheck(
     "value_agree",
     valueFail === 0,
     valueChecked === 0
       ? "无对照读数（无图上标签），跳过"
-      : `${valueChecked} 个点比对，${valueFail} 处冲突（阈值 5%）`,
+      : `${valueChecked} 个点比对，${valueFail} 处冲突（阈值 ${hardDesc}）`,
   );
 
-  // 3. data_label_agree：几何 vs 图上标签（容差 2%）
+  // 3. data_label_agree：几何 vs 图上标签（软阈值 2%，仅记录不阻断）
   let softFail = 0;
   for (const p of points) {
-    const labelVal = parseLabel(p.valueText);
+    const labelVal = parseValueText(p.valueText, type);
     if (p.value === null || labelVal === null) continue;
-    const rel =
-      Math.abs(p.value - labelVal) / Math.max(Math.abs(labelVal), Math.abs(p.value), 1e-6);
-    if (rel > 0.02 && rel <= 0.05) {
+    const diff = difference(p.value, labelVal, type);
+    if (diff > tol.soft && diff <= tol.hard) {
       softFail += 1;
+      const basis = type === "pie" ? "按扇形角度量出来的" : "按坐标轴量出来的";
       conflicts.push({
         target: { seriesId, pointIndex: p.index },
         kind: "ocr_lowconf",
@@ -144,7 +229,7 @@ export function verify(ir: ChartIR): VerificationReport {
           { path: "geometry", value: p.value },
           { path: "ocr_label", value: labelVal },
         ],
-        messageToUser: `${p.label ?? `第 ${p.index + 1} 根`}：图上标注和按坐标轴量出来的数有点对不上，我更相信坐标轴。`,
+        messageToUser: `${pointName(ir, p)}：图上标注和${basis}数有点对不上，我更相信几何读数。`,
         resolution: "采信几何测量值；标签视为低可信",
       });
     }
@@ -154,19 +239,42 @@ export function verify(ir: ChartIR): VerificationReport {
   // 4. stacked_sum：v0.1 不做堆叠
   pushCheck("stacked_sum", true, "非堆叠图，不适用");
 
-  // 5. pie_total：非饼图不适用
-  if (ir.chartType !== "pie") {
+  // 5. pie_total：扇区占比之和 100% ±2 个百分点（有图注时同时核对图注之和）
+  if (!isPie) {
     pushCheck("pie_total", true, "非饼图，不适用");
   } else {
-    const total = points.reduce((s, p) => s + (p.value ?? 0), 0);
+    let geoSum = 0;
+    let labelSum = 0;
+    let labelCount = 0;
+    for (const p of points) {
+      geoSum += p.value ?? 0;
+      const labelVal = parseValueText(p.valueText, "pie");
+      if (labelVal !== null && p.valueText && /[%％]/.test(p.valueText)) {
+        labelSum += labelVal;
+        labelCount += 1;
+      }
+    }
+    const useLabels = labelCount === points.length && labelCount > 0;
+    const total = useLabels ? labelSum : geoSum;
     const ok = Math.abs(total - 100) <= 2;
-    pushCheck("pie_total", ok, `占比合计 ${total.toFixed(1)}%`);
+    pushCheck(
+      "pie_total",
+      ok,
+      useLabels
+        ? `图注合计 ${round(total)}%（角度合计 ${round(geoSum)}%）`
+        : `角度合计 ${round(total)}%`,
+    );
     if (!ok) {
       conflicts.push({
         target: { seriesId },
         kind: "pie_sum",
-        sources: [{ path: "sum", value: total }],
-        messageToUser: "这张饼图的各块加起来不到或超过百分之百，可能有一块没读准。",
+        sources: [
+          { path: "sum", value: round(total) },
+          { path: "geometry_sum", value: round(geoSum) },
+        ],
+        messageToUser: useLabels
+          ? `这张饼图的各块标注加起来是 ${round(total)}%，不是百分之百，可能有一块没读准。`
+          : "这张饼图的各块加起来不到或超过百分之百，可能有一块没读准。",
         resolution: "保留读数并标注冲突",
       });
     }
@@ -191,15 +299,15 @@ export function verify(ir: ChartIR): VerificationReport {
   }
 
   // 7. point_count
-  const barCount = ir.series.reduce((s, x) => s + x.points.length, 0);
-  pushCheck("point_count", barCount > 0, `系列 ${ir.series.length} 个，点 ${barCount} 个`);
+  const pointCount = points.length;
+  pushCheck("point_count", pointCount > 0, `系列 ${ir.series.length} 个，点 ${pointCount} 个`);
 
-  // 8. no_calibration
-  const hasNoCalibration = !calibrated;
+  // 8. no_calibration：仅柱/折线需要纵轴刻度；饼图不需要
+  const hasNoCalibration = !isPie && !calibrated;
   pushCheck(
     "no_calibration",
     !hasNoCalibration,
-    hasNoCalibration ? "刻度缺失或不可读" : "刻度已标定",
+    isPie ? "不适用：饼图不需要纵轴刻度" : hasNoCalibration ? "刻度缺失或不可读" : "刻度已标定",
   );
   if (hasNoCalibration) {
     conflicts.push({
@@ -208,6 +316,18 @@ export function verify(ir: ChartIR): VerificationReport {
       sources: [{ path: "yAxis", value: null }],
       messageToUser: "这张图的刻度我没读全，只能做相对比较，建议换一张更清晰的图。",
       resolution: "置信度上限 0.45；数值只采用图上标签",
+    });
+  }
+
+  // 仅 VLM 读数的点（不覆盖 A/B，只作参考）
+  for (const p of points) {
+    if (p.source !== "vlm") continue;
+    conflicts.push({
+      target: { seriesId, pointIndex: p.index },
+      kind: "vlm_only",
+      sources: [{ path: "vlm", value: p.value }],
+      messageToUser: `${pointName(ir, p)}：这一点没读到刻度或标注，是模型估的，只作参考。`,
+      resolution: "仅 VLM 读数，置信度上限 0.6",
     });
   }
 

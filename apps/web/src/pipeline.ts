@@ -1,7 +1,16 @@
-import { fuseBarChart, parseChartIR, type ChartIR } from "@chartear/ir";
+import {
+  fuseBarChart,
+  fuseLineChart,
+  fusePieChart,
+  parseChartIR,
+  type ChartIR,
+  type FuseOcrItem,
+  type TextField,
+} from "@chartear/ir";
 import { extractGeometry } from "@chartear/extract-geo";
 import { parseNumberText, runOcr } from "@chartear/extract-ocr";
 import { verify } from "@chartear/verify";
+import type { VlmResult } from "@chartear/extract-vlm";
 
 export interface AnalyzeTimings {
   geoMs: number;
@@ -20,51 +29,108 @@ export interface AnalyzeResult {
 export interface AnalyzeOptions {
   assetBase: string;
   onProgress?: (progress: number, status: string) => void;
+  /** 取消信号：处理中途取消时抛出 AbortError（name === "AbortError"）。 */
+  signal?: AbortSignal;
+  /** OCR 语言包，默认由 extract-ocr 决定（eng+chi_sim，缺中文时回退 eng）。 */
+  lang?: string;
 }
 
-/** 柱状图 Tier 0 全链路：几何 + OCR 并行 → fuse → verify → Chart-IR。 */
+export type ChartReadErrorCode = "not-chart" | "unsupported" | "aborted" | "ocr";
+
+export class ChartReadError extends Error {
+  code: ChartReadErrorCode;
+  constructor(code: ChartReadErrorCode, message: string) {
+    super(message);
+    this.name = code === "aborted" ? "AbortError" : "ChartReadError";
+    this.code = code;
+  }
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new ChartReadError("aborted", "已取消");
+}
+
+/** 柱/折线/饼三类图 Tier 0 全链路：几何 + OCR 并行 → fuse → verify → Chart-IR。 */
 export async function analyzeChart(
   bitmap: ImageBitmap,
   options: AnalyzeOptions,
 ): Promise<AnalyzeResult> {
   const t0 = performance.now();
   let ocrError: string | undefined;
+  throwIfAborted(options.signal);
 
   const geoPromise = extractGeometry(bitmap);
   const ocrPromise = runOcr(bitmap, {
     assetBase: options.assetBase,
     onProgress: options.onProgress,
+    ...(options.lang ? { lang: options.lang } : {}),
   }).catch((err: unknown) => {
+    if (err instanceof Error && err.name === "AbortError") throw err;
     ocrError = err instanceof Error ? err.message : String(err);
     return { items: [] };
   });
 
   const geo = await geoPromise;
   const tGeo = performance.now();
+  throwIfAborted(options.signal);
   const ocr = await ocrPromise;
   const tOcr = performance.now();
+  throwIfAborted(options.signal);
 
-  if (geo.chartType !== "bar" || geo.bars.length < 2) {
-    throw new Error(
-      "没识别出柱状图。当前版本只支持柱状图（折线、饼图在计划中），请换一张或点示例图。",
+  if (geo.chartType === "unknown") {
+    throw new ChartReadError(
+      "not-chart",
+      "我在这张图里没找到图表（没有识别出柱状图、折线图或饼图）。请换一张更清晰的图，或点示例图听一听。",
     );
   }
 
-  const fused = fuseBarChart({
-    imageHash: `sha256:local-${bitmap.width}x${bitmap.height}-${Date.now().toString(36)}`,
-    geo: {
-      imageWidth: geo.imageWidth,
-      imageHeight: geo.imageHeight,
-      bars: geo.bars,
-      plotBox: geo.plotBox,
-    },
-    ocr: ocr.items.map((item) => ({
-      text: item.text,
-      value: parseNumberText(item.text),
-      bbox: item.bbox,
-      confidence: item.confidence,
-    })),
-  });
+  const imageHash = `local-${bitmap.width}x${bitmap.height}-${Date.now().toString(36)}`;
+  const observed: FuseOcrItem[] = ocr.items.map((item) => ({
+    text: item.text,
+    value: parseNumberText(item.text),
+    bbox: item.bbox,
+    confidence: item.confidence,
+  }));
+
+  let fused: ChartIR;
+  if (geo.chartType === "pie" && geo.pie) {
+    fused = fusePieChart({
+      imageHash,
+      geo: {
+        imageWidth: geo.imageWidth,
+        imageHeight: geo.imageHeight,
+        cx: geo.pie.cx,
+        cy: geo.pie.cy,
+        radius: geo.pie.radius,
+        slices: geo.pie.slices,
+      },
+      ocr: observed,
+    });
+  } else if (geo.chartType === "line") {
+    fused = fuseLineChart({
+      imageHash,
+      geo: {
+        imageWidth: geo.imageWidth,
+        imageHeight: geo.imageHeight,
+        plotBox: geo.plotBox,
+        points: geo.points,
+      },
+      ocr: observed,
+    });
+  } else if (geo.chartType === "bar") {
+    fused = fuseBarChart({
+      imageHash,
+      geo: {
+        imageWidth: geo.imageWidth,
+        imageHeight: geo.imageHeight,
+        bars: geo.bars,
+        plotBox: geo.plotBox,
+      },
+      ocr: observed,
+    });
+  } else {
+    throw new ChartReadError("not-chart", "我在这张图里没找到图表，请换一张或点示例图。");
+  }
 
   const report = verify(fused);
   const ir = parseChartIR({ ...fused, verification: report });
@@ -78,6 +144,82 @@ export async function analyzeChart(
       fuseMs: Math.round(tEnd - tOcr),
       totalMs: Math.round(tEnd - t0),
     },
-    ocrError,
+    ...(ocrError ? { ocrError } : {}),
   };
+}
+
+function axisLabelFromVlm(text: string): TextField {
+  return { text: text.slice(0, 40), source: "vlm", confidence: 0.5 };
+}
+
+function unitFromAxisText(text: string): string | null {
+  const match = /[（(]([^（）()]{1,8})[）)]\s*$/.exec(text.trim());
+  return match?.[1]?.trim() || null;
+}
+
+/**
+ * Tier 1 C 路增强（手册 §13.3）：只补缺，不覆盖 A/B 几何与 OCR 结果。
+ * - 标题缺失 → 用 VLM 主题（source: "vlm"，置信度 ≤0.6）
+ * - 轴语义缺失 → 补轴标签/单位（低置信）
+ * - 点值为空（几何与 OCR 都没给出）→ 采用 VLM 粗读，source: "vlm"，置信度 ≤0.6，并重算核验（出现 vlm_only 冲突）
+ * 无任何可补内容时返回 null。
+ */
+export function enrichWithVlm(ir: ChartIR, vlm: VlmResult): ChartIR | null {
+  let changed = false;
+  let title = ir.title;
+  if (!title && vlm.title) {
+    title = { text: vlm.title.slice(0, 80), source: "vlm", confidence: 0.55 };
+    changed = true;
+  }
+  let xAxis = ir.xAxis;
+  if (xAxis && !xAxis.label && vlm.axisSemantics?.x) {
+    xAxis = { ...xAxis, label: axisLabelFromVlm(vlm.axisSemantics.x) };
+    changed = true;
+  }
+  let yAxis = ir.yAxis;
+  if (yAxis && !yAxis.label && vlm.axisSemantics?.y) {
+    yAxis = { ...yAxis, label: axisLabelFromVlm(vlm.axisSemantics.y) };
+    changed = true;
+  }
+  if (yAxis && !yAxis.unit && vlm.axisSemantics?.y) {
+    const unit = unitFromAxisText(vlm.axisSemantics.y);
+    if (unit) {
+      yAxis = { ...yAxis, unit: { text: unit, source: "vlm", confidence: 0.45 } };
+      changed = true;
+    }
+  }
+
+  const byIndex = new Map(vlm.readings.map((r) => [r.index, r]));
+  const series = ir.series.map((s, seriesIndex) => {
+    if (seriesIndex !== 0 || byIndex.size === 0) return s;
+    return {
+      ...s,
+      points: s.points.map((point) => {
+        if (point.value !== null) return point;
+        const reading = byIndex.get(point.index);
+        if (!reading) return point;
+        changed = true;
+        const confidence = Math.min(0.6, Math.max(0, reading.confidence || 0.5));
+        return {
+          ...point,
+          value: reading.value,
+          source: "vlm" as const,
+          confidence,
+          label: point.label ?? reading.label,
+          flags: [...(point.flags ?? []).filter((f) => f !== "vlm_only"), "vlm_only"],
+        };
+      }),
+    };
+  });
+
+  if (!changed) return null;
+  const draft = parseChartIR({
+    ...ir,
+    ...(title ? { title } : {}),
+    ...(xAxis ? { xAxis } : {}),
+    ...(yAxis ? { yAxis } : {}),
+    series,
+  });
+  const report = verify(draft);
+  return parseChartIR({ ...draft, verification: report });
 }

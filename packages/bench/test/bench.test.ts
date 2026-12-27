@@ -4,10 +4,14 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  SYNTHETIC_COUNT,
+  SYNTHETIC_FAULTS,
   computeBenchReport,
+  generateSyntheticCases,
   loadDataset,
   parseDataset,
   renderBenchMarkdown,
+  renderSyntheticSvg,
   runBench,
   type BenchCase,
 } from "../src/index";
@@ -168,5 +172,127 @@ describe("@chartear/bench 骨架", () => {
     });
     expect(md).toContain("无失败案例。");
     expect(md).toContain("packages/bench/datasets/skeleton");
+  });
+});
+
+describe("@chartear/bench 合成集（300 张）", () => {
+  it("确定性生成 300 张：柱/折线/饼各 100，故障 60 张", () => {
+    const specs = generateSyntheticCases();
+    expect(specs).toHaveLength(SYNTHETIC_COUNT);
+    expect(SYNTHETIC_COUNT).toBe(300);
+    expect(specs.filter((s) => s.chartType === "bar")).toHaveLength(100);
+    expect(specs.filter((s) => s.chartType === "line")).toHaveLength(100);
+    expect(specs.filter((s) => s.chartType === "pie")).toHaveLength(100);
+    const faults = specs.filter((s) => s.fault);
+    expect(faults).toHaveLength(SYNTHETIC_FAULTS);
+    expect(faults).toHaveLength(60);
+    expect(faults.filter((s) => s.fault === "pie_sum")).toHaveLength(20);
+    expect(new Set(specs.map((s) => s.id)).size).toBe(300);
+    // 同 seed 可复现
+    expect(generateSyntheticCases()).toEqual(specs);
+    // SVG 可渲染
+    for (const type of ["bar", "line", "pie"] as const) {
+      const svg = renderSyntheticSvg(specs.find((s) => s.chartType === type)!);
+      expect(svg.startsWith("<svg")).toBe(true);
+      expect(svg).toContain("</svg>");
+    }
+  });
+
+  it("金标自洽：饼图占比合计 100、故障图标注与金标不一致、问答模板对齐", () => {
+    const specs = generateSyntheticCases();
+    for (const spec of specs) {
+      expect(spec.gold.chartType).toBe(spec.chartType);
+      expect(spec.gold.points.map((p) => p.label)).toEqual(spec.labels);
+      expect(spec.gold.points.map((p) => p.value)).toEqual(spec.values);
+      expect(spec.qa.expected).toContain(`一共 ${spec.labels.length}`);
+      if (spec.chartType === "pie") {
+        expect(spec.values.reduce((a, b) => a + b, 0)).toBe(100);
+        expect(spec.values.every((v) => v > 0)).toBe(true);
+      }
+      if (spec.fault) {
+        expect(spec.shownValues).not.toEqual(spec.values);
+      } else {
+        expect(spec.shownValues).toEqual(spec.values);
+      }
+    }
+  });
+});
+
+describe("@chartear/bench 真实报告扩展", () => {
+  it("未读出数值（null）按最大误差计；分图型、混淆矩阵、耗时与失败分布均有输出", () => {
+    const cases: BenchCase[] = [
+      {
+        id: "bar-ok",
+        gold: { chartType: "bar", points: [{ label: "A", value: 10 }] },
+        prediction: { chartType: "bar", points: [{ label: "A", value: 10 }] },
+        durationMs: 100,
+      },
+      {
+        id: "bar-null",
+        gold: { chartType: "bar", points: [{ label: "A", value: 10 }] },
+        prediction: { chartType: "bar", points: [{ label: "A", value: null }] },
+        durationMs: 300,
+      },
+      {
+        id: "pie-missed",
+        gold: { chartType: "pie", points: [{ label: "A", value: 100 }] },
+        prediction: null,
+        durationMs: 200,
+      },
+    ];
+    const report = computeBenchReport(cases, { dataset: "inline", pipeline: "real" });
+    expect(report.pipeline).toBe("real");
+    expect(report.timingMedianMs).toBe(200);
+    expect(report.timingP90Ms).toBe(300);
+    expect(report.byChartType?.bar?.total).toBe(2);
+    expect(report.byChartType?.bar?.structureExactMatch).toBe(1);
+    expect(report.byChartType?.pie?.total).toBe(1);
+    expect(report.confusion?.bar?.bar).toBe(2);
+    expect(report.confusion?.pie?.none).toBe(1);
+    expect(report.failingCases).toBe(2);
+    expect(report.failureCounts?.some((c) => c.category === "数值偏差")).toBe(true);
+    expect(report.failureCounts?.some((c) => c.category === "未产出预测")).toBe(true);
+    expect(report.failures.find((f) => f.caseId === "bar-null")?.reason).toContain("未读出");
+    expect(report.failures.find((f) => f.caseId === "bar-null")?.reason).toContain("100.0%");
+  });
+
+  it("parseDataset 接受 null 读数与耗时字段", () => {
+    const dataset = parseDataset({
+      cases: [
+        {
+          id: "x",
+          gold: { chartType: "bar", points: [{ label: "A", value: 5 }] },
+          prediction: { chartType: "bar", points: [{ label: "A", value: null }] },
+          durationMs: 123,
+        },
+      ],
+    });
+    expect(dataset.cases[0]?.prediction?.points[0]?.value).toBeNull();
+    expect(dataset.cases[0]?.durationMs).toBe(123);
+  });
+
+  it("真实管线报告渲染分图型、混淆矩阵与复现命令", () => {
+    const report = computeBenchReport(
+      [
+        {
+          id: "ok",
+          gold: { chartType: "bar", points: [{ label: "A", value: 10 }] },
+          prediction: { chartType: "bar", points: [{ label: "A", value: 10 }] },
+          durationMs: 250,
+        },
+      ],
+      {
+        dataset: "packages/bench/datasets/synthetic-300",
+        pipeline: "real",
+        knownIssues: ["合成集是程序生成的干净 SVG 渲染。"],
+      },
+    );
+    const md = renderBenchMarkdown(report);
+    expect(md).toContain("# 评测报告（真实管线）");
+    expect(md).toContain("pnpm bench:real");
+    expect(md).toContain("## 按图型细分");
+    expect(md).toContain("## 混淆矩阵");
+    expect(md).toContain("单例耗时");
+    expect(md).toContain("合成集是程序生成的干净 SVG 渲染。");
   });
 });

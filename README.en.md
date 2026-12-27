@@ -18,7 +18,7 @@
 
 </div>
 
-> **Current status (2026-12-28)**: W1 demo, skeleton completion and automated deployment, version `1.0.0-alpha.3`. **Bar-chart Tier 0 is end-to-end**: upload or sample → geometry + OCR → Chart-IR → verification → first-sentence narration → finger/keyboard exploration → rule-based Q&A, all inside the browser (sample chart: 5/5 bars agree, total ≈0.48s). **Skeleton basics are in place**: pluggable VLM backend interface with silent fallback, benchmark script (built-in 6-case skeleton dataset → 7 metrics → `docs/bench.md`), settings panel (speech rate / dwell delay / basic-only mode, persisted locally), JSON/HTML report export, and a CI workflow. **Automated deployment is wired up**: push to `main` triggers GitHub Pages (<https://ntars.github.io/chartear/>, `.github/workflows/deploy-pages.yml`); EdgeOne Pages reads `edgeone.json` at the repo root and builds for the root path (`VITE_BASE=/`). Line/pie charts, real VLM models, Chinese OCR, phone-photo robustness and browser E2E remain to be implemented; see Chapter 15 and [CHANGELOG.md](./CHANGELOG.md).
+> **Current status (2026-12-28)**: all three chart types end-to-end at Tier 0, Chinese OCR, Tier 1 VLM hookup, full web features and a real benchmark, version `1.0.0-alpha.4`. **Bar, line and pie charts** all run the full loop in the browser: upload/sample → geometry + Chinese OCR → Chart-IR → verification → spoken narration → finger/keyboard exploration → rule-based Q&A and voice-dictated questions. **Tier 1** lazily loads `SmolVLM-500M-Instruct` (q4) on WebGPU-capable devices to fill gaps only, and silently falls back to Tier 0 when WebGPU is missing, loading fails, or a single inference exceeds 20 s. **Real 300-image synthetic benchmark** (`pnpm bench:real`): classification 100%, structure 99.0%, median value error 0% / P90 2.3%, conflict recall 98.3%, false-positive rate 3.8%, QA 99.0%. **Automated deployment** is wired up: push to `main` triggers GitHub Pages (<https://ntars.github.io/chartear/>) and EdgeOne Pages (`edgeone.json`). Still unverified: real camera captures and phone photos, the VLM generation step in a headless environment, and full screen-reader acceptance; see Chapter 15 and [CHANGELOG.md](./CHANGELOG.md).
 
 ---
 
@@ -31,7 +31,7 @@
 | Project type | Accessible reader (PWA) and reusable core (npm packages) |
 | Intended users | Blind and low-vision readers; teachers, editors, and data workers who need charts to be understandable by screen readers |
 | Outputs | Structured Chart-IR objects, overview-to-detail spoken narration, sonified and haptic exploration indexes, and verification results with source and confidence |
-| Current version | `1.0.0-alpha.3` (`package.json`); no tags are published before `1.0.0` |
+| Current version | `1.0.0-alpha.4` (`package.json`); no tags are published before `1.0.0` |
 | Maintenance status | Active development, single maintainer (a 3–5 person team during the competition); `main` is the only branch |
 | License | MIT (see Chapter 19) |
 | Metadata | Naming, repository description, and topics are documented in [docs/naming.md](./docs/naming.md) |
@@ -68,15 +68,16 @@ We hope blind users can do what sighted readers do: grasp the whole first, then 
 | --- | --- | --- |
 | Single data contract | All modules exchange data only through Chart-IR v0.1, with source and confidence on fields | [packages/ir/src/schema.ts](./packages/ir/src/schema.ts); 7 tests in `packages/ir/test/schema.test.ts` passed on 2026-12-28 |
 | Zero-server static form | No backend, no accounts, no API keys; deploying means static hosting only | No server code or backend dependencies in the repository; `apps/web/dist` is a pure static build; `pnpm preview` is reachable locally |
-| Single-file offline bundle | Can be copied to a USB drive or intranet share and used offline | `pnpm build:single` produces `apps/web/dist-single/chartear.html` (165.21 kB measured on 2026-12-28, 55.28 kB gzip) |
-| Tiered degradation | Tier 0 works fully with OCR, geometry, and rules alone; large models are optional | [ADR-0002](./docs/adr/0002-tier0-without-vlm.md); `detectTier()` and the pluggable `describeChart()` backend skeleton are implemented; the real model is pending W3 |
+| Single-file offline bundle | Can be copied to a USB drive or intranet share and used offline | `pnpm build:single` produces `apps/web/dist-single/chartear.html` (216.73 kB measured on 2026-12-28, 73.12 kB gzip) |
+| Tiered degradation | Tier 0 works fully with OCR, geometry, and rules alone; large models are optional | [ADR-0002](./docs/adr/0002-tier0-without-vlm.md); `detectTier()` selects the tier; WebGPU devices lazily load `SmolVLM-500M-Instruct`, falling back to Tier 0 on failure or timeout |
 
 **Limitations**
 
 | Limitation | Impact | Workaround |
 | --- | --- | --- |
-| Line/pie charts, Chinese OCR, and a real Tier 1 model are not implemented | Line/pie charts report unsupported; Chinese titles and axis labels are not read; with no VLM backend the app silently stays on Tier 0 | Use bar charts with numeric/Latin labels; see the [handbook](./docs/handbook.md) for interaction design |
-| No real blind-user testing yet | Gestures, sonification mapping, and phrasing are design assumptions | Plan to invite 2–3 real users for remote trials before W3 |
+| Not yet validated on real phone photos or low-quality captures | Camera use may fail or drift in value | Prefer clean screenshots or scans; real photo samples are still missing |
+| Tier 1 `model.generate` not measured in a headless environment | VLM generation quality cannot be verified in GPU-less CI | Test generation manually in a desktop browser with hardware WebGPU; failures time out back to Tier 0 |
+| No real blind-user testing yet | Gestures, sonification mapping, and phrasing are design assumptions | Plan to invite 2–3 real users for remote trials |
 | Planned types cover only bar, line, and pie charts | Other chart types are out of scope for 1.0 | None; unsupported chart types must be reported clearly to the user (planned behavior) |
 | Chinese UI and Chinese narration only | Unusable for non-Chinese users | None; English and other languages are out of scope for 1.0 |
 | Only the `main` branch, no parallel branches | Concurrent developers must coordinate branches themselves | Run the full gate locally before committing and commit in small steps |
@@ -85,16 +86,17 @@ We hope blind users can do what sighted readers do: grasp the whole first, then 
 
 ## 3. Core Features
 
-Features available in the current version (`1.0.0-alpha.3`, 2026-12-28):
+Features available in the current version (`1.0.0-alpha.4`, 2026-12-28):
 
-- Upload or pick a bar chart and hear an overview: upload PNG/JPG/SVG or click the sample; after ≈0.5s it speaks chart type, bar count, max/min and trend. Status: implemented (bar charts; Chinese titles not read yet).
-- Finger exploration: slide over the chart; pitch follows value, pan follows horizontal position; pausing 450 ms reads the point; tap pins it; arrow keys + Space work too. Status: implemented (bar charts).
-- Text questions: preset chips and input box return answers citing points. Status: implemented (rule-based, 10 intent classes).
-- Self-verification: 8 rules output pass/attention, one-line human conflict explanations and overall confidence; a label-mismatch chart reports “the label says 30, measured 45 from the axis, I trust the axis”. Status: implemented (bar rules active, others marked N/A).
-- Verification report export: Chart-IR JSON and a self-contained readable HTML report (overview, verification, per-point table, rule details). Status: minimal skeleton implemented (layout finalised in W3).
-- Settings: speech rate (0.8–2.0), dwell delay (300–800 ms), and basic-only mode, stored in local `localStorage`. Status: implemented (pitch range, voice channel and history clearing pending W3).
-- Benchmark script: `pnpm bench` reads the built-in 6-case skeleton dataset, computes 7 metrics and the worst failures, and writes `docs/bench.md`. Status: skeleton works; the 300-image synthetic set and real pipeline hookup are pending W3.
-- Single-file offline bundle: `pnpm build:single` produces one HTML file (165.21 kB). Status: build works; OCR assets live outside in `public/ocr` and are loaded on demand, not inlined.
+- Upload or pick a sample chart and hear an overview: upload PNG/JPG/SVG or click the bar / line / pie sample; it speaks chart type, point count, max/min, trend or shares, and the Chinese title. Status: implemented (bar, line, pie; Tier 0 geometry + Chinese OCR).
+- Finger exploration: slide over the chart; pitch follows value, pan follows horizontal position; line charts glide between points, pie charts explore by slice; pausing reads the point; tap pins it; arrow keys + Space work too; the pitch range is switchable in settings. Status: implemented (all three chart types).
+- Text and voice questions: preset chips and an input box return answers citing points; browser speech dictation is supported (with a hint to type when unavailable). Status: implemented (rule-based, 10 intent classes).
+- Self-verification: 8 rules with per-type thresholds (bar 5%, line 8%, pie 5 percentage points, plus pie sum-to-100 check), outputting pass/attention, one-line human conflict explanations and overall confidence. Status: implemented (all three chart types).
+- Tier 1 VLM enhancement: on WebGPU-capable devices it lazily loads `SmolVLM-500M-Instruct` (q4) in the background and only fills title, axis names and missing points without overwriting geometry/OCR; falls back to Tier 0 without WebGPU, on failure, or after a 20 s timeout. Status: hooked up; generation not measured in a headless environment.
+- Verification report export: Chart-IR JSON and a self-contained readable HTML report (overview, verification, per-point table, rule details). Status: implemented.
+- Settings and recent history: speech rate (0.8–2.0), dwell delay (300–800 ms), exploration pitch range, and basic-only mode; recent items live in local IndexedDB (max 20, clearable); a 30-second tutorial. Status: implemented.
+- Benchmark scripts: `pnpm bench:real` drives the real pipeline over 300 synthetic cases (100 bar / 100 line / 100 pie, 60 faulty) in headless Chromium and writes `docs/bench.md` (per-type breakdown, confusion matrix, timing, failure classes) plus a `cases.json` snapshot; `pnpm bench` recomputes offline from the snapshot. Status: implemented.
+- Single-file offline bundle: `pnpm build:single` produces one HTML file (216.73 kB). Status: build works; OCR assets live outside in `public/ocr` and are loaded on demand, not inlined.
 
 ---
 
@@ -114,7 +116,7 @@ Only characteristics already in place are listed here; VLM and further planned w
 - **Value**: No server to run and no API key to request; organizations can host the artifact on any static host, intranet directory, or USB drive. With no server there is no image upload and no server cost, and the privacy claim is auditable.
 - **Implementation**: Vite static builds; `pnpm build` produces a PWA with a Service Worker (`apps/web/dist`), and `pnpm build:single` inlines all scripts and styles via `vite-plugin-singlefile` into a single `chartear.html`.
 - **Differentiation**: Visual assistance apps such as Seeing AI, Lookout, and Be My Eyes send images to the cloud and do not work offline; this project keeps inference in the browser, so the base tier still runs with no network.
-- **Evidence**: `pnpm build` on 2026-12-28 produced a PWA (8 precache entries / 99.51 KiB); `pnpm build:single` produced a 100.87 kB single file; no server code in the repository.
+- **Evidence**: `pnpm build` on 2026-12-28 produced a PWA (8 precache entries / 212.01 KiB); `pnpm build:single` produced a 216.73 kB single file; no server code in the repository.
 
 ### 4.3 Accessibility built into the landing page baseline
 
@@ -126,9 +128,9 @@ Only characteristics already in place are listed here; VLM and further planned w
 ### 4.4 Tiered degradation, optional hardware requirements
 
 - **Value**: Budget phones and old browsers are not shut out for lacking WebGPU; multimodal models load only when the device has the compute, so no user is tied to a large model.
-- **Implementation**: `detectTier()` checks WebGPU capability and returns `tier0` when unavailable, planning `tier1` otherwise; the Tier 0 path is designed around OCR, pixel geometry, and rules without a large model.
-- **Differentiation**: In-browser VLM approaches (transformers.js-style) typically assume a decent GPU and network; this project defines VLMs as an enhancement layer, not a requirement.
-- **Evidence**: [packages/extract-vlm/src/index.ts](./packages/extract-vlm/src/index.ts) and [ADR-0002](./docs/adr/0002-tier0-without-vlm.md); Tier 0 extraction, narration, exploration and verification work today; VLM has the pluggable backend and silent-fallback skeleton (real models land in W3).
+- **Implementation**: `detectTier()` checks WebGPU and memory (≥4 GB) to pick `tier0`/`tier1`; Tier 0 uses OCR, pixel geometry and rules for all three chart types; Tier 1 lazily loads transformers.js (CDN ESM, not in the bundle) and `SmolVLM-500M-Instruct` q4 in the background, filling missing fields only, with silent fallback on failure or timeout.
+- **Differentiation**: In-browser VLM approaches (transformers.js-style) typically assume a decent GPU and network; this project defines VLMs as an enhancement layer, not a requirement, so Tier 0 stands alone.
+- **Evidence**: [packages/extract-vlm/src/index.ts](./packages/extract-vlm/src/index.ts) and [ADR-0002](./docs/adr/0002-tier0-without-vlm.md); without WebGPU `loadWebGpuVlm()` returns `unavailable` and loads nothing; a single inference times out after 20 s (`VLM_RUN_TIMEOUT_MS`); the 300-case synthetic benchmark reaches 100% classification and 99.0% structure at Tier 0 with VLM disabled.
 
 ---
 
@@ -184,7 +186,10 @@ Only characteristics already in place are listed here; VLM and further planned w
 | PWA | vite-plugin-pwa | `^2.0.0` | Service Worker and manifest |
 | Single file | vite-plugin-singlefile | `^2.3.4` | Offline single HTML |
 | Validation | zod | `^4.6.7` | Chart-IR schema |
-| Testing | Vitest | `^5.1.2` | Unit tests (11 files, 37 tests) |
+| OCR | tesseract.js `^7.0.0` (local assets, `eng 4.0.0_fast` + `chi_sim 4.0.0_best`) | per `apps/web/package.json` | In-browser OCR |
+| VLM (optional) | `@huggingface/transformers@3.8.1` (CDN runtime) + `SmolVLM-500M-Instruct` q4 | not bundled | Tier 1 lazy-load enhancement |
+| Benchmark driver | playwright-core | `^1.66.1` (devDependency) | Headless Chromium for `pnpm bench:real` |
+| Testing | Vitest | `^5.1.2` | Unit tests (18 files, 87 tests) |
 | Static checks | ESLint `^10.17.0`, typescript-eslint `^8.77.0`, Prettier `^3.10.3` | As in root `package.json` | Lint and formatting |
 | Script runner | tsx | `^4.23.16` | Running `scripts/*.ts` |
 | Type definitions | @types/node | `^26.6.12` | Node API types |
@@ -211,8 +216,8 @@ pnpm test
 Expected output (measured 2026-12-28):
 
 ```text
- Test Files  11 passed (11)
-      Tests  37 passed (37)
+ Test Files  18 passed (18)
+      Tests  87 passed (87)
 ```
 
 Upgrade: `git pull && pnpm install`. Uninstall: delete this repository directory (the project installs nothing globally).
@@ -227,7 +232,7 @@ Upgrade: `git pull && pnpm install`. Uninstall: delete this repository directory
 - **GitHub Pages one-time setup**: set Settings → Pages → Source to `GitHub Actions` (the `configure-pages` step also tries to enable it); every push to `main` then builds and publishes automatically.
 - **EdgeOne Pages one-time setup**: create a project in the console → import Git repo → pick `ntars/chartear` and production branch `main`. Install/build/output come from `edgeone.json` (Node `22.21.1`, global pnpm `12.31.0`, `pnpm fetch:ocr && VITE_BASE=/ pnpm build`, output `apps/web/dist`), so nothing else needs filling in; later pushes to `main` deploy automatically.
 - **Base path**: root-domain deployments build with `VITE_BASE=/`, so asset URLs, Service Worker scope, manifest `start_url` and OCR asset paths all follow the base; project-page deployments default to `/chartear/` with no extra config.
-- **OCR asset preparation**: `pnpm fetch:ocr` copies the `tesseract.js` worker and wasm core from local `node_modules` into `apps/web/public/ocr` (offline, reproducible) and only downloads `eng.traineddata.gz` from the network (3 mirrors with fallback + gzip validation; valid files are skipped on re-runs). OCR assets are not committed and not precached by the Service Worker; they ship inside `dist/ocr/`.
+- **OCR asset preparation**: `pnpm fetch:ocr` copies the `tesseract.js` worker and wasm core from local `node_modules` into `apps/web/public/ocr` (offline, reproducible) and downloads the two language packs `eng 4.0.0_fast` and `chi_sim 4.0.0_best` from the network (3 mirrors with fallback + gzip validation; valid files are skipped on re-runs); 5 files, about 19.9 MB. OCR assets are not committed and not precached by the Service Worker; they ship inside `dist/ocr/`.
 - **Local check**: `pnpm build && pnpm preview` then open `http://localhost:4173/chartear/`; `VITE_BASE=/ pnpm build && VITE_BASE=/ pnpm preview` simulates a root-path deployment.
 - **Offline distribution**: `pnpm build:single` outputs `apps/web/dist-single/chartear.html`, which can be copied anywhere or opened from any static directory (without OCR assets). Neither distribution mode needs a container or a backend.
 
@@ -237,7 +242,7 @@ Upgrade: `git pull && pnpm install`. Uninstall: delete this repository directory
 
 ### 8.1 Run the app locally
 
-Before the first run, download the local OCR assets (worker, WASM core, eng language pack; about 8.6 MB in 4 files, git-ignored):
+Before the first run, download the local OCR assets (worker, WASM core, `eng` and `chi_sim` language packs; about 19.9 MB in 5 files, git-ignored):
 
 ```bash
 pnpm fetch:ocr
@@ -247,7 +252,7 @@ pnpm fetch:ocr
 pnpm dev
 ```
 
-On the page, click “听示例图（柱状图）”; within a few seconds the result, exploration canvas, verification panel, Q&A and per-point table appear.
+On the page, click any of the bar / line / pie samples; within a few seconds the result, exploration canvas, verification panel, Q&A and per-point table appear.
 
 Expected terminal output (measured 2026-12-28):
 
@@ -273,23 +278,32 @@ bar 2 0
 
 Source: [scripts/demo-ir.ts](./scripts/demo-ir.ts).
 
-### 8.3 Run the benchmark skeleton
+### 8.3 Run the benchmark
 
 ```bash
-pnpm bench
+pnpm bench:real
 ```
 
-Reads the built-in 6-case skeleton dataset (`packages/bench/datasets/skeleton/cases.json`), computes classification accuracy, structure exact match, value error, conflict recall/false positives, and Q&A accuracy, and writes `docs/bench.md`. `--no-write` prints only; `--dataset <dir>`, `--out <file>`, and `--limit <n>` override defaults. The skeleton stage reads precomputed predictions and does not represent real recognition accuracy.
+Opens the Vite dev fixture page `apps/web/bench.html` in headless Chromium, rasterises the 300 synthetic cases (generated by `packages/bench/src/synthetic.ts`: 100 bar / 100 line / 100 pie, 60 faulty) and runs the real `analyzeChart` pipeline on each to produce predictions live, then writes `docs/bench.md` and the `packages/bench/datasets/synthetic-300/cases.json` snapshot. Requires a local Chromium/Chrome (auto-detected from cache directories, or set `CHROME_PATH`). `--limit <n>` samples the first n cases, `--no-write` skips writing, `--concurrency <n>` tunes parallelism.
+
+Offline recomputation reads a saved `cases.json` snapshot and computes metrics without a browser. For the real snapshot use:
+
+```bash
+pnpm bench --dataset packages/bench/datasets/synthetic-300 --no-write
+```
+
+Without `--dataset` it reads the 6-case skeleton set (`packages/bench/datasets/skeleton`) to verify the dataset → metrics → report chain; `--out <file>` changes the output path (default `docs/bench.md`). The synthetic set consists of clean programmatic SVGs and does not represent real camera photos.
 
 ---
 
 ## 9. Configuration
 
-There is one build-time environment variable; everything else is determined by build commands and `apps/web/vite.config.ts`. No runtime configuration keys exist.
+There are two build-time environment variables; everything else is determined by build commands and `apps/web/vite.config.ts`.
 
 | Variable | Default | Purpose | Example |
 | --- | --- | --- | --- |
 | `VITE_BASE` | `/chartear/` for build/preview; `/` for dev; `./` for single file | Deployment base path, applied to asset URLs, Service Worker scope, manifest `start_url` and OCR asset paths | `VITE_BASE=/ pnpm build` (root-domain deployment, e.g. EdgeOne Pages) |
+| `VITE_VLM_HOST` | empty (uses `https://hf-mirror.com/`) | Tier 1 model weight source; overrides the default mirror and `localStorage["chartear.vlmHost"]` | `VITE_VLM_HOST=https://huggingface.co/ pnpm build` |
 
 | Build mode | Command | Output | Path base |
 | --- | --- | --- | --- |
@@ -298,13 +312,13 @@ There is one build-time environment variable; everything else is determined by b
 | Single file | `pnpm build:single` | `apps/web/dist-single/chartear.html` | `./` |
 | Development | `pnpm dev` | In-memory server | `/` |
 
-Configuration precedence: `VITE_BASE` environment variable > build-mode default. Hot reload: not supported; when config keys (such as verification thresholds or model lists) are introduced, their names, defaults, and precedence will be registered here.
+Configuration precedence: environment variable > build-mode default. Hot reload: not supported; when config keys (such as verification thresholds or model lists) are introduced, their names, defaults, and precedence will be registered here.
 
 ---
 
 ## 10. API and Module Reference
 
-The only available module is `@chartear/ir`.
+All eight kernel packages are usable (exports live in each package's `src/index.ts`); below uses the foundational `@chartear/ir` as an example.
 
 ```ts
 import { parseChartIR, safeParseChartIR, checkInvariants } from "@chartear/ir";
@@ -350,7 +364,7 @@ console.log(ir.chartType, checkInvariants(ir).length); // bar 0
 
 For a complete runnable version see [scripts/demo-ir.ts](./scripts/demo-ir.ts) (`pnpm demo:ir`). Rate limits and quotas: none (local pure-function library).
 
-Module status (2026-12-28, `1.0.0-alpha.3`): `@chartear/ir`, `@chartear/verify`, `@chartear/narrate`, `@chartear/extract-geo`, `@chartear/extract-ocr` and `@chartear/media` have real bar-chart implementations; `@chartear/extract-vlm` is a skeleton (`detectTier` plus a pluggable `describeChart` backend; with no backend or on failure it silently returns an empty result; output is normalised and confidence is capped at 0.6); `@chartear/bench` is a skeleton (`runBench` loads a `cases.json` dataset, computes 7 metrics, renders a Markdown report; `pnpm bench` runs). Signatures follow each package's `src/index.ts`; the full plan is in [Handbook §11–§14](./docs/handbook.md) (Chinese).
+Module status (2026-12-28, `1.0.0-alpha.4`): `@chartear/ir`, `@chartear/verify`, `@chartear/narrate`, `@chartear/extract-geo`, `@chartear/extract-ocr` and `@chartear/media` have real implementations for bar, line and pie charts (Chinese OCR, per-type verification thresholds, line glissando and pie-slice exploration); `@chartear/extract-vlm` has real lazy model loading (`loadWebGpuVlm`: CDN ESM + `SmolVLM-500M-Instruct` q4, 20 s per-inference timeout, silent fallback) plus the pluggable backend contract; `@chartear/bench` has the 300-case synthetic generator, real-pipeline report metrics (per-type, confusion matrix, failure classes, timing) and offline snapshot recomputation. Signatures follow each package's `src/index.ts`; the full plan is in [Handbook §11–§14](./docs/handbook.md) (Chinese).
 
 ---
 
@@ -358,25 +372,26 @@ Module status (2026-12-28, `1.0.0-alpha.3`): `@chartear/ir`, `@chartear/verify`,
 
 ```text
 chartear/
-├── apps/web/                    # PWA (Vite + Preact): upload, exploration, Q&A, verification, settings, export
+├── apps/web/                    # PWA (Vite + Preact): upload, four modes, exploration, Q&A, verification, settings, export, recents
+│   ├── bench.html               # Benchmark fixture page (vite dev only, not in the product build)
 │   ├── public/samples/          # Self-made samples bar.svg / line.svg / pie.svg (MIT)
-│   └── src/{ui,explore,qa,verify,settings,export}/  # UI wrappers, settings and export skeletons
+│   └── src/{ui,explore,qa,verify,settings,export}/  # UI components, settings and export
 ├── packages/
-│   ├── ir/                      # Chart-IR v0.1 schema + invariants + fuseBarChart + unit tests
-│   ├── verify/                  # 8 rules + confidence aggregation + conflict phrasing + unit tests
-│   ├── narrate/                 # Chinese templates: overview / point / answer + unit tests
-│   ├── extract-geo/             # Bar pixel geometry (saturation segmentation + components) + unit tests
-│   ├── extract-ocr/             # Local Tesseract.js OCR + number parsing + unit tests
-│   ├── extract-vlm/             # Skeleton: detectTier + pluggable describeChart backend + unit tests
-│   ├── media/                   # WebAudio pitch/pan/pulse + explorer + unit tests
-│   └── bench/                   # Skeleton: dataset loader / metrics / report + CLI + sample set + unit tests
+│   ├── ir/                      # Chart-IR v0.1 schema + invariants + fuse (three chart types) + unit tests
+│   ├── verify/                  # 8 rules with per-type thresholds + confidence aggregation + conflict phrasing + unit tests
+│   ├── narrate/                 # Chinese templates: overview / point / answer (three chart types) + unit tests
+│   ├── extract-geo/             # Pixel geometry: bar / line (with dot markers) / pie slices + unit tests
+│   ├── extract-ocr/             # Local Tesseract.js OCR (eng+chi_sim, two-pass bleaching merge) + unit tests
+│   ├── extract-vlm/             # Lazy loadWebGpuVlm + describeChart + timeout fallback + unit tests
+│   ├── media/                   # WebAudio pitch/pan/pulse + explorer (bar/line/pie) + unit tests
+│   └── bench/                   # Synthetic generator / metrics / real-pipeline report / offline snapshot / CLI + sample set + unit tests
 ├── docs/
-│   ├── handbook.md              # Handbook v0.3 (single master document, Chinese)
-│   ├── bench.md                 # Benchmark report skeleton baseline (generated by pnpm bench)
+│   ├── handbook.md              # Handbook (single master document, Chinese)
+│   ├── bench.md                 # Benchmark report (generated by pnpm bench:real, real pipeline, 300 cases)
 │   ├── naming.md                # Naming, repository description, topics
 │   └── adr/                     # Architecture decision records (0001–0003)
-├── scripts/                     # demo-ir.ts, fetch-ocr-assets.mjs, scripts README
-├── .github/                     # Issue templates and CI workflow (ci.yml)
+├── scripts/                     # demo-ir.ts, bench-real.ts, fetch-ocr-assets.mjs, scripts README
+├── .github/                     # Issue templates and CI / Deploy Pages workflows
 ├── CHANGELOG.md / THIRD-PARTY.md / SECURITY.md / CODE_OF_CONDUCT.md
 ├── CONTRIBUTING.md
 └── LICENSE                      # MIT
@@ -386,34 +401,43 @@ chartear/
 
 ## 12. Performance
 
-Runtime performance currently has only bar-chart sample timings from headless Chrome; line/pie charts, Chinese OCR and mobile-device latency are not measured, so no estimates are filled in. Below are current reproducible build, test and benchmark measurements.
+Runtime performance currently has only desktop headless-browser end-to-end timings (300 synthetic cases and sample charts); real phone photos and mobile-device latency are not measured, so no estimates are filled in. Below are current reproducible build, test and benchmark measurements.
 
 Test environment: Apple M5 Max, macOS (darwin), Node.js v22.23.4, pnpm 12.31.0; date 2026-12-28.
 
-Method: `pnpm test`, `pnpm build`, `pnpm build:single`, `pnpm bench`; values read from Vite output and directory sizes.
+Method: `pnpm test`, `pnpm build`, `pnpm build:single`, `pnpm bench:real`, `pnpm bench --no-write`; values read from Vite output, reports and the snapshot.
 
 | Metric | Value | Baseline |
 | --- | --- | --- |
-| Unit tests | 11 files / 37 tests all passed | None |
-| Single-file offline bundle | `chartear.html` 165.21 kB (55.28 kB gzip) | None |
-| PWA precache | 8 entries / 161.70 KiB (OCR assets excluded from precache) | None |
-| Single-file build time | 62 ms (Vite output) | None |
-| Sample chart end-to-end | 475–488 ms total (geometry ~270 ms, OCR ~200 ms, fuse+verify ~3 ms; M5 Max headless Chrome, incl. first worker load) | First sentence ≤ 3s target |
-| Benchmark skeleton | 6-case sample dataset generates `docs/bench.md` (7 metrics + 3 failure cases; sample data, not official metrics) | None |
+| Unit tests | 18 files / 87 tests all passed | None |
+| Single-file offline bundle | `chartear.html` 216.73 kB (73.12 kB gzip) | None |
+| PWA precache | 8 entries / 212.01 KiB (OCR assets excluded from precache) | None |
+| Build time | single file 74 ms; PWA 91 ms (Vite output) | None |
+| Per-case end-to-end (synthetic set, client) | median 343 ms, P90 458 ms (geometry + OCR + fuse + verify + Q&A; headless Chromium, warm OCR worker) | First sentence ≤ 3s target |
+| Real 300-case benchmark | classification 100.0%, structure 99.0%, median value error 0.0% / P90 2.3%, conflict recall 98.3%, false positives 3.8%, QA 99.0%; 36.3 s total | All Handbook §20.2 preliminary targets met |
+| Offline recomputation | `pnpm bench --dataset packages/bench/datasets/synthetic-300 --no-write` reproduces the metrics above | None |
 
-Bottleneck analysis: the 165.21 kB single-file artifact is still well under the 500 kB first-screen JS budget; the main runtime cost is the first OCR worker/WASM load. Tuning plan: track the impact of Chinese OCR (RapidOCR/ONNX) and model loading on first screen against the bundle budget in [Handbook §21](./docs/handbook.md).
+Bottleneck analysis: the 216.73 kB single-file artifact is still well under the 500 kB first-screen JS budget; the main runtime cost is the first OCR worker, WASM and two language packs (about 19.9 MB, cached by the browser afterwards). Tuning plan: track the impact of the Chinese language pack and model loading on first screen against the bundle budget in [Handbook §21](./docs/handbook.md).
 
 ---
 
 ## 13. Security and Privacy
 
-Data collection and storage: this version collects, uploads, and stores no images, text, or personal information; there are no accounts, cookies, analytics scripts, or telemetry; the repository contains no server components.
+Data collection and storage: the project itself collects, uploads, and stores no images, text, or personal information; there are no accounts, cookies, analytics scripts, or telemetry; the repository contains no server components. Settings live in local `localStorage`; recent items (thumbnail + Chart-IR) and the optional VLM model cache live in local browser storage (IndexedDB / Cache Storage) and can be cleared from the settings panel.
 
-Transport encryption: the app makes no network requests (dependencies and sample images are bundled with the build); deployers serve the static site over HTTPS.
+Network requests:
 
-Permission model: this version requests no browser permissions. Camera or file-picker permissions will be requested on demand when upload lands in W1, and used only for that recognition.
+| Scenario | Target | Notes |
+| --- | --- | --- |
+| Page and OCR assets | The site itself (same origin) | Worker, WASM and `eng`/`chi_sim` packs under `/ocr/`, hosted with the static site |
+| Tier 1 VLM (only on WebGPU-capable devices with basic-only mode off) | `cdn.jsdelivr.net` (transformers.js library) and `hf-mirror.com` (model weights) | Downloads runtime and weights; the image is inferred in the browser and never uploaded; falls back to Tier 0 without WebGPU or after a 20 s timeout; model host overridable via `VITE_VLM_HOST` or `localStorage["chartear.vlmHost"]` |
+| Voice-dictated questions (only on user click) | Determined by the browser's `SpeechRecognition` implementation (Chrome / Edge may send audio to the browser vendor's speech service) | Project code sends no audio; offline use cannot be guaranteed and the UI says so; keyboard or system IME dictation works instead |
 
-Known risks: starting in W1, external images will be parsed in the browser; malformed images may cause parse failures or high memory use, so input size limits and processing timeouts are planned; dependency supply-chain risk is mitigated by locking versions in `pnpm-lock.yaml` and recording new dependencies in [THIRD-PARTY.md](./THIRD-PARTY.md).
+Transport encryption: deployers serve the static site over HTTPS; VLM dependencies are fetched from HTTPS CDNs.
+
+Permission model: microphone permission is requested only when the user clicks voice input, for that dictation; camera or file-picker permission is requested on demand for upload and used only for that recognition.
+
+Known risks: external images are parsed in the browser, so malformed images may cause parse failures or high memory use; input size and processing steps are bounded. Tier 1 relies on third-party CDNs (can be pointed at a self-hosted mirror); dependency supply-chain risk is mitigated by locking versions in `pnpm-lock.yaml` and recording new dependencies in [THIRD-PARTY.md](./THIRD-PARTY.md).
 
 Vulnerability reporting: privately via GitHub Security Advisories; see [SECURITY.md](./SECURITY.md).
 
@@ -427,8 +451,10 @@ Vulnerability reporting: privately via GitHub Security Advisories; see [SECURITY
 | Node.js | `>=22` | v22.23.4 verified; other 22.x unverified |
 | Package manager | pnpm `12.31.0` | Verified |
 | Browser (build artifact) | Modern browsers supporting ES2022 (recent Chrome, Edge, Safari, Firefox) | Verified only in desktop headless Chrome; Safari/Firefox and mobile are unverified; a three-device E2E matrix is planned for W3 |
+| Voice dictation | Browsers implementing the Web Speech API (Chrome, Edge, etc.) | Falls back to a typing hint when unsupported; not cross-browser verified |
+| Tier 1 VLM (optional) | Desktop Chrome / Edge, etc. with WebGPU | Headless Chromium: library and model loading plus processor/input pipeline passed; generation did not return in 3 min 40 s, so it is unverified; without WebGPU it falls back to Tier 0 |
 | Screen readers | VoiceOver (iOS, macOS), TalkBack (Android) | Unverified; acceptance checklist in Handbook §19 |
-| Database | Not applicable | No server or database |
+| Database | Not applicable | No server or database; local `localStorage` and IndexedDB only |
 
 Explicitly unsupported: Internet Explorer; old browsers without WebAssembly (the exact minimum version will be set after W1 measurements); devices without WebGPU do not enable Tier 1 enhancement (they degrade to Tier 0 by design rather than becoming unusable).
 
@@ -440,28 +466,27 @@ Explicitly unsupported: Internet Explorer; old browsers without WebAssembly (the
 
 | Issue | Impact | Workaround | Tracking |
 | --- | --- | --- | --- |
-| Only bar charts with colored/dark solid vertical bars are recognized; line/pie charts report unsupported | Chart scope | Use bar charts; line/pie planned for W2 | [issues](https://github.com/ntars/chartear/issues) |
-| OCR ships only the eng language pack (digits/years/ticks); Chinese titles and axis labels are not read, `title` stays empty | Topic and axis names | None; Chinese OCR pending RapidOCR or extra language packs | [issues](https://github.com/ntars/chartear/issues) |
+| Real phone photos / low-quality captures unverified; the synthetic set is clean SVG | Camera use may drift or fail | Prefer clean screenshots/scans; synthetic metrics do not imply photo accuracy | [issues](https://github.com/ntars/chartear/issues) |
+| Chinese OCR depends on `chi_sim 4.0.0_best` (11.43 MB), adding first-run download/load; a few legend names are still misread (e.g. `Ht`, 「市」) | First-run latency and some labels | Cached by the browser after first use; verification flags labels needing confirmation | [issues](https://github.com/ntars/chartear/issues) |
 | Single-file `chartear.html` does not include OCR assets; copying it alone degrades to geometry-only (no values) | Offline distribution | Copy the `ocr/` directory alongside, or deploy the full `dist/` | [issues](https://github.com/ntars/chartear/issues) |
-| `pnpm bench` at skeleton stage runs only the built-in 6-case sample set with precomputed predictions; metrics do not represent real recognition accuracy | Benchmark scope | Point `--dataset <dir>` at your own dataset; the real synthetic set and pipeline hookup are pending W3 | [issues](https://github.com/ntars/chartear/issues) |
-| No browser E2E tests; CI runs static gates only (typecheck, lint, format, unit tests, builds, benchmark skeleton) | Regression verification | Run `pnpm test`, `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm build` locally before committing | [issues](https://github.com/ntars/chartear/issues) |
-| Tier 1 VLM has only the interface and fallback skeleton; no real model is connected | Enhancement capability | Stay on Tier 0; model integration is pending W3 | [issues](https://github.com/ntars/chartear/issues) |
+| Tier 1 VLM generation not measured in headless (loading and input pipeline pass; generation stalls and times out) | Verification environments without hardware WebGPU | Test manually in a desktop browser with hardware WebGPU; failures/timeouts fall back to Tier 0 after 20 s | [issues](https://github.com/ntars/chartear/issues) |
+| The 300-case synthetic set only covers `label_mismatch` and `pie_sum` faults, and 9 clean charts still raise false positives (mostly OCR misreading label digits) | Benchmark coverage | Hand-craft more faulty samples; false positives are conservative alarms | [issues](https://github.com/ntars/chartear/issues) |
+| Browser E2E is not in CI; CI runs static gates only (typecheck, lint, format, unit tests, build, offline bench recompute) | Regression verification | Run `pnpm test`, `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm build`, `pnpm bench:real` locally | [issues](https://github.com/ntars/chartear/issues) |
+| Voice dictation relies on browser `SpeechRecognition` (some implementations send audio to vendor services) | Privacy and availability | No microphone until voice input is clicked; type or use system IME dictation instead | [issues](https://github.com/ntars/chartear/issues) |
 
 **Current limitations**
 
-Chinese UI and speech only; currently bar charts only (line/pie planned); OCR covers digits/Latin only, so Chinese titles and axis names are not read; settings are stored locally in the browser and not synced; exports are minimal locally generated files; verification only indicates whether multiple evidence paths agree and is not a professional conclusion.
+Chinese UI and speech only; only bar, line and pie charts are supported (other chart types are explicitly reported unsupported); OCR covers `eng+chi_sim` only; Chinese titles/axis names are read, but legend names are occasionally misread; settings and recents stay in the local browser and are not synced; exports are locally generated single files; verification only indicates whether multiple evidence paths agree and is not a professional conclusion.
 
 **Unimplemented features**
 
 | Feature | Status | Planned status |
 | --- | --- | --- |
-| Line and pie chart geometry and exploration | Not implemented; scheduled for W2 | Scheduled (W2) |
-| Chinese title/axis OCR (RapidOCR or extra language packs) | Not implemented; currently only the Tesseract eng pack | Scheduled (W3) |
-| Phone-photo robustness (tilt/glare/low clarity) | Not implemented; scheduled for W2–W3 | Scheduled (W3) |
-| Tier 1 multimodal model lazy loading | Only the pluggable backend interface and silent fallback skeleton exist; no real model yet | Scheduled (W3) |
-| Synthetic benchmark set and metrics scripts | Skeleton exists (6-case sample set + metrics + report + CLI); 300-image synthetic set and real pipeline not connected | Scheduled (W3) |
-| Verification report export | Minimal JSON/HTML export exists; layout finalisation and history archive not done | Scheduled (W3) |
-| Browser E2E tests and CI | CI static gates exist (`.github/workflows/ci.yml`); browser E2E not built | Scheduled (W4) |
+| Phone-photo robustness (tilt/glare/low clarity) | Not implemented; the synthetic set is clean SVG only | Scheduled (W3) |
+| Tier 1 generation measured on hardware WebGPU and prompt tuning | Hooked up and loads; generation stalls headless (20 s timeout added); prompt not tuned to the model | Scheduled (W3) |
+| Full screen-reader acceptance (VoiceOver / TalkBack) | Not done | Scheduled (W4) |
+| Browser E2E in CI | Local Playwright scripts exist; CI does not run browser E2E | Scheduled (W4) |
+| More fault types (dual axis, stacked, missing ticks, occlusion) | Synthetic set covers two fault types only | Not scheduled |
 
 ---
 
@@ -481,9 +506,9 @@ Version changes follow semantic versioning and the Keep a Changelog structure; f
 | Bar chart Tier 0 end-to-end (upload → geometry and OCR → Chart-IR → narration → exploration → verification → rule-based Q&A) | Done (W1 demo) | 1.0.0-alpha.1 |
 | Skeleton completion: VLM backend interface, bench script, settings, JSON/HTML export, CI workflow | Done | 1.0.0-alpha.2 |
 | Automated deployment: GitHub Pages workflow, EdgeOne `edgeone.json`, configurable `VITE_BASE`, reproducible OCR asset preparation | Done | 1.0.0-alpha.3 |
-| Line and pie charts, verification rules v1 polish, export finalisation | Not started | 1.0.0-alpha.4 |
-| Tier 1 lazy model loading, full screen-reader acceptance, synthetic benchmark run | Not started | 1.0.0-alpha.5 |
-| Full features in single-file offline bundle, three-device E2E, metrics report | Not started | 1.0.0-alpha.6 |
+| Line and pie chart pipeline, Chinese OCR (high-accuracy chi_sim pack + two-pass bleaching), Tier 1 VLM lazy loading hooked up, full web features (four modes / tutorial / cancel / history / export / voice dictation), real 300-case synthetic benchmark | Done | 1.0.0-alpha.4 |
+| Phone-photo robustness, Tier 1 generation measured on hardware WebGPU and prompt tuning, verification rule polish | Not started | 1.0.0-alpha.5 |
+| Full features in single-file offline bundle, three-device E2E, full screen-reader acceptance | Not started | 1.0.0-alpha.6 |
 | Full 3 chart types, verification and Q&A, screen-reader acceptance, public deployment | Not started | 1.0.0 |
 
 ---

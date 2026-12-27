@@ -1,7 +1,7 @@
 /**
  * 准备 Tier 0 OCR 静态资源到 apps/web/public/ocr（不入库，运行 pnpm fetch:ocr）。
  * 来源：worker 与 wasm 核心直接取自本地 node_modules（tesseract.js / tesseract.js-core，离线可复现），
- * 仅语言包 eng.traineddata.gz 需要联网下载（带备用镜像与 gzip 校验）。
+ * 仅语言包需要联网下载（eng 4.0.0_fast + chi_sim 4.0.0_best，带备用镜像与 gzip 校验）。
  */
 import {
   copyFileSync,
@@ -43,12 +43,16 @@ copyAsset(join(tessDir, "dist/worker.min.js"), "worker.min.js");
 copyAsset(join(coreDir, "tesseract-core-simd-lstm.wasm.js"), "tesseract-core-simd-lstm.wasm.js");
 copyAsset(join(coreDir, "tesseract-core-simd-lstm.wasm"), "tesseract-core-simd-lstm.wasm");
 
-// 2) 语言包：多镜像回退 + gzip 校验，避免半截文件或错误页被缓存
-const tessdataDest = join(out, "tessdata/eng.traineddata.gz");
+// 2) 语言包：eng 用 fast（数字/英文足够），chi_sim 用 best（fast 会把「年营收」误读成 FEU）；
+// 多镜像回退 + gzip 校验，避免半截文件或错误页被缓存
+const LANGS = [
+  { lang: "eng", model: "4.0.0_fast" },
+  { lang: "chi_sim", model: "4.0.0_best" },
+];
 const MIRRORS = [
-  "https://tessdata.projectnaptha.com/4.0.0_fast/eng.traineddata.gz",
-  "https://cdn.jsdelivr.net/gh/naptha/tessdata@gh-pages/4.0.0_fast/eng.traineddata.gz",
-  "https://raw.githubusercontent.com/naptha/tessdata/gh-pages/4.0.0_fast/eng.traineddata.gz",
+  (file) => `https://tessdata.projectnaptha.com/${file}`,
+  (file) => `https://cdn.jsdelivr.net/gh/naptha/tessdata@gh-pages/${file}`,
+  (file) => `https://raw.githubusercontent.com/naptha/tessdata/gh-pages/${file}`,
 ];
 
 function isValidLangPack(path) {
@@ -60,11 +64,16 @@ function isValidLangPack(path) {
   }
 }
 
-if (existsSync(tessdataDest) && isValidLangPack(tessdataDest)) {
-  console.log("skip", rel(tessdataDest));
-} else {
+for (const { lang, model } of LANGS) {
+  const tessdataDest = join(out, `tessdata/${lang}.traineddata.gz`);
+  if (existsSync(tessdataDest) && isValidLangPack(tessdataDest)) {
+    console.log("skip", rel(tessdataDest));
+    continue;
+  }
   let lastError;
-  for (const url of MIRRORS) {
+  const file = `${model}/${lang}.traineddata.gz`;
+  for (const mirror of MIRRORS) {
+    const url = mirror(file);
     try {
       const res = await fetch(url);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -82,7 +91,7 @@ if (existsSync(tessdataDest) && isValidLangPack(tessdataDest)) {
       console.log("fail", url, String(error));
     }
   }
-  if (lastError) throw new Error(`语言包下载失败：${String(lastError)}`);
+  if (lastError) throw new Error(`语言包 ${lang} 下载失败：${String(lastError)}`);
 }
 
 console.log("OCR 资源就绪:", rel(out));

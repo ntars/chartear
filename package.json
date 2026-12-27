@@ -1,6 +1,6 @@
 {
   "name": "chartear",
-  "version": "1.0.0-alpha.3",
+  "version": "1.0.0-alpha.4",
   "private": true,
   "type": "module",
   "description": "听图 ChartEar — 纯浏览器图表阅读器：面向视障用户的图表转译与自我验证系统",
@@ -22,11 +22,13 @@
     "format:check": "prettier --check .",
     "demo:ir": "tsx scripts/demo-ir.ts",
     "bench": "pnpm --filter @chartear/bench bench",
+    "bench:real": "tsx scripts/bench-real.ts",
     "fetch:ocr": "node scripts/fetch-ocr-assets.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
     "eslint": "^10.17.0",
+    "playwright-core": "^1.66.1",
     "prettier": "^3.10.3",
     "tsx": "^4.23.16",
     "typescript": "^6.0.3",

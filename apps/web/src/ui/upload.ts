@@ -33,7 +33,12 @@ export async function pickChartImage(file: File): Promise<ImageBitmap> {
       URL.revokeObjectURL(url);
     }
   }
-  const bitmap = await createImageBitmap(file);
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    throw new Error("这张图片读不出来，请换一张 PNG / JPG / SVG 图片。");
+  }
   try {
     if (Math.max(bitmap.width, bitmap.height) <= MAX_SIDE) return bitmap;
     return await drawScaled(bitmap, bitmap.width, bitmap.height);
@@ -62,4 +67,37 @@ export async function loadSampleImage(url: string): Promise<ImageBitmap> {
   if (!res.ok) throw new Error(`示例图加载失败（${res.status}）`);
   const bitmap = await createImageBitmap(await res.blob());
   return bitmap;
+}
+
+/** 生成最近记录用的小缩略图（JPEG data URL，长边 ≤ 200px）。 */
+export async function makeThumbnail(bitmap: ImageBitmap, maxSide = 200): Promise<string> {
+  const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+  const w = Math.max(1, Math.round(bitmap.width * scale));
+  const h = Math.max(1, Math.round(bitmap.height * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return "";
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(bitmap, 0, 0, w, h);
+  try {
+    return canvas.toDataURL("image/jpeg", 0.7);
+  } catch {
+    return "";
+  }
+}
+
+/** 从 data URL 还原 ImageBitmap（最近记录缩略图；解码失败返回 null）。 */
+export async function loadBitmapFromDataUrl(dataUrl: string): Promise<ImageBitmap | null> {
+  if (!dataUrl) return null;
+  try {
+    const img = new Image();
+    img.src = dataUrl;
+    await img.decode();
+    return await createImageBitmap(img);
+  } catch {
+    return null;
+  }
 }

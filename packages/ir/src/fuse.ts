@@ -1,4 +1,4 @@
-import type { AxisIR, ChartIR, PointIR, Tick } from "./schema";
+import type { AxisIR, ChartIR, PointIR, TextField, Tick } from "./schema";
 import { CHART_IR_VERSION, CONFIDENCE_MAX } from "./schema";
 
 export interface FuseBox {
@@ -37,7 +37,140 @@ export interface FuseBarInput {
   ocr: FuseOcrItem[];
 }
 
+export interface FusePieSliceGeo {
+  startAngle: number;
+  endAngle: number;
+}
+
+export interface FusePieGeo {
+  imageWidth: number;
+  imageHeight: number;
+  cx: number;
+  cy: number;
+  radius: number;
+  slices: FusePieSliceGeo[];
+}
+
+export interface FusePieInput {
+  id?: string;
+  imageHash: string;
+  geo: FusePieGeo;
+  ocr: FuseOcrItem[];
+}
+
+export interface FuseLinePointGeo {
+  x: number;
+  y: number;
+}
+
+export interface FuseLineGeo {
+  imageWidth: number;
+  imageHeight: number;
+  plotBox: FuseBox | null;
+  points: FuseLinePointGeo[];
+}
+
+export interface FuseLineInput {
+  id?: string;
+  imageHash: string;
+  geo: FuseLineGeo;
+  ocr: FuseOcrItem[];
+}
+
 const MIN_OCR_CONF = 0.3;
+
+const CJK_RE = /[\u3400-\u9fff]/;
+
+function joinOcrText(items: FuseOcrItem[]): string {
+  const parts = [...items]
+    .sort((a, b) => a.bbox.x - b.bbox.x)
+    .map((i) => i.text.trim())
+    .filter(Boolean);
+  let out = "";
+  for (const part of parts) {
+    if (!out) {
+      out = part;
+      continue;
+    }
+    const needsSpace = !CJK_RE.test(out[out.length - 1] ?? "") && !CJK_RE.test(part[0] ?? "");
+    out += (needsSpace ? " " : "") + part;
+  }
+  return out;
+}
+
+/** OCR 常把 ℃ 读成 (C)、(°C)；统一成规范单位写法。 */
+function normalizeUnit(raw: string): string {
+  const u = raw.trim();
+  if (/^(?:°C|C|℃)$/.test(u)) return "℃";
+  if (/^(?:°F|F|℉)$/.test(u)) return "℉";
+  if (u === "％") return "%";
+  return u;
+}
+
+/** 从图上方找最大字号的一行作为标题，并尝试从括号里取单位（如「（亿元）」）。 */
+export function extractTitle(
+  usable: FuseOcrItem[],
+  topLimit: number,
+  imageWidth: number,
+  minX = 0,
+): { title?: TextField; unit?: string } {
+  const leftBound = Math.max(imageWidth * 0.1, minX);
+  const above = usable.filter((item) => {
+    const cx = item.bbox.x + item.bbox.width / 2;
+    const cy = item.bbox.y + item.bbox.height / 2;
+    return cy < topLimit && cx > leftBound && cx < imageWidth * 0.9;
+  });
+  if (above.length === 0) return {};
+
+  // 按纵向中心把 OCR 片段聚成行：CJK 字形框高度起伏大（「元」比「年」高），不能按框高挑行，
+  // 否则标题会被切成只剩一两个高框片段。取最宽的一行作为标题。
+  const sorted = [...above].sort(
+    (a, b) => a.bbox.y + a.bbox.height / 2 - (b.bbox.y + b.bbox.height / 2),
+  );
+  const tallest = above.reduce((a, b) => (b.bbox.height > a.bbox.height ? b : a));
+  const tol = Math.max(6, Math.min(12, tallest.bbox.height * 0.45));
+  const rows: FuseOcrItem[][] = [];
+  let rowSum = 0;
+  for (const item of sorted) {
+    const cy = item.bbox.y + item.bbox.height / 2;
+    const row = rows[rows.length - 1];
+    if (row) {
+      if (Math.abs(cy - rowSum / row.length) <= tol) {
+        row.push(item);
+        rowSum += cy;
+        continue;
+      }
+    }
+    rows.push([item]);
+    rowSum = cy;
+  }
+  let line = rows[0]!;
+  let bestScore = -1;
+  for (const row of rows) {
+    const score = row.reduce((s, i) => s + i.bbox.width, 0);
+    if (score > bestScore) {
+      bestScore = score;
+      line = row;
+    }
+  }
+  line = [...line].sort((a, b) => a.bbox.x - b.bbox.x);
+  let text = joinOcrText(line);
+  if (!text) return {};
+  const confidence = Math.min(
+    0.99,
+    line.reduce((s, i) => s + i.confidence, 0) / Math.max(1, line.length),
+  );
+  const unitMatch = /[（(]([^（）()]{1,10})[）)]\s*$/.exec(text);
+  const unit = unitMatch?.[1] ? normalizeUnit(unitMatch[1]) : undefined;
+  // OCR 把 ℃ 读成 (C) 时，标题里的单位括号也一并规范
+  if (unit === "℃") {
+    text = text.replace(/[（(]\s*°?C\s*[）)]\s*$/, (m) =>
+      m.trimStart().startsWith("（") ? "（℃）" : "(℃)",
+    );
+  }
+  const title: TextField = { text, source: "ocr", confidence };
+  return unit ? { title, unit } : { title };
+}
 
 export interface Regression {
   slope: number;
@@ -136,31 +269,54 @@ function calibrateY(tickItems: FuseOcrItem[], imageHeight: number): Calibration 
   const unique = [...seen.values()].sort((a, b) => (a.value as number) - (b.value as number));
   if (unique.length < 2) return null;
 
-  const pairs = unique.map((item) => ({
-    pixel: item.bbox.y + item.bbox.height / 2,
-    value: item.value as number,
-  }));
-  let reg = fitAxis(pairs);
+  let fitItems = unique;
+  let reg = fitAxis(
+    fitItems.map((item) => ({
+      pixel: item.bbox.y + item.bbox.height / 2,
+      value: item.value as number,
+    })),
+  );
   if (!reg) return null;
-  if (pairs.length > 2) {
-    const values = pairs.map((p) => p.value);
+  if (fitItems.length > 2) {
+    const values = fitItems.map((item) => item.value as number);
     const span = Math.max(...values) - Math.min(...values) || 1;
-    const kept = pairs.filter(
-      (p) => Math.abs(applyCalibration(reg as Regression, p.pixel) - p.value) <= span * 0.15,
-    );
-    if (kept.length >= 2 && kept.length < pairs.length) {
-      const refit = fitAxis(kept);
-      if (refit) reg = refit;
+    // 单个刻度被 OCR 误读（如 20 读成 7）时，其位置换算值会明显偏离读数；剔除后重拟合
+    const kept = fitItems.filter((item) => {
+      const pixel = item.bbox.y + item.bbox.height / 2;
+      return (
+        Math.abs(applyCalibration(reg as Regression, pixel) - (item.value as number)) <= span * 0.15
+      );
+    });
+    if (kept.length >= 2 && kept.length < fitItems.length) {
+      const refit = fitAxis(
+        kept.map((item) => ({
+          pixel: item.bbox.y + item.bbox.height / 2,
+          value: item.value as number,
+        })),
+      );
+      if (refit) {
+        reg = refit;
+        fitItems = kept;
+      }
     }
   }
-  const steps = unique
+  const steps = fitItems
     .slice(1)
-    .map((t, i) => Math.abs((t.value as number) - (unique[i]?.value as number)));
-  const ticks: Tick[] = unique.map((item) => ({
-    value: item.value as number,
-    label: item.text,
-    pixel: Math.min(1, Math.max(0, (item.bbox.y + item.bbox.height / 2) / imageHeight)),
-  }));
+    .map((t, i) => Math.abs((t.value as number) - (fitItems[i]?.value as number)));
+  const ticks: Tick[] = [];
+  let prevPixel = Infinity;
+  for (const item of fitItems) {
+    const pixel = item.bbox.y + item.bbox.height / 2;
+    // 数值升序时 y 必须递减（y 向下）；再兜一层单调过滤，保证 IR 不变量成立
+    if (!(pixel < prevPixel)) continue;
+    prevPixel = pixel;
+    ticks.push({
+      value: item.value as number,
+      label: item.text,
+      pixel: Math.min(1, Math.max(0, pixel / imageHeight)),
+    });
+  }
+  if (ticks.length < 2) return null;
   return { reg, ticks, step: Math.abs(median(steps)) || 1 };
 }
 
@@ -216,7 +372,7 @@ export function fuseBarChart(input: FuseBarInput): ChartIR {
       const dist = Math.abs(icx - cx);
       if (dist < bestLabelDist && dist <= barW * 0.9) {
         bestLabelDist = dist;
-        catLabel = item.text.replace(/\s+/g, "");
+        catLabel = cleanLabelText(item.text);
       }
     }
 
@@ -287,6 +443,12 @@ export function fuseBarChart(input: FuseBarInput): ChartIR {
     return point;
   });
 
+  const { title, unit } = extractTitle(
+    ocr.filter((item) => item.confidence >= 0.05),
+    topMost - 8,
+    imageWidth,
+    plotLeft - 10,
+  );
   let yAxis: AxisIR;
   if (calibrated) {
     yAxis = {
@@ -298,7 +460,27 @@ export function fuseBarChart(input: FuseBarInput): ChartIR {
   } else {
     yAxis = { kind: "linear", ticks: [], calibrated: false };
   }
+  if (unit) yAxis.unit = { text: unit, source: "ocr", confidence: 0.85 };
 
+  const barLabels = points.map((p) => p.label);
+  fillYearLabels(barLabels);
+  {
+    const titleEarly = extractTitle(
+      ocr.filter((item) => item.confidence >= 0.05),
+      topMost - 8,
+      imageWidth,
+      plotLeft - 10,
+    );
+    const fromTitle = yearsFromTitle(titleEarly.title?.text, bars.length);
+    const missing = barLabels.some((label) => !label || isYearLabel(label) === null);
+    if (fromTitle && missing) {
+      for (let i = 0; i < barLabels.length; i += 1) barLabels[i] = fromTitle[i];
+    }
+  }
+  points.forEach((p, i) => {
+    const label = barLabels[i];
+    if (label) p.label = label;
+  });
   const allYears = points.map((p) => (p.label ? isYearLabel(p.label) : null));
   const isTime = allYears.every((y) => y !== null);
   const xTicks: Tick[] = points.map((p, i) => ({
@@ -312,7 +494,7 @@ export function fuseBarChart(input: FuseBarInput): ChartIR {
     calibrated: points.every((p) => Boolean(p.label)),
   };
 
-  return {
+  const result: ChartIR = {
     version: CHART_IR_VERSION,
     id: input.id ?? `chart-${input.imageHash.slice(0, 8)}`,
     source: { imageHash: input.imageHash, width: imageWidth, height: imageHeight },
@@ -328,4 +510,639 @@ export function fuseBarChart(input: FuseBarInput): ChartIR {
       overallConfidence: points.reduce((m, p) => Math.min(m, p.confidence), 1),
     },
   };
+  if (title) result.title = title;
+  return result;
+}
+
+/** 清洗 OCR 类目文字：去空白与首尾标点（如「2025.」「2025,」）。 */
+export function cleanLabelText(raw: string): string {
+  return raw.replace(/\s+/g, "").replace(/^[.,，。;；:：'"`]+|[.,，。;；:：'"`]+$/g, "");
+}
+
+const STRICT_YEAR = /^(19|20)\d{2}$/;
+
+/** 从标题里的年份区间（如「2020—2024 年营收」）推断等距年份序列；点数与区间长度一致才采用。 */
+export function yearsFromTitle(title: string | undefined, count: number): string[] | null {
+  if (!title || count < 2) return null;
+  const match = /((?:19|20)\d{2})\s*[—–\-~〜至到]\s*((?:19|20)\d{2})/.exec(title);
+  if (!match) return null;
+  const start = Number(match[1]);
+  const end = Number(match[2]);
+  if (!(end > start) || end - start + 1 !== count) return null;
+  return Array.from({ length: count }, (_, i) => String(start + i));
+}
+
+/**
+ * 时间轴年份标签修复（柱/折线共用）：
+ * 1) 清洗标点与空白；
+ * 2) 若存在 ≥2 个严格四位年份，按「序号 → 年份」稳健拟合（枚举两点，取内点最多且残差最小的等差序列）；
+ * 3) 缺失、乱码（如 ao7 / zol）与被误读的年份统一改写为拟合出的连续年份。
+ * 类目轴（非年份）只做第 1 步清洗，不受影响。
+ */
+export function fillYearLabels(labels: (string | undefined)[]): void {
+  labels.forEach((label, index) => {
+    if (label !== undefined) labels[index] = cleanLabelText(label);
+  });
+  const known: { index: number; year: number }[] = [];
+  labels.forEach((label, index) => {
+    if (label && STRICT_YEAR.test(label)) known.push({ index, year: Number(label) });
+  });
+  if (known.length < 2) return;
+
+  let best: { slope: number; intercept: number; inliers: number; residual: number } | null = null;
+  for (let a = 0; a < known.length; a += 1) {
+    for (let b = a + 1; b < known.length; b += 1) {
+      const ka = known[a]!;
+      const kb = known[b]!;
+      if (kb.index === ka.index) continue;
+      const slope = (kb.year - ka.year) / (kb.index - ka.index);
+      if (!(slope >= 1 && slope <= 5) || Math.abs(slope - Math.round(slope)) > 0.01) continue;
+      const intercept = ka.year - slope * ka.index;
+      let inliers = 0;
+      let residual = 0;
+      for (const k of known) {
+        const diff = Math.abs(slope * k.index + intercept - k.year);
+        if (diff <= 0.3) {
+          inliers += 1;
+          residual += diff;
+        }
+      }
+      if (
+        !best ||
+        inliers > best.inliers ||
+        (inliers === best.inliers && residual < best.residual)
+      ) {
+        best = { slope, intercept, inliers, residual };
+      }
+    }
+  }
+  if (!best) return;
+  if (best.inliers < 2 || best.inliers < Math.ceil(known.length * 0.6)) return;
+
+  for (let i = 0; i < labels.length; i += 1) {
+    const year = Math.round(best.slope * i + best.intercept);
+    if (year < 1900 || year > 2100) continue;
+    const current = labels[i];
+    if (current !== undefined && STRICT_YEAR.test(current)) {
+      const diff = Math.abs(best.slope * i + best.intercept - Number(current));
+      if (diff <= 0.3) continue;
+    }
+    labels[i] = String(year);
+  }
+}
+
+/**
+ * A+B 融合（手册 §13.4）→ 折线图 Chart-IR。
+ * 容差：图上标签与几何 ≤2% 记 fused；2%–8% 记 label_soft；>8% 记 label_mismatch（置信度减半）。
+ */
+export function fuseLineChart(input: FuseLineInput): ChartIR {
+  const { geo, ocr } = input;
+  const { imageWidth, imageHeight } = geo;
+  if (imageWidth <= 0 || imageHeight <= 0) throw new Error("fuseLineChart: 图像尺寸无效");
+  const rawPoints = [...geo.points].sort((a, b) => a.x - b.x);
+  if (rawPoints.length < 2) throw new Error("fuseLineChart: 至少需要 2 个数据点");
+  const usable = ocr.filter((item) => item.confidence >= MIN_OCR_CONF);
+
+  const top = Math.min(...rawPoints.map((p) => p.y));
+  const bottom = Math.max(...rawPoints.map((p) => p.y));
+  const left = Math.min(...rawPoints.map((p) => p.x));
+  const right = Math.max(...rawPoints.map((p) => p.x));
+
+  const tickItems = usable.filter((item) => {
+    if (item.value === null) return false;
+    const cx = item.bbox.x + item.bbox.width / 2;
+    const cy = item.bbox.y + item.bbox.height / 2;
+    return (
+      cx < left - 2 &&
+      cy > top - Math.max(120, imageHeight * 0.35) &&
+      cy < Math.min(imageHeight, bottom + 110)
+    );
+  });
+  const calibrated = calibrateY(tickItems, imageHeight);
+
+  // 横轴类目标签：落在最低数据点下方一段距离之外（避免把点下方的数据标签当类目）
+  const xMinY = bottom + Math.max(18, imageHeight * 0.035);
+  const xTexts = usable.filter((item) => {
+    const cy = item.bbox.y + item.bbox.height / 2;
+    return cy > xMinY && cy < imageHeight;
+  });
+
+  const spacing =
+    rawPoints.length >= 2
+      ? (right - left) / Math.max(1, rawPoints.length - 1)
+      : Math.max(20, imageWidth * 0.1);
+  const xTolerance = Math.max(18, spacing * 0.45);
+
+  const labels: (string | undefined)[] = rawPoints.map((point) => {
+    let best: string | undefined;
+    let bestDist = Infinity;
+    for (const item of xTexts) {
+      const icx = item.bbox.x + item.bbox.width / 2;
+      const dist = Math.abs(icx - point.x);
+      if (dist < bestDist && dist <= xTolerance) {
+        bestDist = dist;
+        best = cleanLabelText(item.text);
+      }
+    }
+    return best;
+  });
+  fillYearLabels(labels);
+  const { title, unit } = extractTitle(
+    ocr.filter((item) => item.confidence >= 0.05),
+    top - 10,
+    imageWidth,
+    left - 15,
+  );
+  {
+    const fromTitle = yearsFromTitle(title?.text, rawPoints.length);
+    const missing = labels.some((label) => !label || isYearLabel(label) === null);
+    if (fromTitle && missing) {
+      for (let i = 0; i < labels.length; i += 1) labels[i] = fromTitle[i];
+    }
+  }
+
+  // 数据标签候选：带数字、位于绘图区附近（不在横轴标签区）
+  const labelItems = usable.filter((item) => {
+    if (item.value === null) return false;
+    const cx = item.bbox.x + item.bbox.width / 2;
+    const cy = item.bbox.y + item.bbox.height / 2;
+    // 折线没有数据标签时，纵轴刻度数字紧挨最左点，不能当成该点的图上标注
+    if (cx < left - 10) return false;
+    return cx <= right + 24 && cy >= top - 56 && cy <= xMinY && /[\d０-９]/.test(item.text);
+  });
+
+  const points: PointIR[] = rawPoints.map((point, index) => {
+    let label: FuseOcrItem | null = null;
+    let bestScore = Infinity;
+    for (const item of labelItems) {
+      const icx = item.bbox.x + item.bbox.width / 2;
+      const icy = item.bbox.y + item.bbox.height / 2;
+      const dx = Math.abs(icx - point.x);
+      const dy = Math.abs(icy - point.y);
+      if (dx > Math.max(18, spacing * 0.42) || dy > 30) continue;
+      const score = dx + dy;
+      if (score < bestScore) {
+        bestScore = score;
+        label = item;
+      }
+    }
+
+    const flags: string[] = [];
+    let value: number | null = null;
+    let source: PointIR["source"] = "geometry";
+    let confidence = 0.5;
+
+    if (calibrated) {
+      const geoValue = roundToStep(applyCalibration(calibrated.reg, point.y), calibrated.step);
+      value = geoValue;
+      source = "geometry";
+      confidence = 0.85;
+      if (label && label.value !== null) {
+        const rel =
+          Math.abs(geoValue - label.value) /
+          Math.max(Math.abs(label.value), Math.abs(geoValue), 1e-6);
+        if (rel <= 0.02) {
+          source = "fused";
+          confidence = Math.min(CONFIDENCE_MAX, 0.85 + 0.1);
+        } else if (rel <= 0.08) {
+          flags.push("label_soft");
+          confidence = 0.68;
+        } else {
+          flags.push("label_mismatch");
+          confidence = 0.425;
+        }
+      }
+    } else {
+      flags.push("no_calibration");
+      if (label && label.value !== null) {
+        value = label.value;
+        source = "ocr";
+        confidence = Math.min(0.45, 0.8 * label.confidence);
+      } else {
+        value = null;
+        source = "geometry";
+        confidence = 0.3;
+      }
+    }
+
+    const pointIr: PointIR = {
+      index,
+      value,
+      pixel: {
+        x: Math.min(1, Math.max(0, point.x / imageWidth)),
+        y: Math.min(1, Math.max(0, point.y / imageHeight)),
+      },
+      source,
+      confidence,
+    };
+    const textLabel = labels[index];
+    if (textLabel) pointIr.label = textLabel;
+    if (label) pointIr.valueText = label.text;
+    if (flags.length) pointIr.flags = flags;
+    return pointIr;
+  });
+
+  let yAxis: AxisIR;
+  if (calibrated) {
+    yAxis = {
+      kind: calibrated.reg.log ? "log" : "linear",
+      ticks: calibrated.ticks,
+      calibrated: true,
+      calibSource: "ticks",
+    };
+  } else {
+    yAxis = { kind: "linear", ticks: [], calibrated: false };
+  }
+  if (unit) yAxis.unit = { text: unit, source: "ocr", confidence: 0.85 };
+
+  const allYears = points.map((p) => (p.label ? isYearLabel(p.label) : null));
+  const isTime = allYears.every((y) => y !== null);
+  const xAxis: AxisIR = {
+    kind: isTime ? "time" : "category",
+    ticks: points.map((p, i) => ({
+      value: i,
+      label: p.label ?? String(i + 1),
+      pixel: p.pixel.x,
+    })),
+    calibrated: points.every((p) => Boolean(p.label)),
+  };
+
+  const result: ChartIR = {
+    version: CHART_IR_VERSION,
+    id: input.id ?? `chart-${input.imageHash.slice(0, 8)}`,
+    source: { imageHash: input.imageHash, width: imageWidth, height: imageHeight },
+    chartType: "line",
+    typeConfidence: 0.88,
+    xAxis,
+    yAxis,
+    series: [{ id: "s1", kind: "line", points }],
+    verification: {
+      status: "pass",
+      checks: [],
+      conflicts: [],
+      overallConfidence: points.reduce((m, p) => Math.min(m, p.confidence), 1),
+    },
+  };
+  if (title) result.title = title;
+  return result;
+}
+
+/** 从文本中提取百分比与名称：「研发 40%」→ { percent: 40, label: "研发" }。 */
+export function parsePercentLabel(text: string): { percent: number | null; label: string } {
+  const normalized = text.replace(/％/g, "%").replace(/，/g, ",").trim();
+  const match = /(-?\d+(?:\.\d+)?)\s*%/.exec(normalized);
+  if (!match) {
+    // 纯名称（不含数字）才作为标签
+    return { percent: null, label: /\d/.test(normalized) ? "" : normalized };
+  }
+  const percent = Number(match[1]);
+  const label = normalized
+    .replace(match[0], "")
+    .replace(/[%％]/g, " ")
+    .replace(/^[\s:：·\-—]+|[\s:：·\-—,]+$/g, "")
+    .trim();
+  return { percent: Number.isFinite(percent) ? percent : null, label };
+}
+
+function angleOf(cx: number, cy: number, px: number, py: number): number {
+  const raw = (Math.atan2(px - cx, -(py - cy)) * 180) / Math.PI;
+  return (raw + 360) % 360;
+}
+
+function sliceAtAngle(slice: FusePieSliceGeo, angle: number): boolean {
+  let a = angle;
+  if (a < slice.startAngle - 1e-6) a += 360;
+  return a >= slice.startAngle - 1e-6 && a <= slice.endAngle + 1e-6;
+}
+
+/**
+ * A+B 融合（手册 §13.4）→ 饼图 Chart-IR。
+ * 扇区占比以几何角度为主（角度/360×100），图上百分比标签用于一致性核验：
+ * ≤2 个百分点 fused；2–5 label_soft；>5 label_mismatch（置信度减半）。
+ */
+export function fusePieChart(input: FusePieInput): ChartIR {
+  const { geo, ocr } = input;
+  const { imageWidth, imageHeight, cx, cy, radius } = geo;
+  if (imageWidth <= 0 || imageHeight <= 0) throw new Error("fusePieChart: 图像尺寸无效");
+  const rawSlices = geo.slices
+    .map((s) => ({ startAngle: s.startAngle, endAngle: s.endAngle }))
+    .sort((a, b) => a.startAngle - b.startAngle);
+  if (rawSlices.length < 2) throw new Error("fusePieChart: 至少需要 2 个扇区");
+  const usable = ocr.filter((item) => item.confidence >= MIN_OCR_CONF);
+
+  interface Annotated {
+    item: FuseOcrItem;
+    percent: number | null;
+    labelText: string;
+    sliceIndex: number | null;
+    radial: number;
+  }
+  const annotated: Annotated[] = usable.map((item) => {
+    const ix = item.bbox.x + item.bbox.width / 2;
+    const iy = item.bbox.y + item.bbox.height / 2;
+    const angle = angleOf(cx, cy, ix, iy);
+    const radial = Math.hypot(ix - cx, iy - cy) / Math.max(1, radius);
+    let sliceIndex: number | null = null;
+    rawSlices.forEach((s, i) => {
+      if (sliceIndex === null && sliceAtAngle(s, angle)) sliceIndex = i;
+    });
+    if (radial > 1.15 || radial < 0.05) sliceIndex = null;
+    const parsed = parsePercentLabel(item.text);
+    let percent = parsed.percent;
+    let labelText = parsed.label;
+    if (percent === null && item.value !== null && sliceIndex !== null) {
+      const yearLike = isYearLabel(item.text.trim()) !== null;
+      if (!yearLike && item.value >= 0 && item.value <= 100 && item.text.trim().length <= 6) {
+        percent = item.value;
+        labelText = labelText || "";
+      }
+    }
+    return { item, percent, labelText, sliceIndex, radial };
+  });
+
+  // 图例行：饼外同一行里的「色块 + 名称片段 + 百分比」常被 OCR 拆成多个块，
+  // 按纵向中心聚成行，拼出名称与百分比，供扇区按百分比配对名称。
+  interface LegendEntry {
+    percent: number;
+    name: string;
+    cy: number;
+    percentItem: Annotated;
+  }
+  const external = annotated
+    .filter((a) => a.sliceIndex === null && a.radial > 0.95)
+    .sort(
+      (a, b) => a.item.bbox.y + a.item.bbox.height / 2 - (b.item.bbox.y + b.item.bbox.height / 2),
+    );
+  const legendEntries: LegendEntry[] = [];
+  {
+    const rows: Annotated[][] = [];
+    for (const a of external) {
+      const cy = a.item.bbox.y + a.item.bbox.height / 2;
+      const row = rows[rows.length - 1];
+      if (row) {
+        const mean =
+          row.reduce((sum, x) => sum + x.item.bbox.y + x.item.bbox.height / 2, 0) / row.length;
+        if (Math.abs(cy - mean) <= 9) {
+          row.push(a);
+          continue;
+        }
+      }
+      rows.push([a]);
+    }
+    for (const row of rows) {
+      const percentItem = row.find((a) => a.percent !== null);
+      if (!percentItem) continue;
+      let nameItems = row
+        .filter((a) => a.percent === null && a.labelText.length > 0 && !/\d/.test(a.labelText))
+        .sort((a, b) => a.item.bbox.x - b.item.bbox.x);
+      if (nameItems.length > 0) {
+        // 图例色块常被 OCR 读成方块字或乱码字母（B / 国 / © / mE / OB），位于行首：
+        // 若行内有中文名称，丢掉第一个汉字之前的所有前缀碎片
+        const firstCjk = nameItems.findIndex((a) => /[\u3400-\u9fff]/.test(a.labelText));
+        if (firstCjk > 0) nameItems = nameItems.slice(firstCjk);
+        if (nameItems.length > 0) {
+          const first = nameItems[0]!;
+          const text = first.item.text.trim();
+          const w = first.item.bbox.width;
+          const h = first.item.bbox.height;
+          const square = w > 0 && h > 0 && w / h >= 0.7 && w / h <= 1.5 && w <= 24;
+          const symbol = !/[\p{L}\p{N}]/u.test(text) || /[©®™•·]/.test(text);
+          if (
+            symbol ||
+            (square && Array.from(text).length === 1 && nameItems.length > 1 && firstCjk <= 0)
+          ) {
+            nameItems = nameItems.slice(1);
+          }
+        }
+      }
+      const name = nameItems.map((a) => a.labelText).join("");
+      const cy = percentItem.item.bbox.y + percentItem.item.bbox.height / 2;
+      legendEntries.push({
+        percent: percentItem.percent as number,
+        name,
+        cy,
+        percentItem,
+      });
+    }
+  }
+
+  const { title } = extractTitle(
+    ocr.filter((item) => item.confidence >= 0.05),
+    cy - radius - 4,
+    imageWidth,
+    cx - radius * 0.8,
+  );
+
+  const usedLegend = new Set<number>();
+  const geoValues = rawSlices.map(
+    (slice) => Math.round((Math.max(0, slice.endAngle - slice.startAngle) / 360) * 1000) / 10,
+  );
+
+  // 图例与扇区顺序对齐：饼图图例通常自上而下按扇区顺时针顺序排列。
+  // 当图例行数与扇区数相同且逐行百分比都在合理范围（≤30 个百分点）内，直接按序号配对——
+  // 即使某块标注被放大（故障图），也不会去抢相邻扇区的标注。
+  const rowForSlice: (number | null)[] = rawSlices.map(() => null);
+  if (legendEntries.length === rawSlices.length) {
+    const aligned = legendEntries.every(
+      (entry, i) => Math.abs(entry.percent - (geoValues[i] as number)) <= 30,
+    );
+    if (aligned) {
+      legendEntries.forEach((_, i) => {
+        rowForSlice[i] = i;
+      });
+    }
+  }
+
+  // 百分比候选分配：扇区内部标签按所属扇区直接归属；其余未定的扇区按序号对齐图例行，
+  // 无法对齐时再与图例百分比按「差值最小者优先、每条图例只能用一次」全局配对。
+  const percentCandidates: (Annotated | null)[] = rawSlices.map((_, index) => {
+    // 图例与扇区已按序号对齐时，图例行（漂白遍 OCR 更干净）优先，
+    // 避免扇区内被误读的低置信碎片（如「16%」读成「1%」）顶掉正确标注
+    const row = rowForSlice[index];
+    let inside: Annotated | null = null;
+    let insideDiff = Infinity;
+    for (const a of annotated) {
+      if (a.percent === null || a.sliceIndex !== index) continue;
+      const diff = Math.abs(a.percent - (geoValues[index] as number));
+      if (diff <= 30 && diff < insideDiff) {
+        insideDiff = diff;
+        inside = a;
+      }
+    }
+    if (row !== null && row !== undefined) {
+      const legendItem = legendEntries[row]!.percentItem;
+      // 图例百分比若与几何明显冲突（如「10%」被读成「1%」），而扇区内标签与几何吻合，则改信扇区内标签
+      const legendDiff = Math.abs((legendItem.percent as number) - (geoValues[index] as number));
+      if (legendDiff > 5 && inside && insideDiff <= 5) return inside;
+      return legendItem;
+    }
+    return inside;
+  });
+  {
+    const legendPercents = annotated.filter(
+      (a) => a.percent !== null && a.sliceIndex === null && a.radial > 0.95,
+    );
+    const pairs: { slice: number; legend: number; diff: number }[] = [];
+    for (let index = 0; index < rawSlices.length; index += 1) {
+      if (percentCandidates[index]) continue;
+      legendPercents.forEach((a, li) => {
+        const diff = Math.abs((a.percent as number) - (geoValues[index] as number));
+        if (diff <= 20) pairs.push({ slice: index, legend: li, diff });
+      });
+    }
+    pairs.sort((a, b) => a.diff - b.diff || a.slice - b.slice);
+    const usedCandidates = new Set<Annotated>();
+    const takenSlices = new Set<number>();
+    for (const pair of pairs) {
+      if (takenSlices.has(pair.slice) || usedCandidates.has(legendPercents[pair.legend]!)) continue;
+      percentCandidates[pair.slice] = legendPercents[pair.legend]!;
+      usedCandidates.add(legendPercents[pair.legend]!);
+      takenSlices.add(pair.slice);
+    }
+  }
+
+  /** 扇区内部若只有名称（无百分比），只接受像中文名称的项，避免把误读的百分号当名称。 */
+  const insideNameAt = (index: number, exclude: Annotated | null): Annotated | null => {
+    for (const a of annotated) {
+      if (a === exclude || a.sliceIndex !== index) continue;
+      if (!a.labelText || !/[\u3400-\u9fff]/.test(a.labelText)) continue;
+      if (a.labelText.length > 12 || a.item.confidence < 0.5) continue;
+      return a;
+    }
+    return null;
+  };
+
+  const points: PointIR[] = rawSlices.map((slice, index) => {
+    const geoValue = geoValues[index] as number;
+    const flags: string[] = [];
+    const percentCandidate = percentCandidates[index] ?? null;
+
+    let labelText = "";
+    const value: number | null = geoValue;
+    let source: PointIR["source"] = "geometry";
+    let confidence = 0.85;
+    let valueText: string | undefined;
+
+    if (percentCandidate) {
+      valueText = percentCandidate.item.text;
+      labelText = percentCandidate.labelText;
+      const diff = Math.abs((percentCandidate.percent as number) - geoValue);
+      if (diff <= 2) {
+        source = "fused";
+        confidence = Math.min(CONFIDENCE_MAX, 0.85 + 0.1);
+      } else if (diff <= 5) {
+        flags.push("label_soft");
+        confidence = 0.68;
+      } else {
+        flags.push("label_mismatch");
+        confidence = 0.425;
+      }
+      // 若百分比候选来自图例行（带名称），直接用同一行名称，最可靠
+      const ownLegendIndex = legendEntries.findIndex(
+        (entry) => entry.percentItem === percentCandidate,
+      );
+      if (ownLegendIndex >= 0 && !usedLegend.has(ownLegendIndex)) {
+        const ownName = legendEntries[ownLegendIndex]!.name;
+        if (ownName) {
+          labelText = ownName;
+          usedLegend.add(ownLegendIndex);
+        }
+      }
+    } else {
+      flags.push("ocr_missing");
+      confidence = 0.8;
+    }
+    // 图例按序号对齐的扇区：即使百分比来自扇区内部标签，也用对齐行的名称
+    const alignedRow = rowForSlice[index];
+    if (
+      !labelText &&
+      alignedRow !== null &&
+      alignedRow !== undefined &&
+      !usedLegend.has(alignedRow)
+    ) {
+      const alignedName = legendEntries[alignedRow]!.name;
+      if (alignedName) {
+        labelText = alignedName;
+        usedLegend.add(alignedRow);
+      }
+    }
+
+    // 名称补全：扇区内像名称的文字 → 图例行名称（按百分比与几何值配对）
+    if (!labelText) {
+      const insideName = insideNameAt(index, percentCandidate);
+      if (insideName) labelText = insideName.labelText;
+    }
+    if (!labelText) {
+      const anchorPercent = percentCandidate?.percent ?? null;
+      const anchorLegendIndex = percentCandidate
+        ? legendEntries.findIndex((entry) => entry.percentItem === percentCandidate)
+        : -1;
+      let bestIdx = -1;
+      let bestScore = Infinity;
+      legendEntries.forEach((entry, i) => {
+        if (usedLegend.has(i) || !entry.name) return;
+        if (Math.abs(entry.percent - geoValue) > 8) return;
+        const pDiff =
+          anchorPercent === null
+            ? Math.abs(entry.percent - geoValue)
+            : Math.abs(entry.percent - anchorPercent);
+        if (anchorPercent !== null && pDiff > 8) return;
+        // 与扇区百分比候选同一图例行（名称曾在行首被当成色块剔除时仍能对上比例）
+        const sameRowBonus = i === anchorLegendIndex ? -1 : 0;
+        const score = pDiff * 10 + Math.abs(entry.percent - geoValue) + sameRowBonus;
+        if (score < bestScore) {
+          bestScore = score;
+          bestIdx = i;
+        }
+      });
+      if (bestIdx >= 0) {
+        labelText = legendEntries[bestIdx]!.name;
+        usedLegend.add(bestIdx);
+      }
+    }
+
+    const midAngle = ((slice.startAngle + slice.endAngle) / 2) * (Math.PI / 180);
+    const px = cx + Math.sin(midAngle) * radius * 0.62;
+    const py = cy - Math.cos(midAngle) * radius * 0.62;
+
+    const point: PointIR = {
+      index,
+      value,
+      pixel: {
+        x: Math.min(1, Math.max(0, px / imageWidth)),
+        y: Math.min(1, Math.max(0, py / imageHeight)),
+      },
+      source,
+      confidence,
+    };
+    if (labelText) point.label = labelText;
+    if (valueText) point.valueText = valueText;
+    if (flags.length) point.flags = flags;
+    return point;
+  });
+
+  const result: ChartIR = {
+    version: CHART_IR_VERSION,
+    id: input.id ?? `chart-${input.imageHash.slice(0, 8)}`,
+    source: { imageHash: input.imageHash, width: imageWidth, height: imageHeight },
+    chartType: "pie",
+    typeConfidence: 0.9,
+    pie: {
+      center: {
+        x: Math.min(1, Math.max(0, cx / imageWidth)),
+        y: Math.min(1, Math.max(0, cy / imageHeight)),
+      },
+      radius: radius / imageWidth,
+      slices: rawSlices,
+    },
+    series: [{ id: "s1", kind: "pie", points }],
+    verification: {
+      status: "pass",
+      checks: [],
+      conflicts: [],
+      overallConfidence: points.reduce((m, p) => Math.min(m, p.confidence), 1),
+    },
+  };
+  if (title) result.title = title;
+  return result;
 }

@@ -27,14 +27,18 @@
 | typescript-eslint | `^8.77.0` | MIT | TypeScript 的 ESLint 规则 | typescript-eslint 贡献者 |
 | prettier | `^3.10.3` | MIT | 代码格式化 | Prettier 贡献者 |
 | tsx | `^4.23.16` | MIT | 运行 TypeScript 脚本 | tsx 贡献者 |
+| playwright-core | `^1.66.1` | Apache-2.0 | 无头 Chromium 驱动真实管线评测（`pnpm bench:real`，仅开发/评测，不进产品包） | Microsoft Corporation |
 | @types/node | `^26.6.12` | MIT | Node.js 类型定义 | DefinitelyTyped 贡献者 |
 | tesseract.js | `^7.0.0` | Apache-2.0 | 浏览器内 OCR（Tier 0 B 路） | Tesseract.js 贡献者 |
 | tesseract.js-core（经 `pnpm fetch:ocr` 下载） | `7.0.0`（simd-lstm） | Apache-2.0 | Tesseract WASM 核心 | Tesseract.js 贡献者 |
 | tessdata_fast `eng`（经 `pnpm fetch:ocr` 下载） | `4.0.0_fast` | Apache-2.0 | 英文/数字识别语言包 | Tesseract OCR 贡献者 |
+| tessdata_best `chi_sim`（经 `pnpm fetch:ocr` 下载） | `4.0.0_best` | Apache-2.0 | 简体中文识别语言包（高精度，约 12 MB gz） | Tesseract OCR 贡献者 |
+| @huggingface/transformers（运行时从 jsDelivr CDN 动态加载，不进产品包） | `3.8.1` | Apache-2.0 | Tier 1 VLM 浏览器推理（WebGPU） | Hugging Face, Inc. |
+| SmolVLM-500M-Instruct（运行时从 HF 镜像下载并缓存于浏览器） | `HuggingFaceTB/SmolVLM-500M-Instruct`（q4 ONNX） | Apache-2.0 | Tier 1 侧读模型权重 | Hugging Face, Inc. |
 
 ## 3. 许可证原文附录
 
-- Apache-2.0 组件：TypeScript（`typescript`）、tesseract.js、tesseract.js-core、tessdata_fast `eng`。许可证全文见 <https://www.apache.org/licenses/LICENSE-2.0>；本项目未修改其源码。
+- Apache-2.0 组件：TypeScript（`typescript`）、playwright-core、tesseract.js、tesseract.js-core、tessdata_fast `eng`、tessdata_best `chi_sim`、@huggingface/transformers、SmolVLM-500M-Instruct。许可证全文见 <https://www.apache.org/licenses/LICENSE-2.0>；本项目未修改其源码。
 - 其余直接依赖均为 MIT，许可证全文见 <https://opensource.org/license/mit>；本项目未修改其源码。
 
 ## 4. 修改声明
@@ -46,7 +50,8 @@
 | 素材 | 来源 | 许可证 | 说明 |
 | --- | --- | --- | --- |
 | `apps/web/public/samples/bar.svg`、`line.svg`、`pie.svg` | 本项目自制 | MIT | 数据为虚构示例（营收、气温、费用结构），不代表真实统计 |
-| `apps/web/public/ocr/*`（不入库，`pnpm fetch:ocr` 获取） | tesseract.js / tesseract.js-core / tessdata_fast 官方发布 | Apache-2.0 | OCR worker、WASM 核心与 `eng` 语言包，原样分发 |
+| `apps/web/public/ocr/*`（不入库，`pnpm fetch:ocr` 获取） | tesseract.js / tesseract.js-core / tessdata_fast / tessdata_best 官方发布 | Apache-2.0 | OCR worker、WASM 核心与 `eng`（fast）+ `chi_sim`（best）语言包，原样分发 |
+| `packages/bench/datasets/synthetic-300/cases.json` | 本项目脚本 `generateSyntheticCases()` 生成 | MIT | 300 张合成图的金标/预测/问答快照；SVG 由种子 20261228 确定性生成 |
 
 ## 6. 免责声明
 
@@ -54,5 +59,6 @@
 
 ## 7. 待确认事项
 
-- 间接依赖（transitive dependencies）及其许可证尚未逐项枚举，待 W3 引入许可证检查脚本后补全；当前直接依赖中未发现 GPL/AGPL 或来源不明组件。
-- 规划中的中文 OCR 与 VLM 依赖（`onnxruntime-web`、`PP-OCRv5 onnx`、`chi_sim` 语言包、transformers.js 及模型权重）尚未引入，引入时在本文件第 2 节补登并更新 [开发手册附录 C](./docs/handbook.md)。
+- 间接依赖（transitive dependencies）及其许可证尚未逐项枚举，待引入许可证检查脚本后补全；当前直接依赖中未发现 GPL/AGPL 或来源不明组件。
+- `@huggingface/transformers@3.8.1` 与 `SmolVLM-500M-Instruct` 只在用户开启 Tier 1 时由浏览器从 CDN / HF 镜像加载，不随仓库或构建产物分发；离线环境不加载，Tier 0 不受影响。
+- 除上述组件外，规划中的其它 VLM 候选（Moondream2、Qwen2.5-VL-3B-Instruct 等）尚未接入，接入时在本文件第 2 节补登并更新 [开发手册附录 C](./docs/handbook.md)。

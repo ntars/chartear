@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,6 +20,20 @@ export interface BenchFailure {
   reason: string;
 }
 
+export type BenchPipeline = "skeleton" | "real";
+
+/** 单一图型的细分指标（真实跑分报告中按图型列出）。 */
+export interface BenchTypeBreakdown {
+  total: number;
+  classificationAccuracy: number;
+  structureExactMatch: number;
+  valueRelativeErrorMedian: number;
+  valueRelativeErrorP90: number;
+  conflictRecall: number;
+  conflictFalsePositiveRate: number;
+  qaAccuracy: number;
+}
+
 export interface BenchReport {
   generatedAt: string;
   totalCases: number;
@@ -29,6 +44,21 @@ export interface BenchReport {
   dataset?: string;
   /** 数据说明/免责声明。 */
   note?: string;
+  /** 管线类型：skeleton=读取预存预测；real=真实管线现场跑分。 */
+  pipeline?: BenchPipeline;
+  /** 未通过的案例总数（failures 仅列最差 5 条）。 */
+  failingCases?: number;
+  /** 失败类型分布（按原因类别计数）。 */
+  failureCounts?: { category: string; count: number }[];
+  /** 按金标图型细分的指标。 */
+  byChartType?: Partial<Record<ChartType, BenchTypeBreakdown>>;
+  /** 混淆矩阵：gold.chartType → 预测 chartType（未产出记 none）→ 数量。 */
+  confusion?: Record<string, Record<string, number>>;
+  /** 真实管线单例耗时（毫秒，取自 case.durationMs）。 */
+  timingMedianMs?: number;
+  timingP90Ms?: number;
+  /** 已知缺陷/局限（真实跑分由 runner 传入）。 */
+  knownIssues?: string[];
 }
 
 export interface BenchOptions {
@@ -37,11 +67,13 @@ export interface BenchOptions {
   limit?: number;
   /** false 时不写报告文件（测试/试跑用）；默认 true。 */
   write?: boolean;
+  pipeline?: BenchPipeline;
 }
 
 export interface BenchPoint {
   label?: string;
-  value: number;
+  /** null 表示管线未能读出该点数值（按最大误差计）。 */
+  value: number | null;
 }
 
 export interface BenchChart {
@@ -72,6 +104,8 @@ export interface BenchCase {
   /** 是否注入故障（标签遮挡、刻度异常等），用于冲突召回/误报。 */
   faultInjected?: boolean;
   qa?: BenchQa;
+  /** 真实管线单例耗时（毫秒）。 */
+  durationMs?: number;
 }
 
 export interface BenchDataset {
@@ -84,11 +118,27 @@ const PKG_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_ROOT = resolve(PKG_ROOT, "../..");
 
 export const DEFAULT_DATASET_DIR = "packages/bench/datasets/skeleton";
+export const DEFAULT_REAL_DATASET_DIR = "packages/bench/datasets/synthetic-300";
 export const DEFAULT_REPORT_PATH = "docs/bench.md";
 const DEFAULT_DATASET_ABS = join(REPO_ROOT, "packages/bench/datasets/skeleton");
 const DEFAULT_REPORT_ABS = join(REPO_ROOT, "docs/bench.md");
 const VALUE_ERROR_THRESHOLD = 0.08;
 const MAX_FAILURES = 5;
+const FAILURE_CATEGORIES: readonly (readonly [string, string])[] = [
+  ["未产出预测", "未产出预测"],
+  ["图型判定错误", "图型判定错误"],
+  ["结构不一致", "结构不一致"],
+  ["数值偏差", "数值偏差"],
+  ["故障漏报", "注入故障未报冲突"],
+  ["正常图误报", "正常图误报冲突"],
+  ["问答不一致", "问答不一致"],
+];
+const CHART_TYPE_NAMES: Record<ChartType, string> = {
+  bar: "柱状图",
+  line: "折线图",
+  pie: "饼图",
+  unknown: "未识别",
+};
 const CHART_TYPES: readonly ChartType[] = ["bar", "line", "pie", "unknown"];
 
 function round4(value: number): number {
@@ -113,43 +163,108 @@ function sameLabels(gold: BenchPoint[], prediction: BenchPoint[]): boolean {
   return gold.every((point, i) => (point.label ?? null) === (prediction[i]?.label ?? null));
 }
 
-function relativeError(gold: number, predicted: number): number {
+function relativeError(gold: number, predicted: number | null): number {
+  if (predicted === null || !Number.isFinite(predicted)) return 1;
   return Math.abs(predicted - gold) / Math.max(Math.abs(gold), 1e-9);
+}
+
+interface Tally {
+  total: number;
+  classified: number;
+  structureMatched: number;
+  faultTotal: number;
+  faultHit: number;
+  cleanTotal: number;
+  cleanFalsePositive: number;
+  qaTotal: number;
+  qaHit: number;
+  errors: number[];
+}
+
+function emptyTally(): Tally {
+  return {
+    total: 0,
+    classified: 0,
+    structureMatched: 0,
+    faultTotal: 0,
+    faultHit: 0,
+    cleanTotal: 0,
+    cleanFalsePositive: 0,
+    qaTotal: 0,
+    qaHit: 0,
+    errors: [],
+  };
+}
+
+function metricsFromTally(t: Tally): BenchMetrics {
+  const sortedErrors = [...t.errors].sort((a, b) => a - b);
+  return {
+    classificationAccuracy: t.total === 0 ? 0 : round4(t.classified / t.total),
+    structureExactMatch: t.total === 0 ? 0 : round4(t.structureMatched / t.total),
+    valueRelativeErrorMedian: round4(median(sortedErrors)),
+    valueRelativeErrorP90: round4(percentileNearestRank(sortedErrors, 0.9)),
+    conflictRecall: t.faultTotal === 0 ? 0 : round4(t.faultHit / t.faultTotal),
+    conflictFalsePositiveRate: t.cleanTotal === 0 ? 0 : round4(t.cleanFalsePositive / t.cleanTotal),
+    qaAccuracy: t.qaTotal === 0 ? 0 : round4(t.qaHit / t.qaTotal),
+  };
+}
+
+function typeBreakdown(t: Tally): BenchTypeBreakdown {
+  const m = metricsFromTally(t);
+  return { total: t.total, ...m };
+}
+
+function hasCategory(reasons: string[], category: string): boolean {
+  return reasons.some((reason) => reason.startsWith(category));
 }
 
 /** 纯函数：由金标/预测对计算指标与失败清单（骨架阶段指标口径见手册 §20.2）。 */
 export function computeBenchReport(
   cases: BenchCase[],
-  meta?: { dataset?: string; note?: string },
+  meta?: {
+    dataset?: string;
+    note?: string;
+    pipeline?: BenchPipeline;
+    knownIssues?: string[];
+  },
 ): BenchReport {
   const total = cases.length;
-  let classified = 0;
-  let structureMatched = 0;
-  let faultTotal = 0;
-  let faultHit = 0;
-  let cleanTotal = 0;
-  let cleanFalsePositive = 0;
-  let qaTotal = 0;
-  let qaHit = 0;
-  const errors: number[] = [];
+  const overall = emptyTally();
+  const byTypeTally = new Map<ChartType, Tally>();
+  const confusion: Record<string, Record<string, number>> = {};
+  const failureCounters = new Map<string, number>();
+  const durations: number[] = [];
   const ranked: { failure: BenchFailure; worstError: number; order: number }[] = [];
 
   cases.forEach((benchCase, order) => {
     const { gold, prediction } = benchCase;
     const reasons: string[] = [];
     let worstError = 0;
+    overall.total += 1;
+    const typeTally = byTypeTally.get(gold.chartType) ?? emptyTally();
+    typeTally.total += 1;
+    if (typeof benchCase.durationMs === "number" && Number.isFinite(benchCase.durationMs)) {
+      durations.push(benchCase.durationMs);
+    }
+
+    const predictedKey = prediction ? prediction.chartType : "none";
+    const row = confusion[gold.chartType] ?? {};
+    row[predictedKey] = (row[predictedKey] ?? 0) + 1;
+    confusion[gold.chartType] = row;
 
     if (prediction) {
       if (prediction.chartType === gold.chartType) {
-        classified += 1;
+        overall.classified += 1;
+        typeTally.classified += 1;
       } else {
         reasons.push(`图型判定错误：金标 ${gold.chartType}，预测 ${prediction.chartType}`);
       }
 
-      const labelsOk = sameLabels(gold.points, prediction.points);
       const sameCount = gold.points.length === prediction.points.length;
+      const labelsOk = sameLabels(gold.points, prediction.points);
       if (prediction.chartType === gold.chartType && sameCount && labelsOk) {
-        structureMatched += 1;
+        overall.structureMatched += 1;
+        typeTally.structureMatched += 1;
       } else if (prediction.chartType === gold.chartType && (!sameCount || !labelsOk)) {
         reasons.push(
           !sameCount
@@ -160,13 +275,15 @@ export function computeBenchReport(
 
       prediction.points.forEach((point, i) => {
         const goldPoint = gold.points[i];
-        if (!goldPoint) return;
+        if (!goldPoint || goldPoint.value === null) return;
         const err = relativeError(goldPoint.value, point.value);
-        errors.push(err);
+        overall.errors.push(err);
+        typeTally.errors.push(err);
         if (err > worstError) worstError = err;
         if (err > VALUE_ERROR_THRESHOLD) {
+          const shown = point.value === null ? "未读出" : `${point.value}`;
           reasons.push(
-            `数值偏差 ${(err * 100).toFixed(1)}%：第 ${i + 1} 点金标 ${goldPoint.value}，预测 ${point.value}`,
+            `数值偏差 ${(err * 100).toFixed(1)}%：第 ${i + 1} 点金标 ${goldPoint.value}，预测 ${shown}`,
           );
         }
       });
@@ -175,25 +292,31 @@ export function computeBenchReport(
     }
 
     if (benchCase.faultInjected) {
-      faultTotal += 1;
+      overall.faultTotal += 1;
+      typeTally.faultTotal += 1;
       if (prediction?.conflictReported === true) {
-        faultHit += 1;
+        overall.faultHit += 1;
+        typeTally.faultHit += 1;
       } else {
         reasons.push("注入故障未报冲突");
       }
     } else {
-      cleanTotal += 1;
+      overall.cleanTotal += 1;
+      typeTally.cleanTotal += 1;
       if (prediction?.conflictReported === true) {
-        cleanFalsePositive += 1;
+        overall.cleanFalsePositive += 1;
+        typeTally.cleanFalsePositive += 1;
         reasons.push("正常图误报冲突");
       }
     }
 
     if (benchCase.qa) {
-      qaTotal += 1;
       const answered = benchCase.qa.answered?.trim() ?? "";
+      overall.qaTotal += 1;
+      typeTally.qaTotal += 1;
       if (answered === benchCase.qa.expected.trim()) {
-        qaHit += 1;
+        overall.qaHit += 1;
+        typeTally.qaHit += 1;
       } else {
         reasons.push(
           `问答不一致：问「${benchCase.qa.question}」，期望「${benchCase.qa.expected}」，实际「${answered || "未回答"}」`,
@@ -201,7 +324,14 @@ export function computeBenchReport(
       }
     }
 
+    byTypeTally.set(gold.chartType, typeTally);
+
     if (reasons.length > 0) {
+      for (const [category, prefix] of FAILURE_CATEGORIES) {
+        if (hasCategory(reasons, prefix)) {
+          failureCounters.set(category, (failureCounters.get(category) ?? 0) + 1);
+        }
+      }
       ranked.push({
         failure: { caseId: benchCase.id, reason: reasons.join("；") },
         worstError,
@@ -210,28 +340,34 @@ export function computeBenchReport(
     }
   });
 
-  const sortedErrors = [...errors].sort((a, b) => a - b);
-  const metrics: BenchMetrics = {
-    classificationAccuracy: total === 0 ? 0 : round4(classified / total),
-    structureExactMatch: total === 0 ? 0 : round4(structureMatched / total),
-    valueRelativeErrorMedian: round4(median(sortedErrors)),
-    valueRelativeErrorP90: round4(percentileNearestRank(sortedErrors, 0.9)),
-    conflictRecall: faultTotal === 0 ? 0 : round4(faultHit / faultTotal),
-    conflictFalsePositiveRate: cleanTotal === 0 ? 0 : round4(cleanFalsePositive / cleanTotal),
-    qaAccuracy: qaTotal === 0 ? 0 : round4(qaHit / qaTotal),
-  };
-
   ranked.sort((a, b) => b.worstError - a.worstError || a.order - b.order);
   const failures = ranked.slice(0, MAX_FAILURES).map((r) => r.failure);
+  const sortedDurations = [...durations].sort((a, b) => a - b);
 
   const report: BenchReport = {
     generatedAt: new Date().toISOString(),
     totalCases: total,
-    metrics,
+    metrics: metricsFromTally(overall),
     failures,
+    failingCases: ranked.length,
+    failureCounts: [...failureCounters.entries()]
+      .map(([category, count]) => ({ category, count }))
+      .sort((a, b) => b.count - a.count || a.category.localeCompare(b.category)),
+    confusion,
   };
   if (meta?.dataset) report.dataset = meta.dataset;
   if (meta?.note) report.note = meta.note;
+  if (meta?.pipeline) report.pipeline = meta.pipeline;
+  if (meta?.knownIssues?.length) report.knownIssues = meta.knownIssues;
+  if (byTypeTally.size > 0) {
+    const byChartType: Partial<Record<ChartType, BenchTypeBreakdown>> = {};
+    for (const [type, tally] of byTypeTally) byChartType[type] = typeBreakdown(tally);
+    report.byChartType = byChartType;
+  }
+  if (sortedDurations.length > 0) {
+    report.timingMedianMs = Math.round(median(sortedDurations));
+    report.timingP90Ms = Math.round(percentileNearestRank(sortedDurations, 0.9));
+  }
   return report;
 }
 
@@ -247,10 +383,14 @@ function parseChart(value: unknown, path: string): BenchChart {
   }
   if (!Array.isArray(value.points)) throw new Error(`数据集格式错误：${path}.points 不是数组`);
   const points: BenchPoint[] = value.points.map((point, i) => {
-    if (!isRecord(point) || typeof point.value !== "number" || !Number.isFinite(point.value)) {
-      throw new Error(`数据集格式错误：${path}.points[${i}].value 必须是有限数字`);
+    if (!isRecord(point)) {
+      throw new Error(`数据集格式错误：${path}.points[${i}] 不是对象`);
     }
-    const parsed: BenchPoint = { value: point.value };
+    const rawValue = point.value;
+    if (rawValue !== null && (typeof rawValue !== "number" || !Number.isFinite(rawValue))) {
+      throw new Error(`数据集格式错误：${path}.points[${i}].value 必须是有限数字或 null`);
+    }
+    const parsed: BenchPoint = { value: rawValue };
     if (typeof point.label === "string") parsed.label = point.label;
     return parsed;
   });
@@ -283,6 +423,9 @@ export function parseDataset(raw: unknown): BenchDataset {
       benchCase.prediction = conflictRaw === true ? { ...chart, conflictReported: true } : chart;
     }
     if (item.faultInjected === true) benchCase.faultInjected = true;
+    if (typeof item.durationMs === "number" && Number.isFinite(item.durationMs)) {
+      benchCase.durationMs = item.durationMs;
+    }
     if (isRecord(item.qa)) {
       const { question, expected, answered } = item.qa;
       if (typeof question !== "string" || typeof expected !== "string") {
@@ -324,25 +467,41 @@ function percent(value: number): string {
   return `${(value * 100).toFixed(1)}%`;
 }
 
-function relativeForDisplay(target: string): string {
+export function relativeForDisplay(target: string): string {
   const rel = relative(REPO_ROOT, target);
   return rel && !rel.startsWith("..") && !isAbsolute(rel) ? rel : target;
+}
+
+function chartTypeName(type: string): string {
+  return CHART_TYPE_NAMES[type as ChartType] ?? (type === "none" ? "未产出" : type);
 }
 
 /** 生成 Markdown 报告（手册 §20.4）；骨架阶段明确标注样例数据来源。 */
 export function renderBenchMarkdown(report: BenchReport): string {
   const m = report.metrics;
-  const dataset = report.dataset ?? DEFAULT_DATASET_DIR;
+  const isReal = report.pipeline === "real";
+  const dataset = report.dataset ?? (isReal ? DEFAULT_REAL_DATASET_DIR : DEFAULT_DATASET_DIR);
   const lines: string[] = [
-    "# 评测报告（骨架基线）",
+    `# 评测报告（${isReal ? "真实管线" : "骨架基线"}）`,
     "",
     `> 数据来源：\`${dataset}\`（共 ${report.totalCases} 例）。`,
-    `> 生成时间：${report.generatedAt}；复现命令：\`pnpm bench\`。`,
+    `> 生成时间：${report.generatedAt}；复现命令：\`${isReal ? "pnpm bench:real" : "pnpm bench"}\`。`,
   ];
   if (report.note) lines.push(`> 说明：${report.note}`);
   lines.push(
-    "> 口径：骨架阶段读取预存预测，只验证「数据集 → 指标 → 报告」链路；正式指标待 W3 接入真实管线与 300 张合成集后重跑。",
+    isReal
+      ? "> 口径：每张合成图在无头 Chromium 中栅格化后走真实管线（几何 + Tesseract OCR → 融合 → 核验 → 规则问答），预测现场产出；不启用 Tier 1 VLM，也不含真实翻拍样本。"
+      : "> 口径：骨架阶段读取预存预测，只验证「数据集 → 指标 → 报告」链路；正式指标待 W3 接入真实管线与 300 张合成集后重跑。",
     "",
+  );
+  if (report.timingMedianMs !== undefined) {
+    const p90 = report.timingP90Ms !== undefined ? `，P90 ${report.timingP90Ms} ms` : "";
+    lines.push(
+      `> 单例耗时（客户端，含几何 + OCR + 融合 + 核验 + 问答）：中位 ${report.timingMedianMs} ms${p90}。`,
+      "",
+    );
+  }
+  lines.push(
     "## 指标",
     "",
     "| 指标 | 数值 | 初赛目标（手册 §20.2） |",
@@ -355,20 +514,76 @@ export function renderBenchMarkdown(report: BenchReport): string {
     `| 冲突误报率 | ${percent(m.conflictFalsePositiveRate)} | ≤ 10% |`,
     `| 规则问答准确率 | ${percent(m.qaAccuracy)} | ≥ 90% |`,
     "",
-    `## 失败案例（最多 ${MAX_FAILURES} 条）`,
-    "",
   );
 
+  if (report.byChartType) {
+    const rows = (["bar", "line", "pie", "unknown"] as ChartType[])
+      .map((type) => ({ type, item: report.byChartType?.[type] }))
+      .filter((entry): entry is { type: ChartType; item: BenchTypeBreakdown } =>
+        Boolean(entry.item),
+      );
+    if (rows.length > 0) {
+      lines.push(
+        "## 按图型细分",
+        "",
+        "| 图型 | 例数 | 分类准确率 | 结构完全匹配率 | 数值误差中位 | 数值误差 P90 | 冲突召回 | 冲突误报率 | 问答准确率 |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+      );
+      for (const { type, item } of rows) {
+        lines.push(
+          `| ${chartTypeName(type)} | ${item.total} | ${percent(item.classificationAccuracy)} | ${percent(item.structureExactMatch)} | ${percent(item.valueRelativeErrorMedian)} | ${percent(item.valueRelativeErrorP90)} | ${percent(item.conflictRecall)} | ${percent(item.conflictFalsePositiveRate)} | ${percent(item.qaAccuracy)} |`,
+        );
+      }
+      lines.push("");
+    }
+  }
+
+  if (report.confusion) {
+    const goldKeys = (["bar", "line", "pie", "unknown"] as ChartType[]).filter(
+      (type) => report.confusion?.[type] !== undefined,
+    );
+    const predKeys = ["bar", "line", "pie", "unknown", "none"].filter((key) =>
+      goldKeys.some((gold) => (report.confusion?.[gold]?.[key] ?? 0) > 0),
+    );
+    if (goldKeys.length > 0 && predKeys.length > 0) {
+      lines.push(
+        "## 混淆矩阵（行=金标，列=预测）",
+        "",
+        `| 金标 \\ 预测 | ${predKeys.map(chartTypeName).join(" | ")} |`,
+        `| --- | ${predKeys.map(() => "---").join(" | ")} |`,
+      );
+      for (const gold of goldKeys) {
+        const cells = predKeys.map((key) => String(report.confusion?.[gold]?.[key] ?? 0));
+        lines.push(`| ${chartTypeName(gold)} | ${cells.join(" | ")} |`);
+      }
+      lines.push("");
+    }
+  }
+
+  lines.push(`## 失败案例（最多 ${MAX_FAILURES} 条）`, "");
   if (report.failures.length === 0) {
     lines.push("无失败案例。");
   } else {
+    if (report.failureCounts && report.failureCounts.length > 0) {
+      const summary = report.failureCounts
+        .map((item) => `${item.category} ${item.count} 例`)
+        .join("、");
+      const failing = report.failingCases !== undefined ? `共 ${report.failingCases} 例` : "分布";
+      lines.push(`> ${failing}未通过；${summary}（单例可同时命中多项）。`, "");
+    }
     lines.push("| 案例 | 原因 |", "| --- | --- |");
     for (const failure of report.failures) {
       lines.push(`| \`${failure.caseId}\` | ${failure.reason.replace(/\|/g, "\\|")} |`);
     }
   }
-  lines.push("", "## 已知缺陷", "", "- 样例集仅 6 例且预测为预存输出，不能作为准确率声明。", "");
-  return lines.join("\n");
+
+  lines.push("", "## 已知缺陷", "");
+  if (report.knownIssues && report.knownIssues.length > 0) {
+    for (const issue of report.knownIssues) lines.push(`- ${issue}`);
+  } else {
+    lines.push("- 样例集仅 6 例且预测为预存输出，不能作为准确率声明。");
+  }
+  return `${lines.join("\n")}\n`;
 }
 
 export interface ResolvedBenchPaths {
@@ -377,12 +592,18 @@ export interface ResolvedBenchPaths {
 }
 
 /** 相对路径按当前工作目录解析；缺省值固定指向仓库内样例集与 docs/bench.md。 */
+/** 相对路径先按当前目录解析，不存在时再按仓库根解析（`pnpm bench` 的 cwd 是 packages/bench）。 */
+function resolveInput(input: string): string {
+  const fromCwd = resolve(process.cwd(), input);
+  if (isAbsolute(input) || existsSync(fromCwd)) return fromCwd;
+  const fromRoot = resolve(REPO_ROOT, input);
+  return existsSync(fromRoot) ? fromRoot : fromCwd;
+}
+
 export function resolveBenchPaths(options: Partial<BenchOptions> = {}): ResolvedBenchPaths {
   return {
-    datasetDir: options.datasetDir
-      ? resolve(process.cwd(), options.datasetDir)
-      : DEFAULT_DATASET_ABS,
-    output: options.output ? resolve(process.cwd(), options.output) : DEFAULT_REPORT_ABS,
+    datasetDir: options.datasetDir ? resolveInput(options.datasetDir) : DEFAULT_DATASET_ABS,
+    output: options.output ? resolveInput(options.output) : DEFAULT_REPORT_ABS,
   };
 }
 
@@ -398,6 +619,7 @@ export async function runBench(options: Partial<BenchOptions> = {}): Promise<Ben
   const report = computeBenchReport(cases, {
     dataset: relativeForDisplay(paths.datasetDir),
     note: dataset.note ?? (dataset.name ? `数据集：${dataset.name}` : undefined),
+    pipeline: options.pipeline ?? "skeleton",
   });
   if (options.write !== false) {
     await mkdir(dirname(paths.output), { recursive: true });
@@ -405,3 +627,5 @@ export async function runBench(options: Partial<BenchOptions> = {}): Promise<Ben
   }
   return report;
 }
+
+export * from "./synthetic";

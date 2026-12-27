@@ -49,5 +49,5 @@ jobs:
       - name: Build single file
         run: pnpm build:single
 
-      - name: Benchmark skeleton (no report write)
+      - name: Benchmark recompute (no report write)
         run: pnpm bench --no-write

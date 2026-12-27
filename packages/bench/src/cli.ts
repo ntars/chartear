@@ -8,12 +8,13 @@ import {
   type BenchOptions,
 } from "./index";
 
-const HELP = `听图 ChartEar 评测脚本（骨架）
+const HELP = `听图 ChartEar 评测脚本（离线复算；用真实管线现场跑分请用 pnpm bench:real）
 
 用法：pnpm bench [选项]
 
 选项：
-  --dataset <dir>   数据集目录（含 cases.json），默认 ${DEFAULT_DATASET_DIR}
+  --dataset <dir>   数据集目录（含 cases.json），默认 ${DEFAULT_DATASET_DIR}；
+                    真实快照用 packages/bench/datasets/synthetic-300
   --out <file>      报告输出路径，默认 ${DEFAULT_REPORT_PATH}
   --limit <n>       只跑前 n 例
   --no-write        只计算并打印，不写报告文件

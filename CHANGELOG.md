@@ -8,6 +8,38 @@
 
 - 暂无。
 
+## [1.0.0-alpha.4] - 2026-12-28
+
+三类图完整提取、中文 OCR、Tier 1 VLM 接入、Web 完整功能与 300 例合成集真实跑分。
+
+### Added
+
+- **折线图与饼图全链路**：几何（`pickLinePoints` 折线含圆点标记检测、`detectPie` 扇区连通域合并，识别优先级 饼 → 柱 → 折线）；融合（折线/饼图 `fuse`、饼图图例与扇区按序对齐、名称三级补全、图例前缀碎片清理）；核验（按图型阈值：柱 5%、折线 8%、饼 5 个百分点，饼图合计归一项与对应话术）；播报（折线趋势/极值/拐点、饼图扇区与占比）；探索（折线滑音、饼图扇区、可调音高）。
+- **中文 OCR**：默认语言 `eng+chi_sim`；`chi_sim` 使用 `4.0.0_best` 高精度语言包（`pnpm fetch:ocr` 下载，`apps/web/public/ocr` 共 5 个文件约 19.9 MB，不入库）；新增彩色漂白双遍识别与合并（`bleachSaturatedPixels` / `mergeOcrItems`），不依赖单一阈值，图例色块与扇区底色不再干扰中文与百分比识别。
+- **Tier 1 VLM**：`loadWebGpuVlm` 懒加载 CDN ESM `@huggingface/transformers@3.8.1`（不进主包）与 `SmolVLM-500M-Instruct` q4（默认 `hf-mirror.com`，可用 `VITE_VLM_HOST` 覆盖）；`makeVlmBackend` / `parseVlmOutput` 完成后处理、生成、解码；无 WebGPU、断网、取消或单次推理超时（`VLM_RUN_TIMEOUT_MS = 20000`）时静默返回空结果，回退 Tier 0；`enrichWithVlm` 只补标题、轴名与缺失点（`source: "vlm"`，置信度 ≤ 0.6，标 `vlm_only`），不覆盖几何/OCR 结果。
+- **Web 完整功能**：概览 / 探索 / 提问 / 核验四个模式页签（双指滑动切换）、30 秒上手教程、识别取消、最近记录（IndexedDB 本机保存最多 20 条，可清空）、设置（语速、停住延迟、探索音高范围、仅基础模式）、Chart-IR JSON 与单文件 HTML 报告导出、语音听写提问（浏览器 `SpeechRecognition`，不可用时提示直接输入）。
+- **评测**：`packages/bench/src/synthetic.ts` 生成 300 例合成集（柱 / 折线 / 饼各 100 例，故障图 60 例：`label_mismatch`、`pie_sum`）；`scripts/bench-real.ts`（`pnpm bench:real`）拉起 Vite dev 与无头 Chromium，调用真实 `analyzeChart` 现场产出预测；报告新增按图型细分、混淆矩阵、失败分类、单例耗时、`pipeline` 与已知缺陷；快照 `packages/bench/datasets/synthetic-300/cases.json`（300 例，含 gold / prediction / 问答 / 耗时）可用 `pnpm bench --dataset packages/bench/datasets/synthetic-300` 复算；根 devDependencies 新增 `playwright-core ^1.66.1`（Apache-2.0）。
+
+### Changed
+
+- 版本号 `1.0.0-alpha.3` → `1.0.0-alpha.4`（根、`apps/web` 与 8 个包）。
+- `docs/bench.md` 切换为真实管线报告（`pnpm bench:real` 生成）。
+- 测试由 11 个文件 37 条扩展到 18 个文件 87 条；单测覆盖三类图形状、双遍 OCR 合并、年份修复与图例对齐、VLM 后端适配与超时、合成集自洽与真实报告指标。
+
+### Fixed
+
+- 饼图连通域合并改为包围盒相交（各扇区都含圆心，原「中心落在盒内」会漏并小扇区）；`analyzePixels` 识别顺序改为饼先于柱（>90° 大扇区曾被当柱）。
+- 折线数据点近似共线时被 RDP 删除：新增圆点标记检测（列厚与水平连续段双条件），≥3 个标记时替代 RDP 拐点并补漏点。
+- 折线纵轴刻度数字被当成最左数据标签，导致正常图误报 `ocr_lowconf`。
+- 柱/折线年份标签带句点或乱码（`2025.`、`zo11`、`ao7`）：`cleanLabelText` 清洗、`fillYearLabels` 两点拟合等差修复、`yearsFromTitle` 从标题区间兜底。
+- 饼图图例百分比读错（如 `10%` 读成 `1%`）抢邻扇区：图例与扇区按序号对齐优先，扇区内标签可覆盖相差 > 5 的图例百分比。
+
+### Verified
+
+- 真实管线 300 例合成集（`pnpm bench:real`，总耗时 36.3s）：分类准确率 100.0%、结构完全匹配 99.0%、数值误差中位 0.0% / P90 2.3%、冲突召回 98.3%、误报 3.8%、问答 99.0%；单例耗时中位 343 ms / P90 458 ms；14 例未通过（正常图误报 9、结构不一致 3、问答不一致 3、故障漏报 1、数值偏差 1）。
+- VLM 真实模型（无头 Chromium + 缓存 profile，`--enable-unsafe-webgpu`）：transforms.js 从 CDN 加载成功，处理器就绪 1.8s、`SmolVLM-500M-Instruct` q4 加载 19.2s，提示词与图片经处理器产出 `[1, 915]` 输入张量；`model.generate` 在无头软件 WebGPU 下 3 分 40 秒未返回，判定生成步骤未在无头环境完成实测，需在带硬件 WebGPU 的桌面浏览器复验（代码已加 20s 超时保护）。
+- 18 个测试文件 87 条测试全部通过；`pnpm lint`、`pnpm typecheck`、`pnpm format:check` 通过（完整门禁输出见本次提交说明）。
+
 ## [1.0.0-alpha.3] - 2026-12-28
 
 自动部署与可配置部署基路径。

@@ -101,6 +101,22 @@ export const VerificationReportSchema = z.strictObject({
 export type VerificationReport = z.infer<typeof VerificationReportSchema>;
 export type CheckResult = z.infer<typeof CheckResultSchema>;
 
+export const PieSliceSchema = z.strictObject({
+  /** 角度制：0 = 12 点方向，顺时针递增。 */
+  startAngle: z.number(),
+  endAngle: z.number(),
+});
+export type PieSliceIR = z.infer<typeof PieSliceSchema>;
+
+/** 饼图几何（归一化坐标）：供探索器按角度命中扇区、导出与调试使用。 */
+export const PieGeometrySchema = z.strictObject({
+  center: PixelSchema,
+  /** 半径，按图像宽度归一化。 */
+  radius: z.number().positive(),
+  slices: z.array(PieSliceSchema),
+});
+export type PieGeometryIR = z.infer<typeof PieGeometrySchema>;
+
 export const ChartIRSchema = z.strictObject({
   version: z.literal(CHART_IR_VERSION),
   id: z.string().min(1),
@@ -114,6 +130,7 @@ export const ChartIRSchema = z.strictObject({
   title: TextFieldSchema.optional(),
   xAxis: AxisSchema.optional(),
   yAxis: AxisSchema.optional(),
+  pie: PieGeometrySchema.optional(),
   series: z.array(SeriesSchema),
   unsupported: z.array(z.string()).optional(),
   verification: VerificationReportSchema,

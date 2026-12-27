@@ -1,0 +1,239 @@
+import { describe, expect, it } from "vitest";
+import { analyzePixels } from "../src/index";
+
+function blank(width: number, height: number): Uint8ClampedArray {
+  const data = new Uint8ClampedArray(width * height * 4).fill(255);
+  return data;
+}
+
+function setPx(
+  data: Uint8ClampedArray,
+  width: number,
+  x: number,
+  y: number,
+  rgb: [number, number, number],
+) {
+  const o = (Math.round(y) * width + Math.round(x)) * 4;
+  data[o] = rgb[0];
+  data[o + 1] = rgb[1];
+  data[o + 2] = rgb[2];
+  data[o + 3] = 255;
+}
+
+function fillCircle(
+  data: Uint8ClampedArray,
+  width: number,
+  cx: number,
+  cy: number,
+  r: number,
+  rgb: [number, number, number],
+) {
+  for (let y = Math.floor(cy - r); y <= Math.ceil(cy + r); y += 1) {
+    for (let x = Math.floor(cx - r); x <= Math.ceil(cx + r); x += 1) {
+      if ((x - cx) ** 2 + (y - cy) ** 2 <= r * r) setPx(data, width, x, y, rgb);
+    }
+  }
+}
+
+function drawLine(
+  data: Uint8ClampedArray,
+  width: number,
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+  thickness: number,
+  rgb: [number, number, number],
+) {
+  const steps = Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) * 2);
+  for (let i = 0; i <= steps; i += 1) {
+    const t = i / steps;
+    fillCircle(data, width, a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, thickness / 2, rgb);
+  }
+}
+
+function drawPie(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  cx: number,
+  cy: number,
+  radius: number,
+  slices: { sweep: number; color: [number, number, number] }[],
+) {
+  let start = 0;
+  for (const slice of slices) {
+    const end = start + slice.sweep;
+    for (let y = Math.floor(cy - radius); y <= Math.ceil(cy + radius); y += 1) {
+      for (let x = Math.floor(cx - radius); x <= Math.ceil(cx + radius); x += 1) {
+        const dx = x - cx;
+        const dy = y - cy;
+        if (dx * dx + dy * dy > radius * radius) continue;
+        const ang = ((Math.atan2(dx, -dy) * 180) / Math.PI + 360) % 360;
+        const inSlice = ang >= start && ang < end;
+        if (inSlice) setPx(data, width, x, y, slice.color);
+      }
+    }
+    // 白色描边分隔扇区
+    const rad = (end * Math.PI) / 180;
+    for (let r = 0; r <= radius; r += 0.5) {
+      setPx(data, width, cx + Math.sin(rad) * r, cy - Math.cos(rad) * r, [255, 255, 255]);
+    }
+    start = end;
+  }
+}
+
+describe("extract-geo 折线图", () => {
+  it("找出折线拐点，坐标接近真实数据点", () => {
+    const w = 400;
+    const h = 300;
+    const data = blank(w, h);
+    const pts = [
+      { x: 60, y: 210 },
+      { x: 130, y: 150 },
+      { x: 200, y: 175 },
+      { x: 270, y: 90 },
+      { x: 340, y: 120 },
+    ];
+    for (let i = 1; i < pts.length; i += 1)
+      drawLine(data, w, pts[i - 1]!, pts[i]!, 2.5, [220, 38, 38]);
+    for (const p of pts) fillCircle(data, w, p.x, p.y, 3.5, [220, 38, 38]);
+
+    const geo = analyzePixels(data, w, h);
+    expect(geo.chartType).toBe("line");
+    expect(geo.points).toHaveLength(5);
+    geo.points.forEach((p, i) => {
+      expect(Math.abs(p.x - pts[i]!.x)).toBeLessThanOrEqual(2);
+      expect(Math.abs(p.y - pts[i]!.y)).toBeLessThanOrEqual(3);
+    });
+  });
+
+  it("网格线盖在折线上把连通域切断时仍还原整条折线", () => {
+    const w = 400;
+    const h = 300;
+    const data = blank(w, h);
+    const pts = [
+      { x: 60, y: 210 },
+      { x: 130, y: 150 },
+      { x: 200, y: 175 },
+      { x: 270, y: 90 },
+      { x: 340, y: 120 },
+    ];
+    for (let i = 1; i < pts.length; i += 1)
+      drawLine(data, w, pts[i - 1]!, pts[i]!, 2.5, [220, 38, 38]);
+    for (const p of pts) fillCircle(data, w, p.x, p.y, 3.5, [220, 38, 38]);
+    // 网格线画在折线上方（常见绘图顺序），把红色折线切成几段连通域
+    for (const gy of [160, 100]) {
+      for (let x = 40; x < 370; x += 1)
+        for (let d = 0; d < 2; d += 1) setPx(data, w, x, gy + d, [229, 231, 235]);
+    }
+    const geo = analyzePixels(data, w, h);
+    expect(geo.chartType).toBe("line");
+    expect(geo.points).toHaveLength(5);
+    expect(Math.abs(geo.points[0]!.x - pts[0]!.x)).toBeLessThanOrEqual(3);
+    expect(Math.abs(geo.points[4]!.x - pts[4]!.x)).toBeLessThanOrEqual(3);
+  });
+
+  it("中间点近似共线但带圆点标记时仍找回全部数据点", () => {
+    const w = 400;
+    const h = 300;
+    const data = blank(w, h);
+    // 后 4 个点严格共线：RDP 会把 240 / 300 当作直线上的点删掉，只能靠圆点标记找回
+    const pts = [
+      { x: 60, y: 220 },
+      { x: 120, y: 160 },
+      { x: 180, y: 200 },
+      { x: 240, y: 170 },
+      { x: 300, y: 140 },
+      { x: 360, y: 110 },
+    ];
+    for (let i = 1; i < pts.length; i += 1)
+      drawLine(data, w, pts[i - 1]!, pts[i]!, 2.5, [220, 38, 38]);
+    for (const p of pts) fillCircle(data, w, p.x, p.y, 3.5, [220, 38, 38]);
+    const geo = analyzePixels(data, w, h);
+    expect(geo.chartType).toBe("line");
+    expect(geo.points).toHaveLength(6);
+    geo.points.forEach((p, i) => {
+      expect(Math.abs(p.x - pts[i]!.x)).toBeLessThanOrEqual(3);
+      expect(Math.abs(p.y - pts[i]!.y)).toBeLessThanOrEqual(3);
+    });
+  });
+
+  it("横轴/网格为灰色时不干扰彩色折线", () => {
+    const w = 400;
+    const h = 300;
+    const data = blank(w, h);
+    drawLine(data, w, { x: 60, y: 220 }, { x: 340, y: 80 }, 2.5, [37, 99, 235]);
+    for (let x = 40; x < 370; x += 1) setPx(data, w, x, 240, [229, 231, 235]);
+    const geo = analyzePixels(data, w, h);
+    expect(geo.chartType).toBe("line");
+    expect(geo.points).toHaveLength(2);
+  });
+});
+
+describe("extract-geo 饼图", () => {
+  it("按颜色/描边切出 4 个扇区并给出中心与半径", () => {
+    const w = 400;
+    const h = 320;
+    const data = blank(w, h);
+    drawPie(data, w, h, 180, 160, 100, [
+      { sweep: 144, color: [37, 99, 235] },
+      { sweep: 90, color: [22, 163, 74] },
+      { sweep: 72, color: [245, 158, 11] },
+      { sweep: 54, color: [124, 58, 237] },
+    ]);
+    const geo = analyzePixels(data, w, h);
+    expect(geo.chartType).toBe("pie");
+    expect(geo.pie).toBeDefined();
+    expect(geo.slices).toHaveLength(4);
+    expect(Math.abs((geo.pie?.cx ?? 0) - 180)).toBeLessThanOrEqual(2);
+    expect(Math.abs((geo.pie?.cy ?? 0) - 160)).toBeLessThanOrEqual(2);
+    expect(Math.abs((geo.pie?.radius ?? 0) - 100)).toBeLessThanOrEqual(2);
+    const sweeps = geo.slices.map((s) => Math.round(s.endAngle - s.startAngle));
+    expect(sweeps[0]).toBeGreaterThan(140);
+    expect(sweeps[0]).toBeLessThan(148);
+    expect(sweeps[3]).toBeGreaterThan(50);
+    expect(sweeps[3]).toBeLessThan(58);
+  });
+
+  it("扇区无描边相邻时按颜色突变切分", () => {
+    const w = 260;
+    const h = 260;
+    const data = blank(w, h);
+    const cx = 130;
+    const cy = 130;
+    const r = 90;
+    const slices: { sweep: number; color: [number, number, number] }[] = [
+      { sweep: 180, color: [37, 99, 235] },
+      { sweep: 180, color: [22, 163, 74] },
+    ];
+    let start = 0;
+    for (const slice of slices) {
+      const end = start + slice.sweep;
+      for (let y = 0; y < h; y += 1) {
+        for (let x = 0; x < w; x += 1) {
+          const dx = x - cx;
+          const dy = y - cy;
+          if (dx * dx + dy * dy > r * r) continue;
+          const ang = ((Math.atan2(dx, -dy) * 180) / Math.PI + 360) % 360;
+          if (ang >= start && ang < end) setPx(data, w, x, y, slice.color);
+        }
+      }
+      start = end;
+    }
+    const geo = analyzePixels(data, w, h);
+    expect(geo.chartType).toBe("pie");
+    expect(geo.slices).toHaveLength(2);
+    expect(geo.slices.map((s) => Math.round(s.endAngle - s.startAngle))).toEqual([180, 180]);
+  });
+
+  it("柱状图不会被误判成饼图或折线", () => {
+    const w = 400;
+    const h = 300;
+    const data = blank(w, h);
+    for (let y = 100; y < 250; y += 1)
+      for (let x = 50; x < 100; x += 1) setPx(data, w, x, y, [37, 99, 235]);
+    for (let y = 60; y < 250; y += 1)
+      for (let x = 140; x < 190; x += 1) setPx(data, w, x, y, [37, 99, 235]);
+    const geo = analyzePixels(data, w, h);
+    expect(geo.chartType).toBe("bar");
+  });
+});

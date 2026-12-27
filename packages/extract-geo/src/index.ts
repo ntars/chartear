@@ -25,6 +25,19 @@ export interface GeoTickPixel {
   pixel: number;
 }
 
+export interface GeoPieSlice {
+  /** 角度制：0 = 12 点方向，顺时针递增，范围 [0, 360)。 */
+  startAngle: number;
+  endAngle: number;
+}
+
+export interface GeoPie {
+  cx: number;
+  cy: number;
+  radius: number;
+  slices: GeoPieSlice[];
+}
+
 /** A 路输出（手册 §11.4 / §13.1）。bars / points / plotBox 使用图像像素坐标。 */
 export interface GeoResult {
   chartType: ChartType;
@@ -33,11 +46,14 @@ export interface GeoResult {
   plotBox: PixelBox | null;
   bars: GeoBar[];
   points: GeoPoint[];
-  slices: { startAngle: number; endAngle: number }[];
+  slices: GeoPieSlice[];
   axisPixels: GeoTickPixel[];
+  /** 饼图几何（仅 chartType === "pie" 时给出）。 */
+  pie?: GeoPie;
 }
 
 interface Component {
+  id: number;
   x0: number;
   y0: number;
   x1: number;
@@ -45,7 +61,12 @@ interface Component {
   area: number;
 }
 
-function components(mask: Uint8Array, width: number, height: number): Component[] {
+interface LabeledComponents {
+  comps: Component[];
+  labels: Int32Array;
+}
+
+function labelComponents(mask: Uint8Array, width: number, height: number): LabeledComponents {
   const labels = new Int32Array(width * height).fill(-1);
   const comps: Component[] = [];
   const stack = new Int32Array(width * height);
@@ -86,9 +107,9 @@ function components(mask: Uint8Array, width: number, height: number): Component[
         stack[sp++] = idx + width;
       }
     }
-    comps.push({ x0, y0, x1, y1, area });
+    comps.push({ id, x0, y0, x1, y1, area });
   }
-  return comps;
+  return { comps, labels };
 }
 
 function pickBars(comps: Component[], width: number, height: number): GeoBar[] {
@@ -124,17 +145,496 @@ function pickBars(comps: Component[], width: number, height: number): GeoBar[] {
     .sort((a, b) => a.x0 - b.x0);
 }
 
+/** Ramer–Douglas–Peucker 折线简化：保留端点与拐点。 */
+function simplifyPath(points: GeoPoint[], epsilon: number): GeoPoint[] {
+  if (points.length <= 2) return points;
+  const first = points[0]!;
+  const last = points[points.length - 1]!;
+  const dx = last.x - first.x;
+  const dy = last.y - first.y;
+  const denom = Math.hypot(dx, dy) || 1;
+  let maxDist = -1;
+  let index = -1;
+  for (let i = 1; i < points.length - 1; i += 1) {
+    const p = points[i]!;
+    const dist = Math.abs(dy * p.x - dx * p.y + last.x * first.y - last.y * first.x) / denom;
+    if (dist > maxDist) {
+      maxDist = dist;
+      index = i;
+    }
+  }
+  if (maxDist > epsilon && index > 0) {
+    const left = simplifyPath(points.slice(0, index + 1), epsilon);
+    const right = simplifyPath(points.slice(index), epsilon);
+    return [...left.slice(0, -1), ...right];
+  }
+  return [first, last];
+}
+
 /**
- * 纯像素分析：在 RGBA 缓冲上找彩色实心竖矩形（柱）。
- * 先按饱和度（chroma ≥ 40）分割，避免柱与灰网格/坐标轴粘连；无彩色结果时退回深色分割。
- * 只回传同底线且数量 ≥2 的一组柱；坐标为图像像素。
+ * 折线：找最宽的细长连通域，逐列取 y 中位线，再用 RDP 找拐点。
+ * 排除饼图扇区（每列很厚）与坐标轴（填充率接近 1、宽度横跨整图但高度只有 1-2px 的直线）。
+ * 网格线常画在折线上方把折线切成多段连通域：沿折线颜色向左右连续外推，跨过遮挡缺口把整条线接回来。
  */
-export function analyzePixels(
+function pickLinePoints(
+  comps: Component[],
+  labels: Int32Array,
+  width: number,
+  height: number,
+  data: Uint8ClampedArray | Uint8Array,
+): GeoPoint[] | null {
+  let best: { comp: Component; score: number } | null = null;
+  for (const comp of comps) {
+    const cw = comp.x1 - comp.x0 + 1;
+    const ch = comp.y1 - comp.y0 + 1;
+    if (comp.area < 100 || cw < 10 || ch < 6) continue;
+    // 多道网格线可能把折线切成较短的段：门槛放宽，选中后再向两侧续接回整条线
+    if (cw < Math.max(36, width * 0.08) || cw < ch * 1.2) continue;
+    const fill = comp.area / (cw * ch);
+    if (fill > 0.35) continue;
+    const perColumn = comp.area / cw;
+    if (perColumn > Math.max(18, height * 0.06)) continue;
+    if (comp.x0 <= 1 || comp.x1 >= width - 2) continue;
+    const score = cw * (1 - fill);
+    if (!best || score > best.score) best = { comp, score };
+  }
+  if (!best) return null;
+  const { comp } = best;
+
+  // 该段折线的平均颜色（用于跨缺口续接）
+  const [mr, mg, mb] = compMeanColor(comp, labels, data, width);
+  const colorThreshold = 62;
+  const matchesColor = (x: number, y: number): boolean => {
+    const o = (y * width + x) * 4;
+    if (data[o + 3]! < 16) return false;
+    const dr = data[o]! - mr;
+    const dg = data[o + 1]! - mg;
+    const db = data[o + 2]! - mb;
+    return Math.hypot(dr, dg, db) <= colorThreshold;
+  };
+
+  // 逐列取属于该连通域的像素 y 均值；稀疏处线性插值
+  let trace: GeoPoint[] = [];
+  for (let x = comp.x0; x <= comp.x1; x += 1) {
+    let sum = 0;
+    let count = 0;
+    for (let y = Math.max(0, comp.y0 - 2); y <= Math.min(height - 1, comp.y1 + 2); y += 1) {
+      if (labels[y * width + x] === comp.id) {
+        sum += y;
+        count += 1;
+      }
+    }
+    if (count > 0) trace.push({ x, y: sum / count });
+  }
+  if (trace.length < 8) return null;
+
+  // 从一段 trace 向外续接：按近期斜率预测 y，在窗口里找同色像素；允许最多 maxGap 列的遮挡缺口
+  const maxGap = Math.max(4, Math.round(width * 0.02));
+  const extend = (dir: 1 | -1): GeoPoint[] => {
+    const out = dir === 1 ? [...trace] : [...trace].reverse();
+    const startX = dir === 1 ? comp.x1 + 1 : comp.x0 - 1;
+    let gap = 0;
+    for (let x = startX; x >= 0 && x < width && gap <= maxGap; x += dir) {
+      const n = out.length;
+      const last = out[n - 1]!;
+      const anchor = out[Math.max(0, n - 4)]!;
+      const span = last.x - anchor.x;
+      const slope = span !== 0 ? Math.max(-3, Math.min(3, (last.y - anchor.y) / span)) : 0;
+      const guess = last.y + slope * (x - last.x);
+      const win = 10;
+      const y0 = Math.max(0, Math.round(guess) - win);
+      const y1 = Math.min(height - 1, Math.round(guess) + win);
+      let sum = 0;
+      let count = 0;
+      for (let y = y0; y <= y1; y += 1) {
+        if (matchesColor(x, y)) {
+          sum += y;
+          count += 1;
+        }
+      }
+      if (count > 0) {
+        // 圆点标记会撑出多行像素，取均值即可居中；缺口后恢复时重置 gap
+        out.push({ x, y: sum / count });
+        gap = 0;
+      } else {
+        gap += 1;
+      }
+    }
+    return dir === 1 ? out : out.reverse();
+  };
+  trace = extend(-1);
+  trace = extend(1);
+
+  // 数据点圆点标记会把折线端点撑出一小段水平台阶：若端点处平台宽度像圆点直径，则取平台中点
+  const maxShift = Math.max(5, Math.min(14, width * 0.03));
+  function adjustStart(points: GeoPoint[]): GeoPoint[] {
+    const first = points[0]!;
+    let i = 1;
+    while (i < points.length && i <= maxShift + 1 && Math.abs(points[i]!.y - first.y) <= 1.2)
+      i += 1;
+    if (i >= 2 && i <= maxShift + 1 && i < points.length) {
+      const lastFlat = points[i - 1]!;
+      let y = 0;
+      for (let k = 0; k < i; k += 1) y += points[k]!.y;
+      return [{ x: (first.x + lastFlat.x) / 2, y: y / i }, ...points.slice(i)];
+    }
+    return points;
+  }
+  function adjustEnd(points: GeoPoint[]): GeoPoint[] {
+    const last = points[points.length - 1]!;
+    let n = 1;
+    while (
+      n < points.length &&
+      n <= maxShift + 1 &&
+      Math.abs(points[points.length - 1 - n]!.y - last.y) <= 1.2
+    ) {
+      n += 1;
+    }
+    if (n >= 2 && n <= maxShift + 1 && n < points.length) {
+      const firstFlat = points[points.length - n]!;
+      let y = 0;
+      for (let k = 0; k < n; k += 1) y += points[points.length - 1 - k]!.y;
+      return [...points.slice(0, points.length - n), { x: (firstFlat.x + last.x) / 2, y: y / n }];
+    }
+    return points;
+  }
+  const adjusted = adjustEnd(adjustStart(trace));
+
+  let points: GeoPoint[] = [];
+  for (const epsilon of [
+    Math.max(2, height * 0.008),
+    Math.max(3, height * 0.014),
+    height * 0.024,
+  ]) {
+    points = simplifyPath(adjusted, epsilon);
+    if (points.length <= 26) break;
+  }
+  if (points.length < 2 || points.length > 30) return null;
+  // 去掉 x 间距过近的重复拐点（抗锯齿抖动）
+  const minGap = Math.max(3, (comp.x1 - comp.x0) / 80);
+  const filtered: GeoPoint[] = [];
+  for (const p of points) {
+    const prev = filtered[filtered.length - 1];
+    if (prev && p.x - prev.x < minGap) {
+      filtered[filtered.length - 1] = p;
+    } else {
+      filtered.push(p);
+    }
+  }
+  if (filtered.length < 2) return null;
+
+  // 圆点标记检测：折线带圆点标记时，RDP 会把近似共线的数据点当直线删掉，
+  // 也会在圆点边缘切出多余拐点。圆点同时满足「垂直厚度 ≥ 线宽」与「中心行水平连续段 ≥ 线宽」：
+  // 平缓线段水平长但垂直薄，陡峭线段垂直厚但水平薄，只有圆点两个方向都厚。
+  const markers: GeoPoint[] = [];
+  const cw = comp.x1 - comp.x0 + 1;
+  const traceByX = new Map<number, number>();
+  for (const p of trace) {
+    if (p.x >= comp.x0 && p.x <= comp.x1) traceByX.set(Math.round(p.x), p.y);
+  }
+  if (cw >= 12 && traceByX.size >= cw - 2) {
+    const vThick = new Float32Array(cw);
+    for (let i = 0; i < cw; i += 1) {
+      const x = comp.x0 + i;
+      let count = 0;
+      for (let y = Math.max(0, comp.y0 - 1); y <= Math.min(height - 1, comp.y1 + 1); y += 1) {
+        if (labels[y * width + x] === comp.id) count += 1;
+      }
+      vThick[i] = count;
+    }
+    const hRun = new Float32Array(cw);
+    for (let i = 0; i < cw; i += 1) {
+      const x = comp.x0 + i;
+      const cy = traceByX.get(x);
+      if (cy === undefined) continue;
+      const row = Math.max(0, Math.min(height - 1, Math.round(cy)));
+      let left = x;
+      while (left > comp.x0 && labels[row * width + left - 1] === comp.id) left -= 1;
+      let right = x;
+      while (right < comp.x1 && labels[row * width + right + 1] === comp.id) right += 1;
+      hRun[i] = right - left + 1;
+    }
+    // 连续满足 (v≥6 且 h≥6) 的列聚成一段，段内按 v*h 加权求质心
+    const qualifies = (i: number): boolean => (vThick[i] ?? 0) >= 6 && (hRun[i] ?? 0) >= 6;
+    let i = 0;
+    while (i < cw) {
+      if (!qualifies(i)) {
+        i += 1;
+        continue;
+      }
+      let j = i;
+      while (j + 1 < cw && (qualifies(j + 1) || qualifies(j + 2))) j += 1;
+      let sumW = 0;
+      let sumX = 0;
+      let sumY = 0;
+      for (let k = i; k <= j; k += 1) {
+        if (!qualifies(k)) continue;
+        const wgt = (vThick[k] ?? 1) * (hRun[k] ?? 1);
+        const x = comp.x0 + k;
+        const y = traceByX.get(x) ?? trace[Math.min(trace.length - 1, k)]?.y ?? 0;
+        sumW += wgt;
+        sumX += wgt * x;
+        sumY += wgt * y;
+      }
+      if (sumW > 0) {
+        const mx = sumX / sumW;
+        const my = sumY / sumW;
+        const last = markers[markers.length - 1];
+        if (last && mx - last.x < 7) {
+          last.x = (last.x + mx) / 2;
+          last.y = (last.y + my) / 2;
+        } else {
+          markers.push({ x: mx, y: my });
+        }
+      }
+      i = j + 1;
+    }
+  }
+
+  if (markers.length >= 3) {
+    const first = filtered[0]!;
+    const last = filtered[filtered.length - 1]!;
+    const pts: GeoPoint[] = markers.map((m) => ({ ...m }));
+    if (pts.every((m) => Math.abs(m.x - first.x) > 12)) pts.unshift({ ...first });
+    if (pts.every((m) => Math.abs(m.x - last.x) > 12)) pts.push({ ...last });
+    pts.sort((a, b) => a.x - b.x);
+    // 漏检导致间距约为中位间距的整数倍时，按折线中心线线性插值补点
+    const gaps: number[] = [];
+    for (let k = 1; k < pts.length; k += 1) gaps.push(pts[k]!.x - pts[k - 1]!.x);
+    const sortedGaps = [...gaps].sort((a, b) => a - b);
+    const medianGap = sortedGaps[Math.floor(sortedGaps.length / 2)] ?? 0;
+    if (medianGap >= 8) {
+      const filled: GeoPoint[] = [pts[0]!];
+      for (let k = 1; k < pts.length; k += 1) {
+        const prev = pts[k - 1]!;
+        const cur = pts[k]!;
+        const gap = cur.x - prev.x;
+        const missing = Math.round(gap / medianGap) - 1;
+        if (missing >= 1 && missing <= 3) {
+          for (let m = 1; m <= missing; m += 1) {
+            const x = prev.x + (gap * m) / (missing + 1);
+            const yPrev = traceByX.get(Math.round(prev.x)) ?? prev.y;
+            const yCur = traceByX.get(Math.round(cur.x)) ?? cur.y;
+            const y = traceByX.get(Math.round(x)) ?? yPrev + ((yCur - yPrev) * m) / (missing + 1);
+            filled.push({ x, y });
+          }
+        }
+        filled.push(cur);
+      }
+      pts.length = 0;
+      pts.push(...filled);
+    }
+    if (pts.length >= 2 && pts.length <= 30) {
+      return pts.map((p) => ({ x: Math.round(p.x), y: Math.round(p.y) }));
+    }
+  }
+
+  return filtered.map((p) => ({ x: Math.round(p.x), y: Math.round(p.y) }));
+}
+
+function compMeanColor(
+  comp: Component,
+  labels: Int32Array,
+  data: Uint8ClampedArray | Uint8Array,
+  width: number,
+): [number, number, number] {
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  let n = 0;
+  for (let y = comp.y0; y <= comp.y1; y += 1) {
+    for (let x = comp.x0; x <= comp.x1; x += 1) {
+      const idx = y * width + x;
+      if (labels[idx] !== comp.id) continue;
+      const o = idx * 4;
+      r += data[o]!;
+      g += data[o + 1]!;
+      b += data[o + 2]!;
+      n += 1;
+    }
+  }
+  if (n === 0) return [0, 0, 0];
+  return [r / n, g / n, b / n];
+}
+
+function colorAt(
   data: Uint8ClampedArray | Uint8Array,
   width: number,
   height: number,
-): GeoResult {
-  const empty: GeoResult = {
+  x: number,
+  y: number,
+) {
+  const xi = Math.round(x);
+  const yi = Math.round(y);
+  if (xi < 0 || yi < 0 || xi >= width || yi >= height) return null;
+  const o = (yi * width + xi) * 4;
+  return [data[o]!, data[o + 1]!, data[o + 2]!, data[o + 3]!] as const;
+}
+
+function colorDist(
+  a: readonly [number, number, number, number],
+  b: readonly [number, number, number, number],
+): number {
+  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+}
+
+interface PieCandidate {
+  cx: number;
+  cy: number;
+  radius: number;
+  slices: GeoPieSlice[];
+}
+
+/**
+ * 饼图：找彩色大块（排除小图例色块）→ 围成近似圆的并集 → 沿半径 0.78R 采样一圈，
+ * 颜色突变或白色描边处切分扇区。
+ */
+function detectPie(
+  comps: Component[],
+  data: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+): PieCandidate | null {
+  const pieces = comps.filter((c) => {
+    const cw = c.x1 - c.x0 + 1;
+    const ch = c.y1 - c.y0 + 1;
+    if (c.area < 260) return false;
+    if (cw < 18 || ch < 14) return false;
+    // 图例色块：小方块、填充接近满
+    if (cw <= 32 && ch <= 32 && c.area / (cw * ch) > 0.72) return false;
+    return true;
+  });
+  if (pieces.length === 0) return null;
+  pieces.sort((a, b) => b.area - a.area);
+
+  // 从最大块开始，把与其并集包围盒重叠（中心在盒内）的块合并进来
+  let box = { x0: pieces[0]!.x0, y0: pieces[0]!.y0, x1: pieces[0]!.x1, y1: pieces[0]!.y1 };
+  const used = new Set<number>([pieces[0]!.id]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const p of pieces) {
+      if (used.has(p.id)) continue;
+      const cx = (p.x0 + p.x1) / 2;
+      const cy = (p.y0 + p.y1) / 2;
+      const pad = 0.08 * Math.max(box.x1 - box.x0, box.y1 - box.y0);
+      // 扇区各自包含圆心，包围盒在圆心处相接；用「盒子相交」而不是「中心落在盒内」，
+      // 否则 5 块饼中位于对侧的小扇区会被漏并，候选盒长宽比失真而误判
+      const overlaps =
+        p.x0 <= box.x1 + pad &&
+        p.x1 >= box.x0 - pad &&
+        p.y0 <= box.y1 + pad &&
+        p.y1 >= box.y0 - pad;
+      const centerInside =
+        cx >= box.x0 - pad && cx <= box.x1 + pad && cy >= box.y0 - pad && cy <= box.y1 + pad;
+      if (overlaps || centerInside) {
+        box = {
+          x0: Math.min(box.x0, p.x0),
+          y0: Math.min(box.y0, p.y0),
+          x1: Math.max(box.x1, p.x1),
+          y1: Math.max(box.y1, p.y1),
+        };
+        used.add(p.id);
+        changed = true;
+      }
+    }
+  }
+  const bw = box.x1 - box.x0 + 1;
+  const bh = box.y1 - box.y0 + 1;
+  if (bw < 80 || bh < 80) return null;
+  const aspect = bw / bh;
+  if (aspect < 0.82 || aspect > 1.22) return null;
+  const cx = (box.x0 + box.x1) / 2;
+  const cy = (box.y0 + box.y1) / 2;
+  const radius = (bw + bh) / 4;
+
+  // 采样一圈
+  const BINS = 720;
+  const colors: (readonly [number, number, number, number] | null)[] = [];
+  for (let i = 0; i < BINS; i += 1) {
+    const ang = ((i + 0.5) / BINS) * Math.PI * 2;
+    let found: readonly [number, number, number, number] | null = null;
+    for (const frac of [0.78, 0.68, 0.86]) {
+      const px = cx + Math.sin(ang) * radius * frac;
+      const py = cy - Math.cos(ang) * radius * frac;
+      const c = colorAt(data, width, height, px, py);
+      if (!c || c[3] < 16) continue;
+      const chroma = Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2]);
+      if (chroma >= 40) {
+        found = c;
+        break;
+      }
+    }
+    colors.push(found);
+  }
+
+  interface Run {
+    start: number;
+    end: number;
+    ref: readonly [number, number, number, number];
+  }
+  const runs: Run[] = [];
+  let run: Run | null = null;
+  let gap = 0;
+  for (let i = 0; i < BINS; i += 1) {
+    const c = colors[i] ?? null;
+    if (!c) {
+      if (run) {
+        gap += 1;
+        if (gap >= 2) {
+          run.end = i - gap;
+          if (run.end > run.start) runs.push(run);
+          run = null;
+          gap = 0;
+        }
+      }
+      continue;
+    }
+    if (run && gap > 0) {
+      // 小间隙（1 格）视作平滑，继续同一扇区
+      gap = 0;
+    }
+    if (!run) {
+      run = { start: i, end: i, ref: c };
+    } else if (colorDist(c, run.ref) > 90) {
+      run.end = i;
+      runs.push(run);
+      run = { start: i, end: i, ref: c };
+    } else {
+      run.end = i;
+    }
+  }
+  if (run) {
+    run.end = Math.min(BINS, gap > 0 ? BINS - gap : BINS);
+    if (run.end > run.start) runs.push(run);
+  }
+
+  // 首尾相接的同一扇区合并
+  if (runs.length >= 2) {
+    const first = runs[0]!;
+    const last = runs[runs.length - 1]!;
+    if (first.start === 0 && last.end >= BINS - 2 && colorDist(first.ref, last.ref) <= 60) {
+      first.start = last.start - BINS;
+      runs.pop();
+    }
+  }
+
+  const slices: GeoPieSlice[] = [];
+  for (const r of runs) {
+    const sweep = ((r.end - r.start) / BINS) * 360;
+    if (sweep < 6) continue;
+    const startAngle = ((((r.start / BINS) * 360) % 360) + 360) % 360;
+    const endAngle = startAngle + sweep;
+    slices.push({ startAngle, endAngle });
+  }
+  if (slices.length < 2) return null;
+  const covered = slices.reduce((s, x) => s + (x.endAngle - x.startAngle), 0);
+  if (covered < 300) return null;
+  return { cx, cy, radius, slices };
+}
+
+function emptyGeo(width: number, height: number): GeoResult {
+  return {
     chartType: "unknown",
     imageWidth: width,
     imageHeight: height,
@@ -144,7 +644,19 @@ export function analyzePixels(
     slices: [],
     axisPixels: [],
   };
-  if (width < 2 || height < 2 || data.length < width * height * 4) return empty;
+}
+
+/**
+ * 纯像素分析：在 RGBA 缓冲上识别柱状图 / 饼图 / 折线图。
+ * 先按饱和度（chroma ≥ 40）分割，避免与灰网格/坐标轴粘连；柱与线/饼无彩色结果时退回深色分割。
+ * 坐标一律为图像像素。识别优先级：柱 → 饼 → 折线。
+ */
+export function analyzePixels(
+  data: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+): GeoResult {
+  if (width < 2 || height < 2 || data.length < width * height * 4) return emptyGeo(width, height);
 
   const satMask = new Uint8Array(width * height);
   const darkMask = new Uint8Array(width * height);
@@ -163,26 +675,79 @@ export function analyzePixels(
     if (chroma < 40 && lum < 170) darkMask[i] = 1;
   }
 
-  let bars = pickBars(components(satMask, width, height), width, height);
-  if (bars.length < 2) {
-    bars = pickBars(components(darkMask, width, height), width, height);
-  }
-  if (bars.length < 2) return empty;
+  const satLabeled = labelComponents(satMask, width, height);
 
-  const plotX0 = Math.min(...bars.map((b) => b.x0));
-  const plotX1 = Math.max(...bars.map((b) => b.x1));
-  const plotY0 = Math.min(...bars.map((b) => b.yTop));
-  const plotY1 = Math.max(...bars.map((b) => b.yBottom));
-  return {
-    chartType: "bar",
-    imageWidth: width,
-    imageHeight: height,
-    plotBox: { x: plotX0, y: plotY0, width: plotX1 - plotX0, height: plotY1 - plotY0 },
-    bars,
-    points: [],
-    slices: [],
-    axisPixels: [],
-  };
+  // 1) 饼图先判：大扇区（>90°）单个连通域的包围盒填充率也能超过 0.72、长宽比也像柱，
+  //    先按「近圆并集 + 整圈有彩色」确认饼图，避免把扇区误当柱
+  const pie = detectPie(satLabeled.comps, data, width, height);
+  if (pie) {
+    return {
+      chartType: "pie",
+      imageWidth: width,
+      imageHeight: height,
+      plotBox: {
+        x: pie.cx - pie.radius,
+        y: pie.cy - pie.radius,
+        width: pie.radius * 2,
+        height: pie.radius * 2,
+      },
+      bars: [],
+      points: [],
+      slices: pie.slices,
+      axisPixels: [],
+      pie: { cx: pie.cx, cy: pie.cy, radius: pie.radius, slices: pie.slices },
+    };
+  }
+
+  // 2) 柱状图
+  let bars = pickBars(satLabeled.comps, width, height);
+  if (bars.length < 2) {
+    const darkLabeled = labelComponents(darkMask, width, height);
+    bars = pickBars(darkLabeled.comps, width, height);
+  }
+  if (bars.length >= 2) {
+    const plotX0 = Math.min(...bars.map((b) => b.x0));
+    const plotX1 = Math.max(...bars.map((b) => b.x1));
+    const plotY0 = Math.min(...bars.map((b) => b.yTop));
+    const plotY1 = Math.max(...bars.map((b) => b.yBottom));
+    return {
+      chartType: "bar",
+      imageWidth: width,
+      imageHeight: height,
+      plotBox: { x: plotX0, y: plotY0, width: plotX1 - plotX0, height: plotY1 - plotY0 },
+      bars,
+      points: [],
+      slices: [],
+      axisPixels: [],
+    };
+  }
+
+  // 3) 折线图
+  let linePoints = pickLinePoints(satLabeled.comps, satLabeled.labels, width, height, data);
+  if (!linePoints) {
+    const darkLabeled = labelComponents(darkMask, width, height);
+    linePoints = pickLinePoints(darkLabeled.comps, darkLabeled.labels, width, height, data);
+  }
+  if (linePoints && linePoints.length >= 2) {
+    const xs = linePoints.map((p) => p.x);
+    const ys = linePoints.map((p) => p.y);
+    const plotX0 = Math.min(...xs);
+    const plotX1 = Math.max(...xs);
+    const plotY0 = Math.min(...ys);
+    const plotY1 = Math.max(...ys);
+    return {
+      chartType: "line",
+      imageWidth: width,
+      imageHeight: height,
+      plotBox: { x: plotX0, y: plotY0, width: plotX1 - plotX0, height: plotY1 - plotY0 },
+      bars: [],
+      points: linePoints,
+      slices: [],
+      axisPixels: [],
+    };
+  }
+
+  return emptyGeo(width, height);
 }
 
 /** 读取 ImageBitmap 的像素并做几何提取。 */

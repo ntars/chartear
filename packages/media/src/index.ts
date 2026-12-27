@@ -9,6 +9,9 @@ export const DEBOUNCE_PX = 6;
 export const DEDUPE_WINDOW_MS = 1200;
 export const VIBRATE_MS = 15;
 export const HAPTIC_FALLBACK_HZ = 220;
+/** 预设音高范围：标准 60–100；低音偏好 48–96（手册 §18 参数细则）。 */
+export const PITCH_RANGE_STANDARD = { min: 60, max: 100 } as const;
+export const PITCH_RANGE_LOW = { min: 48, max: 96 } as const;
 
 export interface AudioEngine {
   /** 数值 → 音高（MIDI note）。 */
@@ -22,6 +25,8 @@ export interface AudioEngine {
   resume?(): void;
   /** 可选：停止当前持续音。 */
   silence?(): void;
+  /** 可选：语音播报时压低持续音（ducking −12dB）。 */
+  duck?(on: boolean): void;
 }
 
 export interface Haptics {
@@ -48,6 +53,9 @@ export interface ExplorerOptions {
   haptics?: Haptics;
   callbacks?: ExplorerCallbacks;
   dwellMs?: number;
+  /** 音高范围（MIDI），默认 60–100；可设为 48–96 低音偏好。 */
+  pitchMinMidi?: number;
+  pitchMaxMidi?: number;
   /** 某点的播报文本（由 narrate.point 提供）。 */
   describePoint?: (seriesIndex: number, pointIndex: number) => string;
 }
@@ -69,6 +77,8 @@ export function createAudioEngine(): AudioEngine {
   let gain: GainNode | null = null;
   let panner: StereoPannerNode | null = null;
   let active = false;
+  const BASE_GAIN = 0.05;
+  const DUCK_GAIN = BASE_GAIN * 0.25; // −12dB
 
   function ensure(): AudioContext | null {
     if (typeof AudioContext === "undefined") return null;
@@ -103,13 +113,18 @@ export function createAudioEngine(): AudioEngine {
       osc.frequency.setTargetAtTime(midiToHz(midi), c.currentTime, 0.02);
       if (!active) {
         active = true;
-        gain.gain.setTargetAtTime(0.05, c.currentTime, 0.03);
+        gain.gain.setTargetAtTime(BASE_GAIN, c.currentTime, 0.03);
       }
     },
     setPan(pan: number) {
       const c = ensure();
       if (!c || !panner) return;
       panner.pan.setTargetAtTime(Math.max(-1, Math.min(1, pan)), c.currentTime, 0.02);
+    },
+    duck(on: boolean) {
+      const c = ctx;
+      if (!c || !gain || !active) return;
+      gain.gain.setTargetAtTime(on ? DUCK_GAIN : BASE_GAIN, c.currentTime, 0.03);
     },
     pulse(hz: number, ms: number) {
       const c = ensure();
@@ -149,8 +164,11 @@ export function createAudioEngine(): AudioEngine {
 }
 
 /**
- * 探索器（手册 §18）：柱状图交互。
- * 指针在图上滑动：音高随值、声像随横向位置；停住 Dwell 触发播报；轻点钉住。
+ * 探索器（手册 §18）：按图型适配。
+ * - 柱：指针横向命中柱，音高随值、声像随横向位置；
+ * - 折线：靠近数据点播报；离开点时按指针纵向位置连续滑音；
+ * - 饼图：按角度命中扇区。
+ * 通用：停住 Dwell 触发播报；轻点钉住；边界双短脉冲；键盘方向键。
  */
 export function createExplorer(
   canvas: HTMLCanvasElement,
@@ -160,6 +178,7 @@ export function createExplorer(
   const { audio, callbacks, describePoint } = options;
   const dwellMs = options.dwellMs ?? DWELL_MS;
   const points = ir.series[0]?.points ?? [];
+  const chartType = ir.chartType;
   const haptics: Haptics = options.haptics ?? {
     vibrate(ms: number) {
       if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
@@ -169,6 +188,12 @@ export function createExplorer(
       }
     },
   };
+
+  const pitchMin = Math.min(
+    options.pitchMinMidi ?? PITCH_MIN_MIDI,
+    (options.pitchMaxMidi ?? PITCH_MAX_MIDI) - 1,
+  );
+  const pitchMax = Math.max(options.pitchMaxMidi ?? PITCH_MAX_MIDI, pitchMin + 1);
 
   const xs = points.map((p) => p.pixel.x).sort((a, b) => a - b);
   let minGap = 0.08;
@@ -199,17 +224,78 @@ export function createExplorer(
   function pitchForValue(v: number): number {
     const span = dataMax - dataMin;
     const t = span === 0 ? 0.5 : Math.max(0, Math.min(1, (v - dataMin) / span));
-    return PITCH_MIN_MIDI + (PITCH_MAX_MIDI - PITCH_MIN_MIDI) * t;
+    return pitchMin + (pitchMax - pitchMin) * t;
   }
 
-  // 绘图区粗略边界（归一化）：x 取柱中心 ± 半径，y 取 y 刻度范围
-  const plotX0 = xs.length ? Math.max(0, (xs[0] ?? 0) - hitRadius * 1.6) : 0;
-  const plotX1 = xs.length ? Math.min(1, (xs[xs.length - 1] ?? 1) + hitRadius * 1.6) : 1;
-  const plotY0 = ticks.length ? Math.min(...ticks.map((t) => t.pixel)) : 0;
-  const plotY1 = ticks.length ? Math.max(...ticks.map((t) => t.pixel)) : 1;
+  // 绘图区边界（归一化）
+  let plotX0 = 0;
+  let plotX1 = 1;
+  let plotY0 = 0;
+  let plotY1 = 1;
+  let pie: {
+    cx: number;
+    cy: number;
+    radiusX: number;
+    radiusY: number;
+    slices: { startAngle: number; endAngle: number }[];
+  } | null = null;
+  if (chartType === "pie" && ir.pie) {
+    const aspect = ir.source.width / Math.max(1, ir.source.height);
+    pie = {
+      cx: ir.pie.center.x,
+      cy: ir.pie.center.y,
+      radiusX: ir.pie.radius,
+      radiusY: ir.pie.radius * aspect,
+      slices: ir.pie.slices,
+    };
+    plotX0 = Math.max(0, pie.cx - pie.radiusX);
+    plotX1 = Math.min(1, pie.cx + pie.radiusX);
+    plotY0 = Math.max(0, pie.cy - pie.radiusY);
+    plotY1 = Math.min(1, pie.cy + pie.radiusY);
+  } else {
+    plotX0 = xs.length ? Math.max(0, (xs[0] ?? 0) - hitRadius * 1.6) : 0;
+    plotX1 = xs.length ? Math.min(1, (xs[xs.length - 1] ?? 1) + hitRadius * 1.6) : 1;
+    plotY0 = ticks.length ? Math.min(...ticks.map((t) => t.pixel)) : 0;
+    plotY1 = ticks.length ? Math.max(...ticks.map((t) => t.pixel)) : 1;
+  }
 
+  function angleInSlice(slice: { startAngle: number; endAngle: number }, angle: number): boolean {
+    let a = angle;
+    if (a < slice.startAngle - 1e-6) a += 360;
+    return a >= slice.startAngle - 1e-6 && a <= slice.endAngle + 1e-6;
+  }
+
+  /** 命中某点：返回点 index；不在任何点/扇区返回 null。 */
   function hitIndex(nx: number, ny: number): number | null {
+    if (chartType === "pie" && pie) {
+      const dx = nx - pie.cx;
+      const dy = ny - pie.cy;
+      const dist = Math.hypot(dx / Math.max(1e-6, pie.radiusX), dy / Math.max(1e-6, pie.radiusY));
+      if (dist > 1.06) return null;
+      const angle = ((Math.atan2(dx, -dy) * 180) / Math.PI + 360) % 360;
+      for (let i = 0; i < pie.slices.length; i += 1) {
+        if (angleInSlice(pie.slices[i]!, angle) && points[i]) return points[i]!.index;
+      }
+      return null;
+    }
     if (ny < plotY0 - 0.03 || ny > plotY1 + 0.08) return null;
+    if (chartType === "line") {
+      let best = -1;
+      let bestDist = Infinity;
+      const dyTol = 0.045;
+      for (const p of points) {
+        const dx = Math.abs(p.pixel.x - nx);
+        const dy = Math.abs(p.pixel.y - ny);
+        if (dx <= hitRadius * 0.85 && dy <= dyTol) {
+          const d = dx + dy;
+          if (d < bestDist) {
+            bestDist = d;
+            best = p.index;
+          }
+        }
+      }
+      return best >= 0 ? best : null;
+    }
     let best = -1;
     let bestDist = Infinity;
     for (const p of points) {
@@ -220,6 +306,30 @@ export function createExplorer(
       }
     }
     return best >= 0 ? best : null;
+  }
+
+  /** 指针位置的连续值：柱/折线按 y 标定；饼按扇区值；点命中时用点值。 */
+  function valueAt(nx: number, ny: number, hit: number | null): number | null {
+    if (hit !== null) return points[hit]?.value ?? null;
+    if (chartType === "pie" && pie) {
+      const dx = nx - pie.cx;
+      const dy = ny - pie.cy;
+      const dist = Math.hypot(dx / Math.max(1e-6, pie.radiusX), dy / Math.max(1e-6, pie.radiusY));
+      if (dist > 1.02) return null;
+      return dataMin + (dataMax - dataMin) * 0.35;
+    }
+    return valueAtY(ny);
+  }
+
+  function panFor(nx: number, hit: number | null): number {
+    if (hit !== null) {
+      const p = points[hit];
+      if (p) return (p.pixel.x - 0.5) * 2;
+    }
+    if (chartType === "pie" && pie) {
+      return Math.max(-1, Math.min(1, ((nx - pie.cx) / Math.max(1e-6, pie.radiusX)) * 1.5));
+    }
+    return (nx - 0.5) * 2;
   }
 
   let hover: number | null = null;
@@ -256,6 +366,16 @@ export function createExplorer(
     callbacks?.onHover?.({ seriesIndex: 0, pointIndex: index });
   }
 
+  function insidePlot(nx: number, ny: number): boolean {
+    return nx >= plotX0 && nx <= plotX1 && ny >= plotY0 && ny <= plotY1;
+  }
+
+  function pulseBoundary(): void {
+    audio.pulse(HAPTIC_FALLBACK_HZ, 40);
+    setTimeout(() => audio.pulse(HAPTIC_FALLBACK_HZ, 40), 90);
+    callbacks?.onBoundary?.();
+  }
+
   function updateFromPointer(ev: PointerEvent): void {
     const rect = canvas.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) return;
@@ -267,18 +387,14 @@ export function createExplorer(
     lastMoveX = ev.clientX;
     lastMoveY = ev.clientY;
 
-    const insidePlot = nx >= plotX0 && nx <= plotX1 && ny >= plotY0 && ny <= plotY1;
-    if (wasInsidePlot && !insidePlot) {
-      audio.pulse(HAPTIC_FALLBACK_HZ, 40);
-      setTimeout(() => audio.pulse(HAPTIC_FALLBACK_HZ, 40), 90);
-      callbacks?.onBoundary?.();
-    }
-    wasInsidePlot = insidePlot;
+    const inside = insidePlot(nx, ny);
+    const hit = inside ? hitIndex(nx, ny) : null;
+    if (wasInsidePlot && !inside) pulseBoundary();
+    wasInsidePlot = inside;
 
-    const hit = hitIndex(nx, ny);
-    const v = hit !== null ? (points[hit]?.value ?? null) : valueAtY(ny);
+    const v = valueAt(nx, ny, hit);
     if (v !== null) audio.setPitch(pitchForValue(v));
-    audio.setPan((nx - 0.5) * 2);
+    audio.setPan(panFor(nx, hit));
 
     if (hit !== null && hit !== hover) {
       hover = hit;
@@ -336,26 +452,10 @@ export function createExplorer(
     clearDwell();
     const moved = Math.hypot(ev.clientX - downX, ev.clientY - downY);
     const quick = Date.now() - downTime < 350 && moved < 10;
-    const hit =
-      hover ??
-      hitIndex(
-        Math.max(
-          0,
-          Math.min(
-            1,
-            (ev.clientX - canvas.getBoundingClientRect().left) /
-              Math.max(1, canvas.getBoundingClientRect().width),
-          ),
-        ),
-        Math.max(
-          0,
-          Math.min(
-            1,
-            (ev.clientY - canvas.getBoundingClientRect().top) /
-              Math.max(1, canvas.getBoundingClientRect().height),
-          ),
-        ),
-      );
+    const rect = canvas.getBoundingClientRect();
+    const nx = Math.max(0, Math.min(1, (ev.clientX - rect.left) / Math.max(1, rect.width)));
+    const ny = Math.max(0, Math.min(1, (ev.clientY - rect.top) / Math.max(1, rect.height)));
+    const hit = hover ?? hitIndex(nx, ny);
     if (quick && hit !== null) {
       pinned = pinned === hit ? null : hit;
       callbacks?.onPin?.(pinned === null ? null : { seriesIndex: 0, pointIndex: pinned });
@@ -398,7 +498,7 @@ export function createExplorer(
     hover = index;
     const p = points[index]!;
     if (p.value !== null) audio.setPitch(pitchForValue(p.value));
-    audio.setPan((p.pixel.x - 0.5) * 2);
+    audio.setPan(panFor(p.pixel.x, index));
     announce(index);
     speak(index, true);
   }
