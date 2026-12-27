@@ -54,7 +54,7 @@
 | W3 | 1/11–1/17 | Tier 1 VLM 懒加载；VoiceOver + TalkBack 全流程；合成集 300 张跑分；故障图召回 |
 | W4 | 1/18–1/21 | 单文件离线包；三设备 E2E；数据报告；Demo 视频；提交 |
 
-25 天参赛排期与长期路线见 [开发手册 §17/§20](./docs/handbook.md)。
+25 天参赛排期与长期路线见 [开发手册 §22/§26](./docs/handbook.md)。
 
 ## 仓库结构
 
@@ -79,7 +79,7 @@ chartear/
 
 ## 文档
 
-- [开发手册 `docs/handbook.md`](./docs/handbook.md) —— 产品定位、交互规范、Chart-IR 规范、三路提取、核验规则、技术栈、评测体系、25 天排期
+- [开发手册 `docs/handbook.md`](./docs/handbook.md) —— 项目总纲（v0.2，26 章 + 4 附录）：定位与背景、最终目标与成功判据、意义与作用、面向谁、亮点与反套壳、交互规范、架构与模块拆解、Chart-IR 规范、三路提取、核验与置信度、分档、技术栈、评测体系、按日排期、分工协作、参赛策略、风险、路线图
 - [ADR-0001 纯浏览器 / 零服务器](./docs/adr/0001-browser-only-zero-server.md)
 - [ADR-0002 Tier 0 不依赖大模型](./docs/adr/0002-tier0-without-vlm.md)
 
