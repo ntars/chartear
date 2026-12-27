@@ -1,0 +1,28 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "paths": {
+      "@chartear/ir": ["./packages/ir/src/index.ts"],
+      "@chartear/verify": ["./packages/verify/src/index.ts"],
+      "@chartear/narrate": ["./packages/narrate/src/index.ts"],
+      "@chartear/extract-geo": ["./packages/extract-geo/src/index.ts"],
+      "@chartear/extract-ocr": ["./packages/extract-ocr/src/index.ts"],
+      "@chartear/extract-vlm": ["./packages/extract-vlm/src/index.ts"],
+      "@chartear/media": ["./packages/media/src/index.ts"],
+      "@chartear/bench": ["./packages/bench/src/index.ts"]
+    }
+  }
+}

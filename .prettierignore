@@ -1,0 +1,8 @@
+node_modules
+dist
+dist-single
+coverage
+pnpm-lock.yaml
+packages/bench/datasets
+apps/web/public/samples
+*.md

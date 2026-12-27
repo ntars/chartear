@@ -45,7 +45,7 @@
 
 ## 路线图
 
-**当前状态：阶段 0 —— 仓库骨架与开发手册已就位，代码尚未开始。**
+**当前状态：阶段 0 骨架已建（2026-12-28）** —— monorepo（`apps/web` + 8 个包）、Chart-IR v0.1 schema 与不变量、入口页、PWA 与单文件构建均已可跑；业务模块为带契约的 TODO 桩，按 W1–W4 实现。
 
 | 周 | 日期 | 交付（DoD） |
 |---|---|---|
@@ -60,28 +60,45 @@
 
 ```
 chartear/
-├─ apps/web/                 # PWA（Vite + Preact，待建）
+├─ apps/web/                 # PWA（Vite + Preact），入口骨架 + public/samples 自制示例图
 ├─ packages/
-│  ├─ ir/                    # Chart-IR schema
-│  ├─ verify/                # 规则引擎 + 置信度 + 冲突
-│  ├─ narrate/               # 模板化中文播报
-│  ├─ extract-geo/           # 几何提取
-│  ├─ extract-ocr/           # OCR 提取（Worker）
-│  ├─ extract-vlm/           # VLM 提取（Tier 1，可选）
-│  ├─ media/                 # 音高/声像映射、触觉、TTS
-│  └─ bench/                 # 合成集生成 + 指标脚本
+│  ├─ ir/                    # ✅ Chart-IR v0.1 schema + 不变量 + 单测
+│  ├─ verify/                # TODO 桩：8 条规则 id 已定，verify() 待 W2
+│  ├─ narrate/               # TODO 桩：overview / point / answer 待 W1–W2
+│  ├─ extract-geo/           # TODO 桩：extractGeometry 待 W1
+│  ├─ extract-ocr/           # TODO 桩：runOcr / parseNumberText 待 W1
+│  ├─ extract-vlm/           # TODO 桩：detectTier 已实现；describeChart 待 W3
+│  ├─ media/                 # TODO 桩：映射常量已定；createExplorer 待 W1
+│  └─ bench/                 # TODO 桩：runBench / CLI 待 W2–W3
 ├─ docs/
 │  ├─ handbook.md            # 开发手册（产品/技术/验收的唯一依据）
 │  └─ adr/                   # 架构决策记录
+├─ scripts/                  # 辅助脚本（release / 许可校验 / 模型清单，待 W3–W4）
 ├─ CONTRIBUTING.md
 └─ LICENSE                   # MIT
 ```
+
+## 开发
+
+```bash
+pnpm i               # 安装（corepack enable 后 pnpm 12.31.0）
+pnpm dev             # 本地 http://localhost:5173
+pnpm test            # Vitest（当前 7 文件 / 16 测试）
+pnpm typecheck       # tsc --noEmit
+pnpm lint            # ESLint
+pnpm format:check    # Prettier
+pnpm build           # 常规 PWA 构建 → apps/web/dist（base=/chartear/）
+pnpm build:single    # 单文件离线包 → apps/web/dist-single/chartear.html
+```
+
+约定：只用 `main` 单一主干；Conventional Commits；重要决策写 ADR（见 [ADR-0003](./docs/adr/0003-monorepo-skeleton.md)）。
 
 ## 文档
 
 - [开发手册 `docs/handbook.md`](./docs/handbook.md) —— 项目总纲（v0.2，26 章 + 4 附录）：定位与背景、最终目标与成功判据、意义与作用、面向谁、亮点与反套壳、交互规范、架构与模块拆解、Chart-IR 规范、三路提取、核验与置信度、分档、技术栈、评测体系、按日排期、分工协作、参赛策略、风险、路线图
 - [ADR-0001 纯浏览器 / 零服务器](./docs/adr/0001-browser-only-zero-server.md)
 - [ADR-0002 Tier 0 不依赖大模型](./docs/adr/0002-tier0-without-vlm.md)
+- [ADR-0003 Monorepo 骨架与工具链约定](./docs/adr/0003-monorepo-skeleton.md)
 
 ## 许可
 

@@ -1,0 +1,37 @@
+import preact from "@preact/preset-vite";
+import { defineConfig } from "vite";
+import { VitePWA } from "vite-plugin-pwa";
+import { viteSingleFile } from "vite-plugin-singlefile";
+
+export default defineConfig(({ command, mode }) => {
+  const single = mode === "single";
+
+  return {
+    base: single ? "./" : command === "build" ? "/chartear/" : "/",
+    plugins: [
+      preact(),
+      ...(single
+        ? [viteSingleFile({ outputFileName: "chartear.html", removeViteModuleLoader: true })]
+        : [
+            VitePWA({
+              registerType: "autoUpdate",
+              includeAssets: ["samples/*.svg"],
+              manifest: {
+                name: "听图 ChartEar",
+                short_name: "听图",
+                description: "图表的屏幕阅读器：可听、可摸、可问、可核验",
+                lang: "zh-CN",
+                start_url: "/chartear/",
+                display: "standalone",
+                background_color: "#ffffff",
+                theme_color: "#111827",
+              },
+            }),
+          ]),
+    ],
+    build: {
+      target: "es2022",
+      outDir: single ? "dist-single" : "dist",
+    },
+  };
+});

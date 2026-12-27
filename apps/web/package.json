@@ -1,0 +1,24 @@
+{
+  "name": "@chartear/web",
+  "version": "1.0.0-alpha.0",
+  "private": true,
+  "type": "module",
+  "description": "听图 ChartEar PWA — 纯浏览器图表转译与自我验证",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "build:single": "vite build --mode single",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@chartear/ir": "workspace:*",
+    "preact": "^11.3.0"
+  },
+  "devDependencies": {
+    "@preact/preset-vite": "^2.10.6",
+    "vite": "^8.4.6",
+    "vite-plugin-pwa": "^2.0.0",
+    "vite-plugin-singlefile": "^2.3.4"
+  }
+}

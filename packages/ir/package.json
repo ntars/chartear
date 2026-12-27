@@ -1,0 +1,21 @@
+{
+  "name": "@chartear/ir",
+  "version": "1.0.0-alpha.0",
+  "description": "Chart-IR v0.1 schema and invariants — the single contract shared by every ChartEar module",
+  "license": "MIT",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  }
+}

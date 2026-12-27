@@ -2,6 +2,7 @@
   "name": "chartear",
   "version": "1.0.0-alpha.0",
   "private": true,
+  "type": "module",
   "description": "听图 ChartEar — 面向视障用户的纯浏览器图表转译与自我验证系统",
   "license": "MIT",
   "packageManager": "pnpm@12.31.0",
@@ -12,8 +13,22 @@
     "dev": "pnpm --filter @chartear/web dev",
     "build": "pnpm --filter @chartear/web build",
     "build:single": "pnpm --filter @chartear/web build:single",
+    "preview": "pnpm --filter @chartear/web preview",
     "test": "vitest run",
-    "bench": "pnpm --filter @chartear/bench bench",
-    "e2e": "playwright test"
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "bench": "pnpm --filter @chartear/bench bench"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "eslint": "^10.17.0",
+    "prettier": "^3.10.3",
+    "tsx": "^4.23.16",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.77.0",
+    "vitest": "^5.1.2"
   }
 }

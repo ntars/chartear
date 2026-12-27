@@ -1,0 +1,18 @@
+{
+  "name": "@chartear/extract-vlm",
+  "version": "1.0.0-alpha.0",
+  "description": "ChartEar route C: optional WebGPU VLM enrichment (Tier 1) and tier detection",
+  "license": "MIT",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src"
+  ],
+  "dependencies": {
+    "@chartear/ir": "workspace:*"
+  }
+}
