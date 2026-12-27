@@ -215,6 +215,9 @@ importers:
       '@chartear/extract-ocr':
         specifier: workspace:*
         version: link:../../packages/extract-ocr
+      '@chartear/extract-vlm':
+        specifier: workspace:*
+        version: link:../../packages/extract-vlm
       '@chartear/ir':
         specifier: workspace:*
         version: link:../../packages/ir

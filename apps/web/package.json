@@ -1,6 +1,6 @@
 {
   "name": "@chartear/web",
-  "version": "1.0.0-alpha.1",
+  "version": "1.0.0-alpha.2",
   "private": true,
   "type": "module",
   "description": "听图 ChartEar PWA — 纯浏览器图表转译与自我验证",
@@ -12,12 +12,13 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@chartear/ir": "workspace:*",
-    "@chartear/verify": "workspace:*",
-    "@chartear/narrate": "workspace:*",
     "@chartear/extract-geo": "workspace:*",
     "@chartear/extract-ocr": "workspace:*",
+    "@chartear/extract-vlm": "workspace:*",
+    "@chartear/ir": "workspace:*",
     "@chartear/media": "workspace:*",
+    "@chartear/narrate": "workspace:*",
+    "@chartear/verify": "workspace:*",
     "preact": "^11.3.0",
     "tesseract.js": "^7.0.0"
   },

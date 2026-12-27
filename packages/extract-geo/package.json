@@ -1,6 +1,6 @@
 {
   "name": "@chartear/extract-geo",
-  "version": "1.0.0-alpha.1",
+  "version": "1.0.0-alpha.2",
   "description": "ChartEar route A: pixel geometry extraction — chart locate, bars/points/slices, tick calibration (Tier 0)",
   "license": "MIT",
   "type": "module",

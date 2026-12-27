@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { CHART_IR_VERSION, type ChartIR } from "@chartear/ir";
+import { detectTier } from "@chartear/extract-vlm";
 import { answer, overview, point } from "@chartear/narrate";
 import {
   createAudioEngine,
@@ -7,7 +8,9 @@ import {
   type AudioEngine,
   type Explorer,
 } from "@chartear/media";
+import { downloadText, exportHtml, exportJson } from "./export";
 import { analyzeChart, type AnalyzeTimings } from "./pipeline";
+import { loadSettings, normalizeSettings, saveSettings, type Settings } from "./settings";
 import { loadSampleImage, pickChartImage } from "./ui/upload";
 
 interface ChartState {
@@ -49,11 +52,23 @@ export function App() {
   const [pinnedIndex, setPinnedIndex] = useState<number | null>(null);
   const [question, setQuestion] = useState("");
   const [qaAnswer, setQaAnswer] = useState("");
+  const [settings, setSettings] = useState<Settings>(() => loadSettings());
+  const [tier] = useState<"tier0" | "tier1">(() => detectTier());
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const explorerRef = useRef<Explorer | null>(null);
   const audioRef = useRef<AudioEngine | null>(null);
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+
+  const updateSettings = useCallback((patch: Partial<Settings>) => {
+    setSettings((prev) => {
+      const next = normalizeSettings({ ...prev, ...patch });
+      saveSettings(next);
+      return next;
+    });
+  }, []);
 
   const stopSpeaking = useCallback(() => {
     if (typeof speechSynthesis !== "undefined") speechSynthesis.cancel();
@@ -66,7 +81,7 @@ export function App() {
     speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(text);
     utter.lang = "zh-CN";
-    utter.rate = 1.05;
+    utter.rate = settingsRef.current.speechRate;
     speechSynthesis.speak(utter);
   }, []);
 
@@ -141,6 +156,7 @@ export function App() {
     if (!audioRef.current) audioRef.current = createAudioEngine();
     const explorer = createExplorer(canvas, chart.ir, {
       audio: audioRef.current,
+      dwellMs: settings.dwellMs,
       callbacks: {
         onSpeak: (text) => speak(text),
         onHover: (info) => setHoverIndex(info.pointIndex),
@@ -154,7 +170,7 @@ export function App() {
       explorer.destroy();
       explorerRef.current = null;
     };
-  }, [chart, speak]);
+  }, [chart, speak, settings.dwellMs]);
 
   useEffect(() => {
     return () => {
@@ -177,8 +193,19 @@ export function App() {
     [chart, speak],
   );
 
+  const handleExportJson = useCallback(() => {
+    if (!chart) return;
+    downloadText("chartear-chart.json", exportJson(chart.ir), "application/json");
+  }, [chart]);
+
+  const handleExportHtml = useCallback(() => {
+    if (!chart) return;
+    downloadText("chartear-report.html", exportHtml(chart.ir), "text/html;charset=utf-8");
+  }, [chart]);
+
   const report = chart?.ir.verification;
   const points = chart?.ir.series[0]?.points ?? [];
+  const effectiveTier = settings.basicOnly ? "tier0" : tier;
 
   return (
     <main class="app" aria-labelledby="app-title">
@@ -241,7 +268,7 @@ export function App() {
           <section class="panel result" aria-labelledby="result-title">
             <h2 id="result-title">识别结果</h2>
             <p class="hint" id="explore-hint">
-              在图上滑动手指或鼠标：音高随数值变化，声像随左右位置变化；停住 450
+              在图上滑动手指或鼠标：音高随数值变化，声像随左右位置变化；停住 {settings.dwellMs}{" "}
               毫秒读出该点；轻点钉住。键盘可用方向键选点、空格朗读。
             </p>
             <div class="canvas-wrap">
@@ -260,6 +287,12 @@ export function App() {
               </button>
               <button type="button" class="action small" onClick={stopSpeaking}>
                 停止朗读
+              </button>
+              <button type="button" class="action small" onClick={handleExportJson}>
+                导出 JSON
+              </button>
+              <button type="button" class="action small" onClick={handleExportHtml}>
+                导出 HTML 报告
               </button>
             </div>
             <p class="transcript" role="status" aria-live="polite">
@@ -395,8 +428,58 @@ export function App() {
         </>
       )}
 
+      <section class="panel settings" aria-labelledby="settings-title">
+        <h2 id="settings-title">设置</h2>
+        <p class="note">设置只保存在本机浏览器，刷新后仍然生效。</p>
+        <div class="setting-row">
+          <label htmlFor="setting-rate">朗读语速：{settings.speechRate.toFixed(2)} 倍</label>
+          <input
+            id="setting-rate"
+            type="range"
+            min="0.8"
+            max="2"
+            step="0.05"
+            value={settings.speechRate}
+            onInput={(ev) =>
+              updateSettings({ speechRate: Number((ev.currentTarget as HTMLInputElement).value) })
+            }
+          />
+        </div>
+        <div class="setting-row">
+          <label htmlFor="setting-dwell">停住朗读延迟：{settings.dwellMs} 毫秒</label>
+          <input
+            id="setting-dwell"
+            type="range"
+            min="300"
+            max="800"
+            step="50"
+            value={settings.dwellMs}
+            onInput={(ev) =>
+              updateSettings({ dwellMs: Number((ev.currentTarget as HTMLInputElement).value) })
+            }
+          />
+        </div>
+        <label class="setting-check">
+          <input
+            type="checkbox"
+            checked={settings.basicOnly}
+            onChange={(ev) =>
+              updateSettings({ basicOnly: (ev.currentTarget as HTMLInputElement).checked })
+            }
+          />
+          仅基础模式（不加载增强模型，始终走 Tier 0）
+        </label>
+        <p class="note">
+          当前档位：
+          {effectiveTier === "tier1"
+            ? "Tier 1 可探测（增强模型尚未接入，仍按 Tier 0 工作）"
+            : "Tier 0（基础）"}
+          。
+        </p>
+      </section>
+
       <footer class="meta">
-        <span>v1.0.0-alpha.0</span>
+        <span>v{__APP_VERSION__}</span>
         <span>Chart-IR v{CHART_IR_VERSION}</span>
         <span>MIT</span>
       </footer>

@@ -1,13 +1,26 @@
+import { readFileSync } from "node:fs";
 import preact from "@preact/preset-vite";
 import { defineConfig } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
 import { viteSingleFile } from "vite-plugin-singlefile";
+
+const appVersion = (() => {
+  try {
+    const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf-8")) as {
+      version?: unknown;
+    };
+    return typeof pkg.version === "string" ? pkg.version : "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+})();
 
 export default defineConfig(({ command, mode }) => {
   const single = mode === "single";
 
   return {
     base: single ? "./" : command === "build" ? "/chartear/" : "/",
+    define: { __APP_VERSION__: JSON.stringify(appVersion) },
     plugins: [
       preact(),
       ...(single

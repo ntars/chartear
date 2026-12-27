@@ -1,0 +1,142 @@
+{
+  "name": "skeleton-fixture",
+  "note": "内置骨架样例集（6 例，预存预测），仅用于验证评测链路，不代表真实识别指标。",
+  "cases": [
+    {
+      "id": "bar-clean-2020-2024",
+      "gold": {
+        "chartType": "bar",
+        "points": [
+          { "label": "2020", "value": 32 },
+          { "label": "2021", "value": 45 },
+          { "label": "2022", "value": 38 },
+          { "label": "2023", "value": 52 },
+          { "label": "2024", "value": 60 }
+        ]
+      },
+      "prediction": {
+        "chartType": "bar",
+        "conflictReported": false,
+        "points": [
+          { "label": "2020", "value": 32 },
+          { "label": "2021", "value": 45 },
+          { "label": "2022", "value": 38 },
+          { "label": "2023", "value": 52 },
+          { "label": "2024", "value": 60 }
+        ]
+      },
+      "qa": { "question": "最高是哪年", "expected": "2024", "answered": "2024" }
+    },
+    {
+      "id": "bar-clean-abcd",
+      "gold": {
+        "chartType": "bar",
+        "points": [
+          { "label": "A", "value": 10 },
+          { "label": "B", "value": 20 },
+          { "label": "C", "value": 15 },
+          { "label": "D", "value": 25 }
+        ]
+      },
+      "prediction": {
+        "chartType": "bar",
+        "conflictReported": false,
+        "points": [
+          { "label": "A", "value": 10 },
+          { "label": "B", "value": 20 },
+          { "label": "C", "value": 15 },
+          { "label": "D", "value": 25 }
+        ]
+      }
+    },
+    {
+      "id": "line-clean-temp",
+      "gold": {
+        "chartType": "line",
+        "points": [
+          { "label": "2019", "value": 12 },
+          { "label": "2020", "value": 14 },
+          { "label": "2021", "value": 13 },
+          { "label": "2022", "value": 16 }
+        ]
+      },
+      "prediction": {
+        "chartType": "bar",
+        "conflictReported": false,
+        "points": [
+          { "label": "2019", "value": 12 },
+          { "label": "2020", "value": 14 },
+          { "label": "2021", "value": 13 },
+          { "label": "2022", "value": 16 }
+        ]
+      }
+    },
+    {
+      "id": "bar-fault-label",
+      "faultInjected": true,
+      "gold": {
+        "chartType": "bar",
+        "points": [
+          { "label": "Q1", "value": 30 },
+          { "label": "Q2", "value": 40 },
+          { "label": "Q3", "value": 50 }
+        ]
+      },
+      "prediction": {
+        "chartType": "bar",
+        "conflictReported": true,
+        "points": [
+          { "label": "Q1", "value": 30 },
+          { "label": "Q2", "value": 33 },
+          { "label": "Q3", "value": 50 }
+        ]
+      }
+    },
+    {
+      "id": "bar-fault-missed",
+      "faultInjected": true,
+      "gold": {
+        "chartType": "bar",
+        "points": [
+          { "label": "Q1", "value": 20 },
+          { "label": "Q2", "value": 35 },
+          { "label": "Q3", "value": 25 },
+          { "label": "Q4", "value": 40 }
+        ]
+      },
+      "prediction": {
+        "chartType": "bar",
+        "conflictReported": false,
+        "points": [
+          { "label": "Q1", "value": 20 },
+          { "label": "Q2", "value": 38 },
+          { "label": "Q3", "value": 25 },
+          { "label": "Q4", "value": 44 }
+        ]
+      }
+    },
+    {
+      "id": "pie-clean-share",
+      "gold": {
+        "chartType": "pie",
+        "points": [
+          { "label": "研发", "value": 40 },
+          { "label": "市场", "value": 25 },
+          { "label": "销售", "value": 20 },
+          { "label": "管理", "value": 15 }
+        ]
+      },
+      "prediction": {
+        "chartType": "pie",
+        "conflictReported": false,
+        "points": [
+          { "label": "研发", "value": 40 },
+          { "label": "市场", "value": 25 },
+          { "label": "销售", "value": 20 },
+          { "label": "管理", "value": 15 }
+        ]
+      },
+      "qa": { "question": "最大的占比是多少", "expected": "40%", "answered": "40%" }
+    }
+  ]
+}

@@ -371,3 +371,39 @@ td {
 tr.hover {
   background: color-mix(in srgb, var(--accent) 10%, transparent);
 }
+
+/* ---- 骨架：设置面板 ---- */
+.settings {
+  gap: 10px;
+}
+
+.setting-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.setting-row input[type="range"] {
+  width: 100%;
+  min-height: 44px;
+  accent-color: var(--accent);
+}
+
+.setting-row input[type="range"]:focus-visible,
+.setting-check input:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.setting-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+}
+
+.setting-check input {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--accent);
+}

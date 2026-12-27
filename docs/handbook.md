@@ -113,7 +113,7 @@
 
 **技术形态**：静态 PWA + 单文件离线 HTML + `<chart-reader>` 嵌入件 + MIT 内核 npm 包；零后端、零账号、零 API Key、零边际成本；图片不出设备。
 
-**现在到哪了**：阶段 0 —— 仓库骨架与手册已建（2026-12-28）：monorepo（`apps/web` + 8 个包）、Chart-IR v0.1 schema 与不变量、入口页、PWA 与单文件构建可跑，7 个测试文件 16 条测试通过；业务模块为带契约的 TODO 桩，按 W1–W4 实现。25 天后（2027-01-21 初赛）要交出：3 类图（柱/折线/饼）Tier 0 全链路 + 核验 + 语音问答 + 离线包 + 指标报告 + Demo 视频。
+**现在到哪了**：W1 演示版 + 骨架基础功能补齐（2026-12-28，v1.0.0-alpha.2）：monorepo（`apps/web` + 8 个包）、Chart-IR v0.1、PWA 与单文件构建可跑；柱状图 Tier 0 全链路可演示（几何 + OCR + 融合 + 核验 + 播报 + 探索 + 规则问答）；VLM 可插拔后端接口、bench 脚本（内置 6 例骨架样例集生成 `docs/bench.md`）、设置面板（本机持久化）、JSON/HTML 导出与 CI 静态门禁骨架已建；11 个测试文件 37 条测试通过。折线/饼图、中文 OCR、真实 VLM 模型与浏览器 E2E 待 W2–W4。25 天后（2027-01-21 初赛）要交出：3 类图（柱/折线/饼）Tier 0 全链路 + 核验 + 语音问答 + 离线包 + 指标报告 + Demo 视频。
 
 **成功长什么样**：见 §4.2 的 7 条验收，其中四条最硬——合成集 300 张上数值相对误差中位 ≤ 3%、冲突召回 ≥ 80%、首句播报 ≤ 3 秒、飞行模式可跑全流程；再加至少 2 位真实视障用户的远程试用记录。
 
@@ -519,7 +519,7 @@
 
 ### 9.5 版本与命名规则
 
-- 版本从 `1.0.0-alpha.0` 起步（当前 `package.json`），预发布用 `-alpha.N`，不带 `v` 前缀于包字段；Release 标签用 `v` 前缀（如 `v1.0.0-alpha.1`）。
+- 版本从 `1.0.0-alpha.0` 起步（当前 `package.json` 为 `1.0.0-alpha.2`），预发布用 `-alpha.N`，不带 `v` 前缀于包字段；Release 标签用 `v` 前缀（如 `v1.0.0-alpha.1`）。
 - Chart-IR 有独立版本号（当前 `0.1`），与产品版本解耦；破坏性修改必须升 minor 并写迁移说明。
 
 ---
@@ -1029,15 +1029,16 @@ chartear/
 ```bash
 pnpm i
 pnpm dev            # 本地 http://localhost:5173
-pnpm test           # vitest（当前 7 文件 / 16 测试）
+pnpm test           # vitest（当前 11 文件 / 37 测试）
 pnpm typecheck      # tsc --noEmit
 pnpm lint           # eslint
 pnpm format:check   # prettier 检查
-pnpm build          # 阶段 0 产出 apps/web/dist（PWA）
-pnpm build:single   # 阶段 0 产出 apps/web/dist-single/chartear.html（单文件）
+pnpm build          # 产出 apps/web/dist（PWA）
+pnpm build:single   # 产出 apps/web/dist-single/chartear.html（单文件）
+pnpm bench          # 评测骨架：跑样例集并生成 docs/bench.md
 ```
 
-待建命令（W2–W4 接入，当前不在 `package.json` 中）：`pnpm e2e`（Playwright 三设备）、`pnpm bench` 的指标输出（CLI 骨架已存在，运行会提示未实现并退出 1）。
+`pnpm bench` 已可用（骨架阶段跑内置 6 例样例集并生成 `docs/bench.md`，真实合成集与管线待 W3）。待建命令（W3–W4 接入）：`pnpm e2e`（Playwright 三设备）。
 
 - 分支：**只维护 `main` 单一主干**；不建 `feat/*`、`fix/*`、`develop` 等工作分支，所有改动直接提交到 `main`。
 - 提交：Conventional Commits（`feat(verify): ...`）。ADR 放 `docs/adr/NNNN-*.md`（重要决策必写）。

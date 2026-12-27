@@ -1,6 +1,6 @@
 {
   "name": "chartear",
-  "version": "1.0.0-alpha.1",
+  "version": "1.0.0-alpha.2",
   "private": true,
   "type": "module",
   "description": "听图 ChartEar — 纯浏览器图表阅读器：面向视障用户的图表转译与自我验证系统",

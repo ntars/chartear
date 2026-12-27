@@ -8,6 +8,29 @@
 
 - 暂无。
 
+## [1.0.0-alpha.2] - 2026-12-28
+
+骨架基础功能补齐：不新增完整图表能力，只把各模块的骨架从「抛 TODO 的桩」补成可运行的最小实现。
+
+### Added
+
+- `@chartear/extract-vlm`：`describeChart()` 骨架——可插拔 `VlmBackend` 接口、`VLM_PROMPT`、`normalizeVlmResult()`（丢弃非法读数、按 index 排序去重、置信度封顶 0.6）；无后端或后端失败时静默返回 `{ readings: [] }`，不影响 Tier 0。
+- `@chartear/bench`：`runBench()` / `loadDataset()` / `parseDataset()` / `computeBenchReport()` / `renderBenchMarkdown()` / `resolveBenchPaths()` 骨架；内置 6 例样例集 `packages/bench/datasets/skeleton/cases.json`；CLI 支持 `--dataset`、`--out`、`--limit`、`--no-write`、`--json`、`--help`；`pnpm bench` 生成 `docs/bench.md`（样例数据，非正式指标）。
+- `apps/web`：设置面板（朗读语速 0.8–2.0、停住朗读延迟 300–800 ms、仅基础模式、档位显示），`localStorage` 持久化；导出 Chart-IR JSON 与单文件无障碍 HTML 报告；`__APP_VERSION__` 注入页脚版本号。
+- `.github/workflows/ci.yml`：GitHub Actions CI 骨架（typecheck、lint、format:check、test、build、build:single、bench --no-write）。
+- 单测：新增 `packages/bench/test/bench.test.ts`、`apps/web/src/settings/settings.test.ts`、`apps/web/src/export/export.test.ts`，并重写 `packages/extract-vlm/test/smoke.test.ts`（11 文件 37 测试）。
+
+### Changed
+
+- 版本号 `1.0.0-alpha.1` → `1.0.0-alpha.2`（根、`apps/web` 与 8 个包）。
+- `apps/web/src/settings/index.ts`：新增 `normalizeSettings()`、`loadSettings()`、`saveSettings()` 与范围常量。
+- `vitest.config.ts`：测试范围纳入 `apps/web/src/**/*.test.ts`。
+- 中英文 README、开发手册进度与命令同步 alpha.2 状态。
+
+### Known limitations
+
+- bench 仅验证「数据集 → 指标 → 报告」链路，样例预测为预存输出；VLM 无真实模型；折线/饼图、中文 OCR、浏览器 E2E 仍未实现。
+
 ## [1.0.0-alpha.1] - 2026-12-28
 
 柱状图 Tier 0 全链路演示版：上传/示例图 → 几何 + OCR 并行 → 融合 → Chart-IR → 核验 → 播报 → 探索 → 规则问答，全部在浏览器内完成。
