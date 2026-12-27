@@ -37,12 +37,19 @@
 
 只挂仓库内已存在的技术与能力；未接入 WebGPU VLM 前不挂 `webgpu`、`ai` 类标签。核对命令：`gh repo view ntars/chartear --json repositoryTopics`。
 
-## 4. 版本与分支
+## 4. 语言版本
+
+- 主语言为简体中文，`README.md` 为主版；英文版为 `README.en.md`，章节数、顺序、表格列数与代码块与主版一致。
+- 两个版本首行均为语言切换链接，主语言在前：`[简体中文](./README.md) | [English](./README.en.md)`。
+- 单侧修改 README 时须同步另一语言版本，并在 `CHANGELOG.md` 记录。
+- 开发手册 `docs/handbook.md` 与其余法律/流程文档当前仅中文；英文版 README 中对这些文件的引用标注 `(Chinese)`。
+
+## 5. 版本与分支
 
 - 版本号 `1.0.0-alpha.0`（根 `package.json` 与各包一致），遵循语义化版本；`1.0.0` 之前不发布 tag。
 - 分支只保留 `main` 单一主干，不建 `feat/*`、`fix/*`、`develop`。
 - 变更记录见 [../CHANGELOG.md](../CHANGELOG.md)。
 
-## 5. 三处一致性
+## 6. 三处一致性
 
 修改仓库描述或话题时，同时改本文件第 2–3 节、README 首屏与 GitHub About，并在同一次提交中完成。

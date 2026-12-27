@@ -36,6 +36,7 @@ pnpm build:single # apps/web/dist-single/chartear.html（单文件离线包）
 - 无障碍：键盘可操作、焦点可见、屏幕阅读器语义完整；颜色不作为唯一信息载体（WCAG 2.2 AA）。
 - 不新增服务器、账号、遥测、第三方私有 API；不引入 GPL/AGPL 依赖。
 - 改动 Chart-IR 或核验规则时，同步更新 `docs/handbook.md` 与测试。
+- 修改 `README.md` 时同步 `README.en.md`（20 章一一对应），并在 `CHANGELOG.md` 记录。
 
 ## 安全
 

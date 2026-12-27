@@ -1,0 +1,485 @@
+[简体中文](./README.md) | [English](./README.en.md)
+
+<div align="center">
+
+  <h1>ChartEar</h1>
+
+  [![license](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](./LICENSE)
+  [![status](https://img.shields.io/badge/status-pre--alpha-orange?style=flat-square)](./CHANGELOG.md)
+  [![node](https://img.shields.io/badge/node-%3E%3D22-5FA04E?style=flat-square&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
+
+  **Repository description**: 听图 ChartEar：纯浏览器图表阅读器，为视障用户把图表转成可听、可摸、可问、可核验的信息。 | ChartEar: a browser-only chart reader for blind users — sonified, haptic, queryable and cross-verified.
+
+  **Topics**: `accessibility` `a11y` `assistive-technology` `blind` `low-vision` `screen-reader` `chart` `chart-reader` `data-visualization` `sonification` `haptics` `pwa` `offline-first` `web-accessibility` `typescript` `preact` `vite` `mit-license`
+
+  **One-line positioning**: A browser-only chart reader that turns charts into structured information blind users can hear, feel, query, and verify.
+
+  [Overview](#2-project-overview) · [Core characteristics](#4-core-characteristics) · [Quick start](#8-quick-start) · [Known issues and limitations](#15-known-issues-and-limitations) · [Roadmap](#17-roadmap) · [Handbook](./docs/handbook.md) (Chinese) · [Contributing](#18-contributing)
+
+</div>
+
+> **Current status (2026-12-28)**: Stage 0 skeleton, version `1.0.0-alpha.0`. The monorepo, the Chart-IR v0.1 contract, the landing page, and both build modes are in place; chart extraction, narration, exploration, verification, and Q&A are not implemented yet, and the landing page's feature buttons are disabled. See Chapter 15 and [CHANGELOG.md](./CHANGELOG.md) for the unimplemented list.
+
+---
+
+## 1. Project Name and Positioning
+
+| Item | Content |
+| --- | --- |
+| Chinese name | 听图 |
+| English name | ChartEar (repository and npm scope prefix `chartear`) |
+| Project type | Accessible reader (PWA) and reusable core (npm packages) |
+| Intended users | Blind and low-vision readers; teachers, editors, and data workers who need charts to be understandable by screen readers |
+| Outputs | Structured Chart-IR objects, overview-to-detail spoken narration, sonified and haptic exploration indexes, and verification results with source and confidence |
+| Current version | `1.0.0-alpha.0` (`package.json`); no tags are published before `1.0.0` |
+| Maintenance status | Active development, single maintainer (a 3–5 person team during the competition); `main` is the only branch |
+| License | MIT (see Chapter 19) |
+| Metadata | Naming, repository description, and topics are documented in [docs/naming.md](./docs/naming.md) |
+
+---
+
+## 2. Project Overview
+
+Graphics are an essential way people obtain and understand information, yet blind users currently depend on a single summary paragraph produced by AI — they cannot explore details on their own, nor judge whether the result is trustworthy.
+
+We are building a chart translation and self-verification system that does all inference inside the browser. A user takes or uploads a picture to hear an overall description first, then slides a finger across the screen: pitch, stereo panning, and vibration change with position and value; pausing reads the current point; lifting the finger allows voice questions, comparisons, and locating at any time. The system does not rely on a single model: OCR, pixel-geometry analysis, and programmatic computation extract data along three independent paths, which a rule engine then cross-checks. When conflicts appear or fields cannot be confirmed, the system preserves uncertainty, clearly tells the user “which conclusions can be answered and which still need confirmation”, and gives the basis for its judgment.
+
+All recognition, verification, and speech run on the user's device: no image upload, no server, no sign-up, and a QR code works on budget phones. Multimodal large models are an optional enhancement layer loaded according to device capability, not a requirement.
+
+We hope blind users can do what sighted readers do: grasp the whole first, then focus on details, know what to trust when uncertain, and form their own judgment; and through this project, study the reliability and interpretability of multimodal AI in information translation.
+
+> The four paragraphs above are the canonical external description, identical to [Handbook §1.1](./docs/handbook.md) (Chinese).
+
+**Where it fits**
+
+- Bar, line, and pie charts in math and statistics textbooks and exam papers.
+- Chart screenshots or photos in news, reports, and papers where exact values and trends matter.
+- Organizations that need to embed chart content in teaching materials, question banks, or web pages for screen-reader users.
+
+**Where it does not fit**
+
+- Maps, flowcharts, mathematical formulas, engineering drawings, 3D visualizations: out of scope and not reliably supported.
+- Features requiring accounts, cloud sync, multi-user collaboration, or online editing: explicitly excluded by the zero-server principle.
+- Audit-grade financial or medical decisions: verification only states whether three-path evidence agrees; it is not professional audit or diagnostic advice.
+
+**Strengths**
+
+| Strength | Description | Verification |
+| --- | --- | --- |
+| Single data contract | All modules exchange data only through Chart-IR v0.1, with source and confidence on fields | [packages/ir/src/schema.ts](./packages/ir/src/schema.ts); 7 tests in `packages/ir/test/schema.test.ts` passed on 2026-12-28 |
+| Zero-server static form | No backend, no accounts, no API keys; deploying means static hosting only | No server code or backend dependencies in the repository; `apps/web/dist` is a pure static build; `pnpm preview` is reachable locally |
+| Single-file offline bundle | Can be copied to a USB drive or intranet share and used offline | `pnpm build:single` produces `apps/web/dist-single/chartear.html` (100.87 kB measured on 2026-12-28, 30.89 kB gzip) |
+| Tiered degradation | Tier 0 works fully with OCR, geometry, and rules alone; large models are optional | [ADR-0002](./docs/adr/0002-tier0-without-vlm.md); `detectTier()` is implemented, extraction pipeline pending W1–W3 |
+
+**Limitations**
+
+| Limitation | Impact | Workaround |
+| --- | --- | --- |
+| Stage 0 skeleton; chart features are unimplemented | Upload, narration, exploration, verification, and Q&A are all unavailable | Use only to evaluate architecture and contracts; see the [handbook](./docs/handbook.md) for interaction design |
+| No real blind-user testing yet | Gestures, sonification mapping, and phrasing are design assumptions | Plan to invite 2–3 real users for remote trials before W3 |
+| Planned types cover only bar, line, and pie charts | Other chart types are out of scope for 1.0 | None; unsupported chart types must be reported clearly to the user (planned behavior) |
+| Chinese UI and Chinese narration only | Unusable for non-Chinese users | None; English and other languages are out of scope for 1.0 |
+| Only the `main` branch, no parallel branches | Concurrent developers must coordinate branches themselves | Run the full gate locally before committing and commit in small steps |
+
+---
+
+## 3. Core Features
+
+No feature is usable in the current version. The table below lists designed features, trigger, and status (2026-12-28):
+
+- Upload or capture a chart and hear an overview: picking an image on the landing page first speaks chart type, title, min/max, and trend. Status: not implemented (planned W1, bar charts first).
+- Finger exploration: moving a finger over the chart maps position to pitch, stereo panning, and vibration; pausing 450 ms reads the current point. Status: not implemented (planned W1–W2).
+- Voice or text questions: ask “which year is highest” or “how much did it grow”, and get answers citing points. Status: not implemented (planned W2).
+- Self-verification: 8 consistency rules output conflicts, confidence, and a one-sentence explanation for the user. Status: not implemented (planned W2).
+- Verification report export: JSON and readable HTML. Status: not implemented (planned W3).
+- Single-file offline bundle build: `pnpm build:single` produces one HTML file. Status: build pipeline implemented; the artifact currently contains only the landing page (features pending W4).
+
+---
+
+## 4. Core Characteristics
+
+Only characteristics already in place at stage 0 are listed here; planned three-path extraction and verification are treated as design trade-offs in Chapter 5.
+
+### 4.1 Single data contract: Chart-IR v0.1
+
+- **Value**: The six modules — geometry, OCR, VLM, verification, narration, and frontend — exchange one structure only, avoiding silent errors caused by mismatched field semantics. Every point carries its own `source` and `confidence`, making “where this number came from and how much to trust it” part of the data rather than a later annotation.
+- **Implementation**: `@chartear/ir` defines a strict object schema (`ChartIRSchema`) with zod 4 and exports `parseChartIR()`, `safeParseChartIR()`, and `checkInvariants()`; semantic invariants check strictly monotonic tick pixels and that each series' `points[].index` starts at 0 and increments contiguously.
+- **Differentiation**: Datasets such as ChartQA and PlotQA provide question-answer pairs; grammars such as Vega-Lite describe plotting intent; Chart-IR describes “readings measured from a bitmap together with their evidence”, with fields designed for uncertainty and conflict rather than redrawing.
+- **Evidence**: [packages/ir/src/schema.ts](./packages/ir/src/schema.ts), [packages/ir/test/schema.test.ts](./packages/ir/test/schema.test.ts); 7 schema tests pass in `pnpm test` (2026-12-28).
+
+### 4.2 Zero server, pure static builds
+
+- **Value**: No server to run and no API key to request; organizations can host the artifact on any static host, intranet directory, or USB drive. With no server there is no image upload and no server cost, and the privacy claim is auditable.
+- **Implementation**: Vite static builds; `pnpm build` produces a PWA with a Service Worker (`apps/web/dist`), and `pnpm build:single` inlines all scripts and styles via `vite-plugin-singlefile` into a single `chartear.html`.
+- **Differentiation**: Visual assistance apps such as Seeing AI, Lookout, and Be My Eyes send images to the cloud and do not work offline; this project keeps inference in the browser, so the base tier still runs with no network.
+- **Evidence**: `pnpm build` on 2026-12-28 produced a PWA (8 precache entries / 99.51 KiB); `pnpm build:single` produced a 100.87 kB single file; no server code in the repository.
+
+### 4.3 Accessibility built into the landing page baseline
+
+- **Value**: Screen-reader users opening the link immediately find the heading, description, and button states instead of a page of images and blank space; state changes are announced via `role="status"`.
+- **Implementation**: Semantic `main`, `header`, `section`, `h1`/`h2`, `aria-labelledby`, and `aria-describedby`; buttons use native `button` elements and declare disabled state with reasons when unimplemented.
+- **Differentiation**: Most prototypes add accessibility at the end; this project treats accessibility semantics as the first version of the landing page, and later components extend under the acceptance checklist in [Handbook §19](./docs/handbook.md).
+- **Evidence**: [apps/web/src/app.tsx](./apps/web/src/app.tsx), [apps/web/index.html](./apps/web/index.html); after `pnpm dev` the page title is “听图 ChartEar” and the status text is readable by screen readers.
+
+### 4.4 Tiered degradation, optional hardware requirements
+
+- **Value**: Budget phones and old browsers are not shut out for lacking WebGPU; multimodal models load only when the device has the compute, so no user is tied to a large model.
+- **Implementation**: `detectTier()` checks WebGPU capability and returns `tier0` when unavailable, planning `tier1` otherwise; the Tier 0 path is designed around OCR, pixel geometry, and rules without a large model.
+- **Differentiation**: In-browser VLM approaches (transformers.js-style) typically assume a decent GPU and network; this project defines VLMs as an enhancement layer, not a requirement.
+- **Evidence**: [packages/extract-vlm/src/index.ts](./packages/extract-vlm/src/index.ts) and [ADR-0002](./docs/adr/0002-tier0-without-vlm.md); Tier 0 extraction and narration are pending W1–W2, only the detector is available today.
+
+---
+
+## 5. Design Details and Engineering Trade-offs
+
+### 5.1 Why browser-only instead of a server or a local host
+
+- **Context**: Blind users may rely on budget phones, old systems, or unstable networks; an accessibility product that demands extra hardware or an always-online service excludes the people who need it most.
+- **Approach**: All pages and inference run in the browser; the repository contains no server; images never leave the device; no accounts or billing.
+- **Rationale**: A server requires ongoing operations and cost and introduces image-upload privacy concerns; a local-host mode requires users to own a computer, violating “works for everyone, out of the box”. See [ADR-0001](./docs/adr/0001-browser-only-zero-server.md).
+
+### 5.2 Why Tier 0 does not depend on a multimodal large model
+
+- **Context**: Most information in bar, line, and pie charts is ticks, geometric positions, and label text, which OCR and pixel analysis can read reliably.
+- **Approach**: Tier 0 completes the whole flow with OCR, geometry, and rules; multimodal models are lazily loaded only when the device supports WebGPU and complex charts or free-form Q&A are needed.
+- **Rationale**: Tying basic capability to loading tens of MB to several GB of weights in the browser makes first-screen latency and device coverage uncontrollable; and a model that “gets one number wrong” lacks cross-evidence. See [ADR-0002](./docs/adr/0002-tier0-without-vlm.md).
+
+### 5.3 Why a monorepo with 8 packages
+
+- **Context**: The core (IR, verification, narration, three-path extraction, media mapping, benchmarking) must be independently testable and publishable, while the frontend evolves in sync with it.
+- **Approach**: pnpm workspace; `apps/web` is the app and `packages/*` holds 8 packages; TypeScript, Vitest, ESLint, and Prettier are configured at the root.
+- **Rationale**: A single repository shares contracts and allows cross-package changes in one commit; per-package `exports` boundaries prevent the frontend from depending on extraction internals. See [ADR-0003](./docs/adr/0003-monorepo-skeleton.md).
+
+### 5.4 Why only the `main` branch
+
+- **Context**: A team of 1–5 people over a 25-day schedule; more branches mean more merge and sync cost.
+- **Approach**: All commits go directly to `main`; run `pnpm test`, `pnpm typecheck`, `pnpm lint`, and `pnpm format:check` locally before committing.
+- **Rationale**: For a small team, branch isolation benefits less than sync costs; a single trunk keeps every commit deployable and comparable.
+
+### 5.5 Why TypeScript stays pinned to 6.0.x
+
+- **Context**: The latest TypeScript major on npm is 7.x, while `typescript-eslint` requires `<6.1.0` as a peer.
+- **Approach**: The root `package.json` uses `typescript: ^6.0.3` (resolving to 6.0.x).
+- **Rationale**: Keeps `strict` type checking without ESLint/compiler incompatibility; revisit after typescript-eslint relaxes the constraint.
+
+### 5.6 Why the handbook lives in the same repository
+
+- **Context**: Product definition, Chart-IR, verification rules, evaluation metrics, and schedule are repeatedly referenced by code, commit messages, and review materials.
+- **Approach**: `docs/handbook.md` is the single master document committed alongside code; decisions go into `docs/adr/NNNN-*.md`.
+- **Rationale**: Separating docs from code lets them drift; in the same repository, doc changes share the commit history and are traceable in review.
+
+---
+
+## 6. Tech Stack and Dependencies
+
+| Category | Technology or component | Version constraint | Purpose |
+| --- | --- | --- | --- |
+| Runtime | Node.js | `>=22` (v22.23.4 tested) | Development, build, test |
+| Package manager | pnpm | `12.31.0` (pinned in `packageManager`) | Workspace dependencies and scripts |
+| Language | TypeScript | `^6.0.3` (6.0.x), `strict` | All source code |
+| Build | Vite | `^8.4.6` | Dev server and production build |
+| UI | Preact | `^11.3.0` | Landing page and future frontend |
+| PWA | vite-plugin-pwa | `^2.0.0` | Service Worker and manifest |
+| Single file | vite-plugin-singlefile | `^2.3.4` | Offline single HTML |
+| Validation | zod | `^4.6.7` | Chart-IR schema |
+| Testing | Vitest | `^5.1.2` | Unit tests (7 files, 16 tests) |
+| Static checks | ESLint `^10.17.0`, typescript-eslint `^8.77.0`, Prettier `^3.10.3` | As in root `package.json` | Lint and formatting |
+| Script runner | tsx | `^4.23.16` | Running `scripts/*.ts` |
+| Type definitions | @types/node | `^26.6.12` | Node API types |
+
+Build preset: `@preact/preset-vite ^2.10.6` (see `apps/web/package.json`). Third-party licenses and notices are listed in [THIRD-PARTY.md](./THIRD-PARTY.md).
+
+---
+
+## 7. Installation and Deployment
+
+Requirements: Node.js `>=22` and corepack (bundled with Node 22, used to enable pnpm `12.31.0`).
+
+```bash
+corepack enable
+pnpm install
+```
+
+Verify the install:
+
+```bash
+pnpm test
+```
+
+Expected output (measured 2026-12-28):
+
+```text
+ Test Files  7 passed (7)
+      Tests  16 passed (16)
+```
+
+Upgrade: `git pull && pnpm install`. Uninstall: delete this repository directory (the project installs nothing globally).
+
+Deployment: `pnpm build` builds to `apps/web/dist` with `base: /chartear/`; publish that directory to a static site (the path must be `/chartear/`, or change `base` in `apps/web/vite.config.ts`). For offline distribution use `pnpm build:single`, which outputs `apps/web/dist-single/chartear.html` — copy it anywhere or open it from any static directory. Neither mode needs a container or a backend.
+
+---
+
+## 8. Quick Start
+
+### 8.1 Run the landing page locally
+
+Start the dev server; you should see the stage 0 landing page at `http://localhost:5173/`, titled “听图 ChartEar”, with three disabled feature buttons and status notes.
+
+```bash
+pnpm dev
+```
+
+Expected terminal output (measured 2026-12-28):
+
+```text
+  VITE v8.4.6  ready in 315 ms
+
+  ➜  Local:   http://127.0.0.1:5199/
+```
+
+### 8.2 Call the Chart-IR contract
+
+Run the minimal example: construct a bar-chart Chart-IR, run zod structural validation and semantic invariant checks, and print a summary (chart type, point count, invariant violations).
+
+```bash
+pnpm demo:ir
+```
+
+Expected output:
+
+```text
+bar 2 0
+```
+
+Source: [scripts/demo-ir.ts](./scripts/demo-ir.ts).
+
+---
+
+## 9. Configuration
+
+This version has no runtime configuration keys; behavior is determined by build commands and `apps/web/vite.config.ts`.
+
+| Build mode | Command | Output | Path base |
+| --- | --- | --- | --- |
+| PWA | `pnpm build` | `apps/web/dist/` | `/chartear/` |
+| Single file | `pnpm build:single` | `apps/web/dist-single/chartear.html` | `./` |
+| Development | `pnpm dev` | In-memory server | `/` |
+
+Configuration precedence: not applicable for now (no config files, environment variables, or CLI flags). Hot reload: not supported; when config keys (such as verification thresholds or model lists) are introduced, their names, defaults, and precedence will be registered here.
+
+---
+
+## 10. API and Module Reference
+
+The only available module is `@chartear/ir`.
+
+```ts
+import { parseChartIR, safeParseChartIR, checkInvariants } from "@chartear/ir";
+import type { ChartIR, IrInvariantIssue } from "@chartear/ir";
+
+parseChartIR(input: unknown): ChartIR;
+safeParseChartIR(input: unknown): { success: boolean; data?: ChartIR; error?: ZodError };
+checkInvariants(ir: ChartIR): IrInvariantIssue[];
+```
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `input` | `unknown` | Yes | Chart-IR object to validate |
+| `ir` | `ChartIR` | Yes | Instance that passed structural validation |
+
+Return values: `parseChartIR` returns a validated `ChartIR`; `safeParseChartIR` returns the zod safe-parse result (structure and field ranges only, **not** semantic invariants); `checkInvariants` returns an array of invariant issues, empty when passing. There are currently two invariants: tick `pixel` is strictly monotonic, and each series' `points[].index` starts at 0 and increments contiguously.
+
+Error identifiers:
+
+| Error identifier | Meaning | Handling |
+| --- | --- | --- |
+| `ZodError` | Structure violates `ChartIRSchema` (missing fields, wrong types, extra fields, out of range) | Locate the field via paths in `error.issues` |
+| `Chart-IR 不变量失败` | Semantic invariant check in `parseChartIR` failed; the message includes path and reason | Read `path` and reason from the message and fix the IR |
+| `TODO(verify)` / `TODO(narrate)` / `TODO(extract-geo)` / `TODO(extract-ocr)` / `TODO(extract-vlm)` / `TODO(explorer)` | Module not implemented yet | Do not call in production paths; wait for the corresponding week |
+
+Example call:
+
+```ts
+import { checkInvariants, parseChartIR } from "@chartear/ir";
+
+const ir = parseChartIR({
+  version: "0.1",
+  id: "demo-bar",
+  source: { imageHash: "sha256:demo", width: 640, height: 400 },
+  chartType: "bar",
+  typeConfidence: 0.9,
+  series: [],
+  verification: { status: "pass", checks: [], conflicts: [], overallConfidence: 0.9 },
+});
+
+console.log(ir.chartType, checkInvariants(ir).length); // bar 0
+```
+
+For a complete runnable version see [scripts/demo-ir.ts](./scripts/demo-ir.ts) (`pnpm demo:ir`). Rate limits and quotas: none (local pure-function library).
+
+Other modules are currently typed stubs: `@chartear/verify` (8 rule ids fixed, `verify()` pending W2), `@chartear/narrate` (`overview`/`point`/`answer` pending W1–W2), `@chartear/extract-geo` (`extractGeometry` pending W1), `@chartear/extract-ocr` (`runOcr` pending W1), `@chartear/extract-vlm` (`detectTier` implemented, `describeChart` pending W3), `@chartear/media` (pitch, dwell, vibration constants defined; `createExplorer` pending W1), `@chartear/bench` (CLI skeleton; `runBench` pending W2–W3). Signatures follow each package's `src/index.ts`; the full plan is in [Handbook §11–§14](./docs/handbook.md) (Chinese).
+
+---
+
+## 11. Directory Structure
+
+```text
+chartear/
+├── apps/web/                    # PWA (Vite + Preact), landing page and build config
+│   ├── public/samples/          # Self-made samples bar.svg / line.svg / pie.svg (MIT)
+│   └── src/{ui,explore,qa,verify,settings}/  # Module stubs
+├── packages/
+│   ├── ir/                      # Implemented: Chart-IR v0.1 schema + invariants + 7 unit tests
+│   ├── verify/                  # Stub: 8 rule ids fixed, verify() pending W2
+│   ├── narrate/                 # Stub: overview / point / answer pending W1–W2
+│   ├── extract-geo/             # Stub: extractGeometry pending W1
+│   ├── extract-ocr/             # Stub: runOcr pending W1
+│   ├── extract-vlm/             # Partial: detectTier implemented; describeChart pending W3
+│   ├── media/                   # Partial: mapping constants defined; createExplorer pending W1
+│   └── bench/                   # Stub: runBench / CLI pending W2–W3
+├── docs/
+│   ├── handbook.md              # Handbook v0.3 (single master document, Chinese)
+│   ├── naming.md                # Naming, repository description, topics
+│   └── adr/                     # Architecture decision records (0001–0003)
+├── scripts/                     # demo-ir.ts and scripts README
+├── .github/                     # Issue templates
+├── CHANGELOG.md / THIRD-PARTY.md / SECURITY.md / CODE_OF_CONDUCT.md
+├── CONTRIBUTING.md
+└── LICENSE                      # MIT
+```
+
+---
+
+## 12. Performance
+
+No runtime measurements exist yet (first-sentence latency, exploration feedback latency, recognition accuracy): the corresponding features are unimplemented, so no estimates are filled in. Below are current reproducible build and test measurements.
+
+Test environment: Apple M5 Max, macOS (darwin), Node.js v22.23.4, pnpm 12.31.0; date 2026-12-28.
+
+Method: `pnpm test`, `pnpm build`, `pnpm build:single`; values read from Vite output and directory sizes.
+
+| Metric | Value | Baseline |
+| --- | --- | --- |
+| Unit tests | 7 files / 16 tests all passed | None |
+| Single-file offline bundle | `chartear.html` 100.87 kB (30.89 kB gzip) | None |
+| PWA precache | 8 entries / 99.51 KiB | None |
+| Single-file build time | 67 ms (Vite output) | None |
+
+Bottleneck analysis: the artifact currently contains only the landing page and sample images, so there is no runtime bottleneck to analyze. Tuning plan: after OCR and geometry extraction land in W1, track the impact of `onnxruntime-web` and model loading on first paint against the bundle budget in [Handbook §21](./docs/handbook.md).
+
+---
+
+## 13. Security and Privacy
+
+Data collection and storage: this version collects, uploads, and stores no images, text, or personal information; there are no accounts, cookies, analytics scripts, or telemetry; the repository contains no server components.
+
+Transport encryption: the app makes no network requests (dependencies and sample images are bundled with the build); deployers serve the static site over HTTPS.
+
+Permission model: this version requests no browser permissions. Camera or file-picker permissions will be requested on demand when upload lands in W1, and used only for that recognition.
+
+Known risks: starting in W1, external images will be parsed in the browser; malformed images may cause parse failures or high memory use, so input size limits and processing timeouts are planned; dependency supply-chain risk is mitigated by locking versions in `pnpm-lock.yaml` and recording new dependencies in [THIRD-PARTY.md](./THIRD-PARTY.md).
+
+Vulnerability reporting: privately via GitHub Security Advisories; see [SECURITY.md](./SECURITY.md).
+
+---
+
+## 14. Compatibility
+
+| Dimension | Supported range | Verification status |
+| --- | --- | --- |
+| OS (development and build) | macOS, Linux, Windows | macOS verified (2026-12-28); Linux and Windows unverified |
+| Node.js | `>=22` | v22.23.4 verified; other 22.x unverified |
+| Package manager | pnpm `12.31.0` | Verified |
+| Browser (build artifact) | Modern browsers supporting ES2022 (recent Chrome, Edge, Safari, Firefox) | Unverified; stage 0 builds only the landing page; a three-device E2E matrix is planned for W3 |
+| Screen readers | VoiceOver (iOS, macOS), TalkBack (Android) | Unverified; acceptance checklist in Handbook §19 |
+| Database | Not applicable | No server or database |
+
+Explicitly unsupported: Internet Explorer; old browsers without WebAssembly (the exact minimum version will be set after W1 measurements); devices without WebGPU do not enable Tier 1 enhancement (they degrade to Tier 0 by design rather than becoming unusable).
+
+---
+
+## 15. Known Issues and Limitations
+
+**Known issues**
+
+| Issue | Impact | Workaround | Tracking |
+| --- | --- | --- | --- |
+| All three landing-page buttons (“拍照 / 上传图表”, “听示例图”, “最近记录”) are disabled | All features | None; stage 0 verifies only the landing page and accessibility baseline | [issues](https://github.com/ntars/chartear/issues) |
+| `pnpm bench` reports not implemented and exits 1 | Benchmark scripts | None; pending W2–W3 | [issues](https://github.com/ntars/chartear/issues) |
+| No browser E2E tests or CI workflow | Regression verification | Run `pnpm test`, `pnpm typecheck`, `pnpm lint`, `pnpm format:check` locally before committing | [issues](https://github.com/ntars/chartear/issues) |
+
+**Current limitations**
+
+Chinese only; planned chart types cover only bar, line, and pie charts; no server or accounts means no cross-device sync; verification only indicates whether multiple evidence paths agree and is not a professional conclusion.
+
+**Unimplemented features**
+
+| Feature | Reason | Planned status |
+| --- | --- | --- |
+| Image upload and chart type detection | Scheduled for W1 | Scheduled (W1) |
+| Geometry extraction (bars, line points, pie angles, tick calibration) | Scheduled for W1 | Scheduled (W1) |
+| OCR extraction and numeric text parsing | Scheduled for W1 | Scheduled (W1) |
+| Three-path fusion into Chart-IR | Scheduled for W1–W2 | Scheduled (W1) |
+| Overview and point-detail narration | Scheduled for W1–W2 | Scheduled (W1) |
+| Finger exploration, pitch and vibration mapping | Scheduled for W1 | Scheduled (W1) |
+| 8 verification rules and confidence | Scheduled for W2 | Scheduled (W2) |
+| Rule-based Q&A | Scheduled for W2 | Scheduled (W2) |
+| Tier 1 multimodal model lazy loading | Scheduled for W3 | Scheduled (W3) |
+| Synthetic benchmark set and metrics scripts | Scheduled for W2–W3 | Scheduled (W3) |
+| Verification report export | Scheduled for W3 | Scheduled (W3) |
+| Browser E2E tests and CI | Scheduled for W3–W4 | Scheduled (W4) |
+
+---
+
+## 16. Changelog
+
+Version changes follow semantic versioning and the Keep a Changelog structure; full history is in [CHANGELOG.md](./CHANGELOG.md) (Chinese).
+
+---
+
+## 17. Roadmap
+
+> Items below are plans, not delivery commitments; actual scope and timing follow release records. Plans map to weeks in [Handbook §22](./docs/handbook.md).
+
+| Planned item | Status | Target version |
+| --- | --- | --- |
+| Stage 0: monorepo skeleton, Chart-IR v0.1, landing page, PWA and single-file builds | Done | 1.0.0-alpha.0 |
+| Bar chart Tier 0 end-to-end (upload → geometry and OCR → Chart-IR → first-sentence narration) | Not started | 1.0.0-alpha.1 |
+| Line and pie charts, verification rules v1, conflict panel, rule-based Q&A | Not started | 1.0.0-alpha.2 |
+| Tier 1 lazy model loading, full screen-reader acceptance, synthetic benchmark run | Not started | 1.0.0-alpha.3 |
+| Full features in single-file offline bundle, three-device E2E, metrics report | Not started | 1.0.0-alpha.4 |
+| Full 3 chart types, verification and Q&A, screen-reader acceptance, public deployment | Not started | 1.0.0 |
+
+---
+
+## 18. Contributing
+
+- Environment: Node.js `>=22`, run `corepack enable && pnpm install`; see [CONTRIBUTING.md](./CONTRIBUTING.md) (Chinese).
+- Branch model: `main` is the only trunk; do not create `feat/*`, `fix/*`, or `develop` branches.
+- Commit convention: Conventional Commits, e.g. `feat(verify): 柱状图刻度线性自检`.
+- PR requirements: one thing per PR; `pnpm test`, `pnpm typecheck`, `pnpm lint`, `pnpm format:check` all pass; changes touching product rules or data contracts update `docs/handbook.md` or add an ADR.
+- Code of conduct: see [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md) (Chinese).
+- Issue templates: see [.github/ISSUE_TEMPLATE/](./.github/ISSUE_TEMPLATE/) (Chinese).
+
+---
+
+## 19. License
+
+Copyright © 2026 ChartEar contributors. Licensed under MIT.
+
+This project is licensed under MIT; see [LICENSE](./LICENSE) for the full text. Model weights retain their own licenses (see Handbook Appendix C).
+
+---
+
+## 20. THIRD-PARTY.md Compliance Statement
+
+This project uses third-party components; a summary of their licenses and copyright notices is in [THIRD-PARTY.md](./THIRD-PARTY.md). This chapter does not replace the THIRD-PARTY.md file.
+
+---
+
+## Documents
+
+- [Handbook `docs/handbook.md`](./docs/handbook.md) — product definition, interaction spec, Chart-IR, three-path extraction, verification rules, evaluation system, schedule, and team roles (single master document, Chinese)
+- [Naming and metadata `docs/naming.md`](./docs/naming.md) — repository name, description, topics, and version policy (Chinese)
+- [Architecture decision records](./docs/adr/) — ADR-0001 browser-only zero-server, ADR-0002 Tier 0 without large models, ADR-0003 monorepo skeleton (Chinese)
+- [Contributing](./CONTRIBUTING.md) · [Changelog](./CHANGELOG.md) · [Security](./SECURITY.md) · [Code of Conduct](./CODE_OF_CONDUCT.md) · [Third-party notices](./THIRD-PARTY.md) (Chinese)

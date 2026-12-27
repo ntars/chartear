@@ -1,3 +1,5 @@
+[简体中文](./README.md) | [English](./README.en.md)
+
 <div align="center">
 
   <h1>听图 · ChartEar</h1>
@@ -481,3 +483,4 @@ Copyright © 2026 ChartEar contributors. Licensed under MIT.
 - [命名与元数据 `docs/naming.md`](./docs/naming.md) —— 仓库名、仓库描述、话题与版本口径
 - [架构决策记录](./docs/adr/) —— ADR-0001 纯浏览器零服务器、ADR-0002 Tier 0 不依赖大模型、ADR-0003 monorepo 骨架
 - [贡献指南](./CONTRIBUTING.md) · [变更日志](./CHANGELOG.md) · [安全政策](./SECURITY.md) · [行为准则](./CODE_OF_CONDUCT.md) · [第三方声明](./THIRD-PARTY.md)
+- 其他语言版本：[English](./README.en.md)

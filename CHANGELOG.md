@@ -6,7 +6,7 @@
 
 ### Added
 
-- 暂无。
+- 英文版 README（`README.en.md`），与中文版 20 章结构一一对应；中文版与英文版首行均提供语言切换链接（`[简体中文](./README.md) | [English](./README.en.md)`）。
 
 ## [1.0.0-alpha.0] - 2026-12-28
 
