@@ -330,7 +330,7 @@ pnpm build          # dist/
 pnpm build:single   # dist/chartear.html 单文件
 ```
 
-分支：`main` 保护；`feat/*`、`fix/*`；PR 需 1 人 review + CI 绿。提交：Conventional Commits（`feat(verify): ...`）。ADR 放 `docs/adr/NNNN-*.md`（重要决策必写）。
+分支：**只维护 `main` 单一主干**；不建 `feat/*`、`fix/*`、`develop` 等工作分支，所有改动直接提交到 `main`。提交：Conventional Commits（`feat(verify): ...`）。ADR 放 `docs/adr/NNNN-*.md`（重要决策必写）。
 
 ---
 
