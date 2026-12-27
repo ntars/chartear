@@ -16,6 +16,8 @@ export default defineConfig(({ command, mode }) => {
             VitePWA({
               registerType: "autoUpdate",
               includeAssets: ["samples/*.svg"],
+              // OCR 资源体积大（~8.6MB），不进预缓存；首次使用时按需加载并由浏览器 HTTP 缓存复用
+              workbox: { globIgnores: ["ocr/**"] },
               manifest: {
                 name: "听图 ChartEar",
                 short_name: "听图",

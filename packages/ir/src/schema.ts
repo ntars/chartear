@@ -99,6 +99,7 @@ export const VerificationReportSchema = z.strictObject({
   overallConfidence: z.number().min(0).max(CONFIDENCE_MAX),
 });
 export type VerificationReport = z.infer<typeof VerificationReportSchema>;
+export type CheckResult = z.infer<typeof CheckResultSchema>;
 
 export const ChartIRSchema = z.strictObject({
   version: z.literal(CHART_IR_VERSION),

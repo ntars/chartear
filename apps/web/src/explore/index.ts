@@ -1,6 +1,11 @@
 import type { ChartIR } from "@chartear/ir";
+import { createExplorer, type Explorer, type ExplorerOptions } from "@chartear/media";
 
-/** W1：在画布上挂载探索模式（实现见 @chartear/media createExplorer）。 */
-export function mountExplorer(_canvas: HTMLCanvasElement, _ir: ChartIR): void {
-  throw new Error("TODO(web/explore): 探索模式尚未实现，见手册 §10.4 / §18");
+/** 在画布上挂载探索模式（手册 §10.4 / §18）。 */
+export function mountExplorer(
+  canvas: HTMLCanvasElement,
+  ir: ChartIR,
+  options: ExplorerOptions,
+): Explorer {
+  return createExplorer(canvas, ir, options);
 }

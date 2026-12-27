@@ -6,7 +6,28 @@
 
 ### Added
 
-- 英文版 README（`README.en.md`），与中文版 20 章结构一一对应；中文版与英文版首行均提供语言切换链接（`[简体中文](./README.md) | [English](./README.en.md)`）。
+- 暂无。
+
+## [1.0.0-alpha.1] - 2026-12-28
+
+柱状图 Tier 0 全链路演示版：上传/示例图 → 几何 + OCR 并行 → 融合 → Chart-IR → 核验 → 播报 → 探索 → 规则问答，全部在浏览器内完成。
+
+### Added
+
+- `@chartear/extract-geo`：纯像素柱状图几何提取（饱和度分割 + 连通域 + 同底线聚类）；新增 `analyzePixels()` 单测。
+- `@chartear/extract-ocr`：Tesseract.js 本地 WASM 接入（`pnpm fetch:ocr` 下载 worker/core/eng 语言包到 `apps/web/public/ocr`，不入库）；2 倍放大识别；`parseNumberText()` 支持千分位/百分号/万/亿/括号负数；单测。
+- `@chartear/ir`：`fuseBarChart()` 融合（刻度右对齐聚类、线性/对数标定、标签比对、置信度、冲突标记）；`fitAxis()` / `applyCalibration()`；单测。
+- `@chartear/verify`：8 条规则全量输出（柱状图适用规则生效，其余标注不适用）；冲突话术与整体置信度聚合；单测。
+- `@chartear/narrate`：`overview()` / `point()` 中文模板；`answer()` 规则问答（极值、单点、差值、趋势、极值差、求和/均值、占比、排名、点数、不确定）；单测。
+- `@chartear/media`：WebAudio 音高/声像/短脉冲引擎；`createExplorer()` 指针与键盘探索（Dwell 450ms、1.2s 去重、6px 去抖、边界脉冲、轻点钉住、抬手重复）；单测。
+- `apps/web`：W1 演示界面（上传/示例图、画布探索、核验面板、预设问答、逐点数据表、耗时显示）；`fetch:ocr` 脚本。
+- 英文版 README（`README.en.md`），与中文版 20 章一一对应；中英文首行均带语言切换链接。
+- 演示验证：`bar.svg` 全链路识别 5/5 柱，数值与标签全部一致（置信度 95%）；标签冲突注入图报出 `value_mismatch` 并给出人话解释。
+
+### Changed
+
+- PWA 构建忽略 `ocr/**` 预缓存（体积 >2MiB），OCR 资源首次按需加载。
+- `apps/web/src/{explore,qa,verify}` 由 TODO 桩改为实际封装。
 
 ## [1.0.0-alpha.0] - 2026-12-28
 

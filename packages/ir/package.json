@@ -1,6 +1,6 @@
 {
   "name": "@chartear/ir",
-  "version": "1.0.0-alpha.0",
+  "version": "1.0.0-alpha.1",
   "description": "Chart-IR v0.1 schema and invariants — the single contract shared by every ChartEar module",
   "license": "MIT",
   "type": "module",

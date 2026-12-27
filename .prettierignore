@@ -6,3 +6,4 @@ pnpm-lock.yaml
 packages/bench/datasets
 apps/web/public/samples
 *.md
+apps/web/public/ocr

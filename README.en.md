@@ -18,7 +18,7 @@
 
 </div>
 
-> **Current status (2026-12-28)**: Stage 0 skeleton, version `1.0.0-alpha.0`. The monorepo, the Chart-IR v0.1 contract, the landing page, and both build modes are in place; chart extraction, narration, exploration, verification, and Q&A are not implemented yet, and the landing page's feature buttons are disabled. See Chapter 15 and [CHANGELOG.md](./CHANGELOG.md) for the unimplemented list.
+> **Current status (2026-12-28)**: W1 demo, version `1.0.0-alpha.1`. **Bar-chart Tier 0 is end-to-end**: upload or sample → geometry + OCR → Chart-IR → verification → first-sentence narration → finger/keyboard exploration → rule-based Q&A, all inside the browser (sample chart: 5/5 bars agree, total ≈0.48s). Line/pie charts, Tier 1 VLM, export, E2E and CI are not implemented yet; see Chapter 15 and [CHANGELOG.md](./CHANGELOG.md).
 
 ---
 
@@ -31,7 +31,7 @@
 | Project type | Accessible reader (PWA) and reusable core (npm packages) |
 | Intended users | Blind and low-vision readers; teachers, editors, and data workers who need charts to be understandable by screen readers |
 | Outputs | Structured Chart-IR objects, overview-to-detail spoken narration, sonified and haptic exploration indexes, and verification results with source and confidence |
-| Current version | `1.0.0-alpha.0` (`package.json`); no tags are published before `1.0.0` |
+| Current version | `1.0.0-alpha.1` (`package.json`); no tags are published before `1.0.0` |
 | Maintenance status | Active development, single maintainer (a 3–5 person team during the competition); `main` is the only branch |
 | License | MIT (see Chapter 19) |
 | Metadata | Naming, repository description, and topics are documented in [docs/naming.md](./docs/naming.md) |
@@ -85,20 +85,20 @@ We hope blind users can do what sighted readers do: grasp the whole first, then 
 
 ## 3. Core Features
 
-No feature is usable in the current version. The table below lists designed features, trigger, and status (2026-12-28):
+Features available in the current version (`1.0.0-alpha.1`, 2026-12-28):
 
-- Upload or capture a chart and hear an overview: picking an image on the landing page first speaks chart type, title, min/max, and trend. Status: not implemented (planned W1, bar charts first).
-- Finger exploration: moving a finger over the chart maps position to pitch, stereo panning, and vibration; pausing 450 ms reads the current point. Status: not implemented (planned W1–W2).
-- Voice or text questions: ask “which year is highest” or “how much did it grow”, and get answers citing points. Status: not implemented (planned W2).
-- Self-verification: 8 consistency rules output conflicts, confidence, and a one-sentence explanation for the user. Status: not implemented (planned W2).
+- Upload or pick a bar chart and hear an overview: upload PNG/JPG/SVG or click the sample; after ≈0.5s it speaks chart type, bar count, max/min and trend. Status: implemented (bar charts; Chinese titles not read yet).
+- Finger exploration: slide over the chart; pitch follows value, pan follows horizontal position; pausing 450 ms reads the point; tap pins it; arrow keys + Space work too. Status: implemented (bar charts).
+- Text questions: preset chips and input box return answers citing points. Status: implemented (rule-based, 10 intent classes).
+- Self-verification: 8 rules output pass/attention, one-line human conflict explanations and overall confidence; a label-mismatch chart reports “the label says 30, measured 45 from the axis, I trust the axis”. Status: implemented (bar rules active, others marked N/A).
 - Verification report export: JSON and readable HTML. Status: not implemented (planned W3).
-- Single-file offline bundle build: `pnpm build:single` produces one HTML file. Status: build pipeline implemented; the artifact currently contains only the landing page (features pending W4).
+- Single-file offline bundle: `pnpm build:single` produces one HTML file (158.53 kB). Status: build works; OCR assets live outside in `public/ocr` and are loaded on demand, not inlined.
 
 ---
 
 ## 4. Core Characteristics
 
-Only characteristics already in place at stage 0 are listed here; planned three-path extraction and verification are treated as design trade-offs in Chapter 5.
+Only characteristics already in place are listed here; VLM and further planned work are treated as design trade-offs in Chapter 5.
 
 ### 4.1 Single data contract: Chart-IR v0.1
 
@@ -182,7 +182,7 @@ Only characteristics already in place at stage 0 are listed here; planned three-
 | PWA | vite-plugin-pwa | `^2.0.0` | Service Worker and manifest |
 | Single file | vite-plugin-singlefile | `^2.3.4` | Offline single HTML |
 | Validation | zod | `^4.6.7` | Chart-IR schema |
-| Testing | Vitest | `^5.1.2` | Unit tests (7 files, 16 tests) |
+| Testing | Vitest | `^5.1.2` | Unit tests (8 files, 23 tests) |
 | Static checks | ESLint `^10.17.0`, typescript-eslint `^8.77.0`, Prettier `^3.10.3` | As in root `package.json` | Lint and formatting |
 | Script runner | tsx | `^4.23.16` | Running `scripts/*.ts` |
 | Type definitions | @types/node | `^26.6.12` | Node API types |
@@ -223,11 +223,17 @@ Deployment: `pnpm build` builds to `apps/web/dist` with `base: /chartear/`; publ
 
 ### 8.1 Run the landing page locally
 
-Start the dev server; you should see the stage 0 landing page at `http://localhost:5173/`, titled “听图 ChartEar”, with three disabled feature buttons and status notes.
+Before the first run, download the local OCR assets (worker, WASM core, eng language pack; about 8.6 MB in 4 files, git-ignored):
+
+```bash
+pnpm fetch:ocr
+```
 
 ```bash
 pnpm dev
 ```
+
+On the page, click “听示例图（柱状图）”; within a few seconds the result, exploration canvas, verification panel, Q&A and per-point table appear.
 
 Expected terminal output (measured 2026-12-28):
 
@@ -360,12 +366,13 @@ Method: `pnpm test`, `pnpm build`, `pnpm build:single`; values read from Vite ou
 
 | Metric | Value | Baseline |
 | --- | --- | --- |
-| Unit tests | 7 files / 16 tests all passed | None |
-| Single-file offline bundle | `chartear.html` 100.87 kB (30.89 kB gzip) | None |
-| PWA precache | 8 entries / 99.51 KiB | None |
-| Single-file build time | 67 ms (Vite output) | None |
+| Unit tests | 8 files / 23 tests all passed | None |
+| Single-file offline bundle | `chartear.html` 158.53 kB (52.96 kB gzip) | None |
+| PWA precache | 8 entries / 155.18 KiB (OCR assets excluded from precache) | None |
+| Single-file build time | 75 ms (Vite output) | None |
+| Sample chart end-to-end | 475–488 ms total (geometry ~270 ms, OCR ~200 ms, fuse+verify ~3 ms; M5 Max headless Chrome, incl. first worker load) | First sentence ≤ 3s target |
 
-Bottleneck analysis: the artifact currently contains only the landing page and sample images, so there is no runtime bottleneck to analyze. Tuning plan: after OCR and geometry extraction land in W1, track the impact of `onnxruntime-web` and model loading on first paint against the bundle budget in [Handbook §21](./docs/handbook.md).
+Bottleneck analysis: the single-file artifact contains the UI and chart logic only; geometry and OCR run in the browser (OCR in a worker). Current sample latency is well under the 3s first-sentence target. Tuning plan: optimize OCR preprocessing and consider RapidOCR ONNX when adding Chinese recognition in W3.
 
 ---
 
@@ -404,26 +411,23 @@ Explicitly unsupported: Internet Explorer; old browsers without WebAssembly (the
 
 | Issue | Impact | Workaround | Tracking |
 | --- | --- | --- | --- |
-| All three landing-page buttons (“拍照 / 上传图表”, “听示例图”, “最近记录”) are disabled | All features | None; stage 0 verifies only the landing page and accessibility baseline | [issues](https://github.com/ntars/chartear/issues) |
+| Only bar charts with colored/dark solid vertical bars are recognized; line/pie charts report unsupported | Chart scope | Use bar charts; line/pie planned for W2 | [issues](https://github.com/ntars/chartear/issues) |
+| OCR ships only the eng language pack (digits/years/ticks); Chinese titles and axis labels are not read, `title` stays empty | Topic and axis names | None; Chinese OCR pending RapidOCR or extra language packs | [issues](https://github.com/ntars/chartear/issues) |
+| Single-file `chartear.html` does not include OCR assets; copying it alone degrades to geometry-only (no values) | Offline distribution | Copy the `ocr/` directory alongside, or deploy the full `dist/` | [issues](https://github.com/ntars/chartear/issues) |
 | `pnpm bench` reports not implemented and exits 1 | Benchmark scripts | None; pending W2–W3 | [issues](https://github.com/ntars/chartear/issues) |
 | No browser E2E tests or CI workflow | Regression verification | Run `pnpm test`, `pnpm typecheck`, `pnpm lint`, `pnpm format:check` locally before committing | [issues](https://github.com/ntars/chartear/issues) |
 
 **Current limitations**
 
-Chinese only; planned chart types cover only bar, line, and pie charts; no server or accounts means no cross-device sync; verification only indicates whether multiple evidence paths agree and is not a professional conclusion.
+Chinese UI and speech only; currently bar charts only (line/pie planned); OCR covers digits/Latin only, so Chinese titles and axis names are not read; no server or accounts means no cross-device sync; verification only indicates whether multiple evidence paths agree and is not a professional conclusion.
 
 **Unimplemented features**
 
 | Feature | Reason | Planned status |
 | --- | --- | --- |
-| Image upload and chart type detection | Scheduled for W1 | Scheduled (W1) |
-| Geometry extraction (bars, line points, pie angles, tick calibration) | Scheduled for W1 | Scheduled (W1) |
-| OCR extraction and numeric text parsing | Scheduled for W1 | Scheduled (W1) |
-| Three-path fusion into Chart-IR | Scheduled for W1–W2 | Scheduled (W1) |
-| Overview and point-detail narration | Scheduled for W1–W2 | Scheduled (W1) |
-| Finger exploration, pitch and vibration mapping | Scheduled for W1 | Scheduled (W1) |
-| 8 verification rules and confidence | Scheduled for W2 | Scheduled (W2) |
-| Rule-based Q&A | Scheduled for W2 | Scheduled (W2) |
+| Line and pie chart geometry and exploration | Scheduled for W2 | Scheduled (W2) |
+| Chinese title/axis OCR (RapidOCR or extra language packs) | Scheduled for W3 | Scheduled (W3) |
+| Phone-photo robustness (tilt/glare/low clarity) | Scheduled for W2–W3 | Scheduled (W3) |
 | Tier 1 multimodal model lazy loading | Scheduled for W3 | Scheduled (W3) |
 | Synthetic benchmark set and metrics scripts | Scheduled for W2–W3 | Scheduled (W3) |
 | Verification report export | Scheduled for W3 | Scheduled (W3) |
@@ -444,8 +448,8 @@ Version changes follow semantic versioning and the Keep a Changelog structure; f
 | Planned item | Status | Target version |
 | --- | --- | --- |
 | Stage 0: monorepo skeleton, Chart-IR v0.1, landing page, PWA and single-file builds | Done | 1.0.0-alpha.0 |
-| Bar chart Tier 0 end-to-end (upload → geometry and OCR → Chart-IR → first-sentence narration) | Not started | 1.0.0-alpha.1 |
-| Line and pie charts, verification rules v1, conflict panel, rule-based Q&A | Not started | 1.0.0-alpha.2 |
+| Bar chart Tier 0 end-to-end (upload → geometry and OCR → Chart-IR → narration → exploration → verification → rule-based Q&A) | Done (W1 demo) | 1.0.0-alpha.1 |
+| Line and pie charts, verification rules v1 polish, export | Not started | 1.0.0-alpha.2 |
 | Tier 1 lazy model loading, full screen-reader acceptance, synthetic benchmark run | Not started | 1.0.0-alpha.3 |
 | Full features in single-file offline bundle, three-device E2E, metrics report | Not started | 1.0.0-alpha.4 |
 | Full 3 chart types, verification and Q&A, screen-reader acceptance, public deployment | Not started | 1.0.0 |

@@ -4,11 +4,13 @@ export default tseslint.config(
   {
     ignores: [
       "**/dist/**",
+      "**/dist-single/**",
       "**/node_modules/**",
       "**/coverage/**",
       "**/test-results/**",
       "**/playwright-report/**",
       "packages/bench/datasets/**",
+      "apps/web/public/ocr/**",
     ],
   },
   ...tseslint.configs.recommended,
