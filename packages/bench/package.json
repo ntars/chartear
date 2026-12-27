@@ -1,6 +1,6 @@
 {
   "name": "@chartear/bench",
-  "version": "1.0.0-alpha.2",
+  "version": "1.0.0-alpha.3",
   "description": "ChartEar benchmark toolkit: synthetic chart generator, fault injection, metrics (handbook §20)",
   "license": "MIT",
   "type": "module",

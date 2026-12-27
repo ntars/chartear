@@ -1,0 +1,6 @@
+{
+  "nodeVersion": "22.21.1",
+  "installCommand": "npm install -g pnpm@12.31.0 && pnpm install --frozen-lockfile",
+  "buildCommand": "pnpm fetch:ocr && VITE_BASE=/ pnpm build",
+  "outputDirectory": "apps/web/dist"
+}

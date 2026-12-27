@@ -18,7 +18,7 @@
 
 </div>
 
-> **Current status (2026-12-28)**: W1 demo plus skeleton completion, version `1.0.0-alpha.2`. **Bar-chart Tier 0 is end-to-end**: upload or sample → geometry + OCR → Chart-IR → verification → first-sentence narration → finger/keyboard exploration → rule-based Q&A, all inside the browser (sample chart: 5/5 bars agree, total ≈0.48s). **Skeleton basics are in place**: pluggable VLM backend interface with silent fallback, benchmark script (built-in 6-case skeleton dataset → 7 metrics → `docs/bench.md`), settings panel (speech rate / dwell delay / basic-only mode, persisted locally), JSON/HTML report export, and a CI workflow. Line/pie charts, real VLM models, Chinese OCR, phone-photo robustness and browser E2E remain to be implemented; see Chapter 15 and [CHANGELOG.md](./CHANGELOG.md).
+> **Current status (2026-12-28)**: W1 demo, skeleton completion and automated deployment, version `1.0.0-alpha.3`. **Bar-chart Tier 0 is end-to-end**: upload or sample → geometry + OCR → Chart-IR → verification → first-sentence narration → finger/keyboard exploration → rule-based Q&A, all inside the browser (sample chart: 5/5 bars agree, total ≈0.48s). **Skeleton basics are in place**: pluggable VLM backend interface with silent fallback, benchmark script (built-in 6-case skeleton dataset → 7 metrics → `docs/bench.md`), settings panel (speech rate / dwell delay / basic-only mode, persisted locally), JSON/HTML report export, and a CI workflow. **Automated deployment is wired up**: push to `main` triggers GitHub Pages (<https://ntars.github.io/chartear/>, `.github/workflows/deploy-pages.yml`); EdgeOne Pages reads `edgeone.json` at the repo root and builds for the root path (`VITE_BASE=/`). Line/pie charts, real VLM models, Chinese OCR, phone-photo robustness and browser E2E remain to be implemented; see Chapter 15 and [CHANGELOG.md](./CHANGELOG.md).
 
 ---
 
@@ -31,7 +31,7 @@
 | Project type | Accessible reader (PWA) and reusable core (npm packages) |
 | Intended users | Blind and low-vision readers; teachers, editors, and data workers who need charts to be understandable by screen readers |
 | Outputs | Structured Chart-IR objects, overview-to-detail spoken narration, sonified and haptic exploration indexes, and verification results with source and confidence |
-| Current version | `1.0.0-alpha.2` (`package.json`); no tags are published before `1.0.0` |
+| Current version | `1.0.0-alpha.3` (`package.json`); no tags are published before `1.0.0` |
 | Maintenance status | Active development, single maintainer (a 3–5 person team during the competition); `main` is the only branch |
 | License | MIT (see Chapter 19) |
 | Metadata | Naming, repository description, and topics are documented in [docs/naming.md](./docs/naming.md) |
@@ -85,7 +85,7 @@ We hope blind users can do what sighted readers do: grasp the whole first, then 
 
 ## 3. Core Features
 
-Features available in the current version (`1.0.0-alpha.2`, 2026-12-28):
+Features available in the current version (`1.0.0-alpha.3`, 2026-12-28):
 
 - Upload or pick a bar chart and hear an overview: upload PNG/JPG/SVG or click the sample; after ≈0.5s it speaks chart type, bar count, max/min and trend. Status: implemented (bar charts; Chinese titles not read yet).
 - Finger exploration: slide over the chart; pitch follows value, pan follows horizontal position; pausing 450 ms reads the point; tap pins it; arrow keys + Space work too. Status: implemented (bar charts).
@@ -217,7 +217,19 @@ Expected output (measured 2026-12-28):
 
 Upgrade: `git pull && pnpm install`. Uninstall: delete this repository directory (the project installs nothing globally).
 
-Deployment: `pnpm build` builds to `apps/web/dist` with `base: /chartear/`; publish that directory to a static site (the path must be `/chartear/`, or change `base` in `apps/web/vite.config.ts`). For offline distribution use `pnpm build:single`, which outputs `apps/web/dist-single/chartear.html` — copy it anywhere or open it from any static directory. Neither mode needs a container or a backend.
+### 7.1 Automated deployment (push to `main` publishes)
+
+| Target | Trigger | Config | URL | Build |
+| --- | --- | --- | --- | --- |
+| GitHub Pages | push to `main` or manual `Deploy Pages` run | `.github/workflows/deploy-pages.yml` | `https://ntars.github.io/chartear/` | `pnpm fetch:ocr` → `pnpm build` (default base `/chartear/`) → upload `apps/web/dist` |
+| EdgeOne Pages (Makers) | push to `main` after importing the Git repo in the console | `edgeone.json` at repo root | Project default domain (root path `/`) | `pnpm fetch:ocr && VITE_BASE=/ pnpm build` → output `apps/web/dist` |
+
+- **GitHub Pages one-time setup**: set Settings → Pages → Source to `GitHub Actions` (the `configure-pages` step also tries to enable it); every push to `main` then builds and publishes automatically.
+- **EdgeOne Pages one-time setup**: create a project in the console → import Git repo → pick `ntars/chartear` and production branch `main`. Install/build/output come from `edgeone.json` (Node `22.21.1`, global pnpm `12.31.0`, `pnpm fetch:ocr && VITE_BASE=/ pnpm build`, output `apps/web/dist`), so nothing else needs filling in; later pushes to `main` deploy automatically.
+- **Base path**: root-domain deployments build with `VITE_BASE=/`, so asset URLs, Service Worker scope, manifest `start_url` and OCR asset paths all follow the base; project-page deployments default to `/chartear/` with no extra config.
+- **OCR asset preparation**: `pnpm fetch:ocr` copies the `tesseract.js` worker and wasm core from local `node_modules` into `apps/web/public/ocr` (offline, reproducible) and only downloads `eng.traineddata.gz` from the network (3 mirrors with fallback + gzip validation; valid files are skipped on re-runs). OCR assets are not committed and not precached by the Service Worker; they ship inside `dist/ocr/`.
+- **Local check**: `pnpm build && pnpm preview` then open `http://localhost:4173/chartear/`; `VITE_BASE=/ pnpm build && VITE_BASE=/ pnpm preview` simulates a root-path deployment.
+- **Offline distribution**: `pnpm build:single` outputs `apps/web/dist-single/chartear.html`, which can be copied anywhere or opened from any static directory (without OCR assets). Neither distribution mode needs a container or a backend.
 
 ---
 
@@ -273,15 +285,20 @@ Reads the built-in 6-case skeleton dataset (`packages/bench/datasets/skeleton/ca
 
 ## 9. Configuration
 
-This version has no runtime configuration keys; behavior is determined by build commands and `apps/web/vite.config.ts`.
+There is one build-time environment variable; everything else is determined by build commands and `apps/web/vite.config.ts`. No runtime configuration keys exist.
+
+| Variable | Default | Purpose | Example |
+| --- | --- | --- | --- |
+| `VITE_BASE` | `/chartear/` for build/preview; `/` for dev; `./` for single file | Deployment base path, applied to asset URLs, Service Worker scope, manifest `start_url` and OCR asset paths | `VITE_BASE=/ pnpm build` (root-domain deployment, e.g. EdgeOne Pages) |
 
 | Build mode | Command | Output | Path base |
 | --- | --- | --- | --- |
-| PWA | `pnpm build` | `apps/web/dist/` | `/chartear/` |
+| PWA (project page) | `pnpm build` | `apps/web/dist/` | `/chartear/` |
+| PWA (root path) | `VITE_BASE=/ pnpm build` | `apps/web/dist/` | `/` |
 | Single file | `pnpm build:single` | `apps/web/dist-single/chartear.html` | `./` |
 | Development | `pnpm dev` | In-memory server | `/` |
 
-Configuration precedence: not applicable for now (no config files, environment variables, or CLI flags). Hot reload: not supported; when config keys (such as verification thresholds or model lists) are introduced, their names, defaults, and precedence will be registered here.
+Configuration precedence: `VITE_BASE` environment variable > build-mode default. Hot reload: not supported; when config keys (such as verification thresholds or model lists) are introduced, their names, defaults, and precedence will be registered here.
 
 ---
 
@@ -333,7 +350,7 @@ console.log(ir.chartType, checkInvariants(ir).length); // bar 0
 
 For a complete runnable version see [scripts/demo-ir.ts](./scripts/demo-ir.ts) (`pnpm demo:ir`). Rate limits and quotas: none (local pure-function library).
 
-Module status (2026-12-28, `1.0.0-alpha.2`): `@chartear/ir`, `@chartear/verify`, `@chartear/narrate`, `@chartear/extract-geo`, `@chartear/extract-ocr` and `@chartear/media` have real bar-chart implementations; `@chartear/extract-vlm` is a skeleton (`detectTier` plus a pluggable `describeChart` backend; with no backend or on failure it silently returns an empty result; output is normalised and confidence is capped at 0.6); `@chartear/bench` is a skeleton (`runBench` loads a `cases.json` dataset, computes 7 metrics, renders a Markdown report; `pnpm bench` runs). Signatures follow each package's `src/index.ts`; the full plan is in [Handbook §11–§14](./docs/handbook.md) (Chinese).
+Module status (2026-12-28, `1.0.0-alpha.3`): `@chartear/ir`, `@chartear/verify`, `@chartear/narrate`, `@chartear/extract-geo`, `@chartear/extract-ocr` and `@chartear/media` have real bar-chart implementations; `@chartear/extract-vlm` is a skeleton (`detectTier` plus a pluggable `describeChart` backend; with no backend or on failure it silently returns an empty result; output is normalised and confidence is capped at 0.6); `@chartear/bench` is a skeleton (`runBench` loads a `cases.json` dataset, computes 7 metrics, renders a Markdown report; `pnpm bench` runs). Signatures follow each package's `src/index.ts`; the full plan is in [Handbook §11–§14](./docs/handbook.md) (Chinese).
 
 ---
 
@@ -463,9 +480,10 @@ Version changes follow semantic versioning and the Keep a Changelog structure; f
 | Stage 0: monorepo skeleton, Chart-IR v0.1, landing page, PWA and single-file builds | Done | 1.0.0-alpha.0 |
 | Bar chart Tier 0 end-to-end (upload → geometry and OCR → Chart-IR → narration → exploration → verification → rule-based Q&A) | Done (W1 demo) | 1.0.0-alpha.1 |
 | Skeleton completion: VLM backend interface, bench script, settings, JSON/HTML export, CI workflow | Done | 1.0.0-alpha.2 |
-| Line and pie charts, verification rules v1 polish, export finalisation | Not started | 1.0.0-alpha.3 |
-| Tier 1 lazy model loading, full screen-reader acceptance, synthetic benchmark run | Not started | 1.0.0-alpha.4 |
-| Full features in single-file offline bundle, three-device E2E, metrics report | Not started | 1.0.0-alpha.5 |
+| Automated deployment: GitHub Pages workflow, EdgeOne `edgeone.json`, configurable `VITE_BASE`, reproducible OCR asset preparation | Done | 1.0.0-alpha.3 |
+| Line and pie charts, verification rules v1 polish, export finalisation | Not started | 1.0.0-alpha.4 |
+| Tier 1 lazy model loading, full screen-reader acceptance, synthetic benchmark run | Not started | 1.0.0-alpha.5 |
+| Full features in single-file offline bundle, three-device E2E, metrics report | Not started | 1.0.0-alpha.6 |
 | Full 3 chart types, verification and Q&A, screen-reader acceptance, public deployment | Not started | 1.0.0 |
 
 ---

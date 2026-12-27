@@ -8,6 +8,28 @@
 
 - 暂无。
 
+## [1.0.0-alpha.3] - 2026-12-28
+
+自动部署与可配置部署基路径。
+
+### Added
+
+- `.github/workflows/deploy-pages.yml`：push `main`（或手动触发）→ 安装依赖 → `pnpm fetch:ocr` → `pnpm build` → 上传并部署 GitHub Pages，地址 `https://ntars.github.io/chartear/`。
+- 仓库根 `edgeone.json`：EdgeOne Pages（Makers）Git 自动部署配置——Node `22.21.1`、全局安装 pnpm `12.31.0`、`pnpm fetch:ocr && VITE_BASE=/ pnpm build`、输出 `apps/web/dist`。
+- `VITE_BASE` 构建期环境变量：默认构建/预览 `/chartear/`，`VITE_BASE=/` 用于根域名部署；`index.html` 资源引用、Service Worker 作用域、manifest `start_url` 与 OCR 资源路径都随 base 变化。
+- `scripts/fetch-ocr-assets.mjs`：worker 与 wasm 核心改为从本地 `node_modules`（tesseract.js 7.0.0 / tesseract.js-core 7.0.0）复制，仅 `eng.traineddata.gz` 联网下载，带 3 个镜像回退与 gzip 校验。
+
+### Changed
+
+- 版本号 `1.0.0-alpha.2` → `1.0.0-alpha.3`（根、`apps/web` 与 8 个包）。
+- `vite preview` 跟随构建 base（修复默认构建下 `pnpm preview` 资源 404）；开发服务器仍为 `/`。
+- 中英文 README 新增「自动部署」小节与 `VITE_BASE` 配置表；开发手册同步版本与分发方式。
+
+### Verified
+
+- 本地模拟 GitHub Pages 子路径（`http://127.0.0.1:5200/chartear/`）与 EdgeOne 根路径（`http://127.0.0.1:5201/`）：示例图 5/5 点、置信度 95%、OCR 资源 200、Service Worker 作用域分别为 `/chartear/` 与 `/`、零页面错误。
+- 11 个测试文件 37 条测试通过；单文件 165.21 kB（gzip 55.27 kB）、PWA 预缓存 8 项 161.70 KiB 不变。
+
 ## [1.0.0-alpha.2] - 2026-12-28
 
 骨架基础功能补齐：不新增完整图表能力，只把各模块的骨架从「抛 TODO 的桩」补成可运行的最小实现。

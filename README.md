@@ -18,7 +18,7 @@
 
 </div>
 
-> **当前状态（2026-12-28）**：W1 演示版 + 骨架补齐，版本 `1.0.0-alpha.2`。**柱状图 Tier 0 全链路已跑通**：上传或示例图 → 几何 + OCR → Chart-IR → 核验 → 首句播报 → 手指/键盘探索 → 规则问答，全部在浏览器内完成（示例图 5/5 柱数值一致，总耗时约 0.48s）。**骨架基础功能已补齐**：VLM 可插拔后端接口与静默回退、评测脚本（内置 6 例骨架样例集 → 7 项指标 → `docs/bench.md`）、设置面板（语速 / 停住延迟 / 仅基础模式，本机持久化）、JSON/HTML 报告导出、CI 工作流。折线/饼图、真实 VLM 模型、中文 OCR、手机翻拍鲁棒性与浏览器 E2E 仍待实现，见第 15 章与 [CHANGELOG.md](./CHANGELOG.md)。
+> **当前状态（2026-12-28）**：W1 演示版 + 骨架补齐 + 自动部署，版本 `1.0.0-alpha.3`。**柱状图 Tier 0 全链路已跑通**：上传或示例图 → 几何 + OCR → Chart-IR → 核验 → 首句播报 → 手指/键盘探索 → 规则问答，全部在浏览器内完成（示例图 5/5 柱数值一致，总耗时约 0.48s）。**骨架基础功能已补齐**：VLM 可插拔后端接口与静默回退、评测脚本（内置 6 例骨架样例集 → 7 项指标 → `docs/bench.md`）、设置面板（语速 / 停住延迟 / 仅基础模式，本机持久化）、JSON/HTML 报告导出、CI 工作流。**自动部署已接通**：push `main` 触发 GitHub Pages（<https://ntars.github.io/chartear/>，`.github/workflows/deploy-pages.yml`）；EdgeOne Pages 读取仓库根 `edgeone.json`，以根路径（`VITE_BASE=/`）构建。折线/饼图、真实 VLM 模型、中文 OCR、手机翻拍鲁棒性与浏览器 E2E 仍待实现，见第 15 章与 [CHANGELOG.md](./CHANGELOG.md)。
 
 ---
 
@@ -31,7 +31,7 @@
 | 项目类型 | 无障碍阅读器（PWA）与可复用内核（npm 包） |
 | 面向谁 | 视障与低视力读者；以及需要让图表可被读屏理解的教师、编辑、数据工作者 |
 | 产出 | Chart-IR 结构化对象、按整体到局部的语音播报、声音与触觉探索索引、带来源与置信度的核验结果 |
-| 当前版本 | `1.0.0-alpha.2`（`package.json`），`1.0.0` 之前不发布 tag |
+| 当前版本 | `1.0.0-alpha.3`（`package.json`），`1.0.0` 之前不发布 tag |
 | 维护状态 | 活跃开发，单人维护（参赛期间为 3–5 人团队），只维护 `main` 单一主干 |
 | 许可证 | MIT（见第 19 章） |
 | 元数据 | 命名、仓库描述与话题见 [docs/naming.md](./docs/naming.md) |
@@ -85,7 +85,7 @@
 
 ## 3. 核心功能
 
-当前版本（`1.0.0-alpha.2`）已可用功能（2026-12-28）：
+当前版本（`1.0.0-alpha.3`）已可用功能（2026-12-28）：
 
 - 上传或选择柱状图并播报整体：上传 PNG/JPG/SVG 或点示例图，约 0.5s 后播报图型、柱数、最高/最低与趋势。状态：已实现（柱状图；标题中文暂不识别）。
 - 手指探索：在图上滑动，音高随数值、声像随横向位置变化；停住 450 ms 播报当前点；轻点钉住；键盘方向键 + 空格等价可用。状态：已实现（柱状图）。
@@ -217,7 +217,19 @@ pnpm test
 
 升级：`git pull && pnpm install`。卸载：删除本仓库目录（本项目不做全局安装）。
 
-部署：`pnpm build` 以 `base: /chartear/` 构建到 `apps/web/dist`，把该目录发布到静态站点（路径需为 `/chartear/`，或修改 `apps/web/vite.config.ts` 的 `base`）；离线分发用 `pnpm build:single`，产物为 `apps/web/dist-single/chartear.html`，可直接拷贝或在任意静态目录打开。两种方式都不需要容器或后端。
+### 7.1 自动部署（push `main` 即发布）
+
+| 目标 | 触发 | 配置 | 访问路径 | 构建 |
+| --- | --- | --- | --- | --- |
+| GitHub Pages | push `main` 或手动运行 `Deploy Pages` | `.github/workflows/deploy-pages.yml` | `https://ntars.github.io/chartear/` | `pnpm fetch:ocr` → `pnpm build`（默认 base `/chartear/`）→ 上传 `apps/web/dist` |
+| EdgeOne Pages（Makers） | 控制台导入 Git 仓库后，push `main` 自动触发 | 仓库根 `edgeone.json` | 项目默认域名（根路径 `/`） | `pnpm fetch:ocr && VITE_BASE=/ pnpm build` → 输出 `apps/web/dist` |
+
+- **GitHub Pages 首次启用**：仓库 Settings → Pages → Source 选 `GitHub Actions`（工作流里的 `configure-pages` 也会尝试自动开启）；之后每次 push `main` 自动构建发布，无需再操作。
+- **EdgeOne Pages 首次启用**：控制台创建项目 → 导入 Git 仓库 → 选 `ntars/chartear`、生产分支 `main`；安装/构建/输出目录由 `edgeone.json` 覆盖（Node `22.21.1`、全局安装 pnpm `12.31.0`、`pnpm fetch:ocr && VITE_BASE=/ pnpm build`、输出 `apps/web/dist`），无需在控制台另填。之后 push `main` 自动触发。
+- **基路径**：根域名部署用 `VITE_BASE=/` 构建，`index.html` 资源引用、Service Worker 作用域、manifest `start_url` 与 OCR 资源路径都跟随 base；项目页部署默认 `/chartear/`，无需设置。
+- **OCR 资源准备**：`pnpm fetch:ocr` 把 `tesseract.js` 的 worker 与 wasm 核心从本地 `node_modules` 复制到 `apps/web/public/ocr`（离线、可复现），仅 `eng.traineddata.gz` 联网下载（3 个镜像回退 + gzip 校验，重复运行跳过有效文件）。OCR 资源不入库、不进 Service Worker 预缓存，随 `dist/ocr/` 一起发布。
+- **本地验证**：`pnpm build && pnpm preview` 后访问 `http://localhost:4173/chartear/`；`VITE_BASE=/ pnpm build && VITE_BASE=/ pnpm preview` 模拟根路径部署。
+- **离线分发**：`pnpm build:single` 产出 `apps/web/dist-single/chartear.html`，可直接拷贝或在任意静态目录打开（不含 OCR 资源）。两种分发方式都不需要容器或后端。
 
 ---
 
@@ -273,15 +285,20 @@ pnpm bench
 
 ## 9. 配置说明
 
-当前版本没有运行时配置键；行为由构建命令与 `apps/web/vite.config.ts` 决定。
+构建期只有一个环境变量；其余行为由构建命令与 `apps/web/vite.config.ts` 决定。无运行时配置键。
+
+| 环境变量 | 默认值 | 作用 | 示例 |
+| --- | --- | --- | --- |
+| `VITE_BASE` | 构建/预览 `/chartear/`；开发 `/`；单文件 `./` | 站点部署基路径，决定资源引用、Service Worker 作用域、manifest `start_url` 与 OCR 资源路径 | `VITE_BASE=/ pnpm build`（根域名部署，如 EdgeOne Pages） |
 
 | 构建模式 | 命令 | 产物 | 路径基准 |
 | --- | --- | --- | --- |
-| PWA | `pnpm build` | `apps/web/dist/` | `/chartear/` |
+| PWA（项目页） | `pnpm build` | `apps/web/dist/` | `/chartear/` |
+| PWA（根路径） | `VITE_BASE=/ pnpm build` | `apps/web/dist/` | `/` |
 | 单文件 | `pnpm build:single` | `apps/web/dist-single/chartear.html` | `./` |
 | 开发 | `pnpm dev` | 内存服务 | `/` |
 
-配置优先级：当前不适用（无配置文件、环境变量或命令行参数）。热更新：不支持；后续引入配置项（如核验阈值、模型清单）时在此登记键名、默认值与优先级。
+配置优先级：`VITE_BASE` 环境变量 > 构建模式默认值。热更新：不支持；后续引入配置项（如核验阈值、模型清单）时在此登记键名、默认值与优先级。
 
 ---
 
@@ -333,7 +350,7 @@ console.log(ir.chartType, checkInvariants(ir).length); // bar 0
 
 完整可运行版本见 [scripts/demo-ir.ts](./scripts/demo-ir.ts)（`pnpm demo:ir`）。限流与配额：无（本地纯函数库）。
 
-各模块状态（2026-12-28，`1.0.0-alpha.2`）：`@chartear/ir`、`@chartear/verify`、`@chartear/narrate`、`@chartear/extract-geo`、`@chartear/extract-ocr`、`@chartear/media` 已具备柱状图真实实现；`@chartear/extract-vlm` 为骨架（`detectTier` + `describeChart` 可插拔后端，无后端/调用失败静默返回空结果，输出归一化且置信度封顶 0.6）；`@chartear/bench` 为骨架（`runBench` 读取 `cases.json` 样例集、计算 7 项指标、生成 Markdown 报告，`pnpm bench` 可运行）。接口签名以各包 `src/index.ts` 为准，完整规划见 [开发手册 §11–§14](./docs/handbook.md)。
+各模块状态（2026-12-28，`1.0.0-alpha.3`）：`@chartear/ir`、`@chartear/verify`、`@chartear/narrate`、`@chartear/extract-geo`、`@chartear/extract-ocr`、`@chartear/media` 已具备柱状图真实实现；`@chartear/extract-vlm` 为骨架（`detectTier` + `describeChart` 可插拔后端，无后端/调用失败静默返回空结果，输出归一化且置信度封顶 0.6）；`@chartear/bench` 为骨架（`runBench` 读取 `cases.json` 样例集、计算 7 项指标、生成 Markdown 报告，`pnpm bench` 可运行）。接口签名以各包 `src/index.ts` 为准，完整规划见 [开发手册 §11–§14](./docs/handbook.md)。
 
 ---
 
@@ -463,9 +480,10 @@ chartear/
 | 阶段 0：monorepo 骨架、Chart-IR v0.1、入口页、PWA 与单文件构建 | 已完成 | 1.0.0-alpha.0 |
 | 柱状图 Tier 0 全链路（上传 → 几何与 OCR → Chart-IR → 首句播报 → 探索 → 核验 → 规则问答） | 已完成（W1 演示版） | 1.0.0-alpha.1 |
 | 骨架补齐：VLM 后端接口、bench 脚本、设置、JSON/HTML 导出、CI 工作流 | 已完成 | 1.0.0-alpha.2 |
-| 折线图与饼图、核验规则 v1 细化、导出定稿 | 未开始 | 1.0.0-alpha.3 |
-| Tier 1 模型懒加载、读屏全流程验收、合成集跑分 | 未开始 | 1.0.0-alpha.4 |
-| 单文件离线包完整功能、三设备 E2E、指标报告 | 未开始 | 1.0.0-alpha.5 |
+| 自动部署：GitHub Pages 工作流、EdgeOne `edgeone.json`、`VITE_BASE` 可配置基路径、可复现 OCR 资源准备 | 已完成 | 1.0.0-alpha.3 |
+| 折线图与饼图、核验规则 v1 细化、导出定稿 | 未开始 | 1.0.0-alpha.4 |
+| Tier 1 模型懒加载、读屏全流程验收、合成集跑分 | 未开始 | 1.0.0-alpha.5 |
+| 单文件离线包完整功能、三设备 E2E、指标报告 | 未开始 | 1.0.0-alpha.6 |
 | 3 类图完整、核验与问答、读屏验收通过、公开部署 | 未开始 | 1.0.0 |
 
 ---

@@ -113,7 +113,7 @@
 
 **技术形态**：静态 PWA + 单文件离线 HTML + `<chart-reader>` 嵌入件 + MIT 内核 npm 包；零后端、零账号、零 API Key、零边际成本；图片不出设备。
 
-**现在到哪了**：W1 演示版 + 骨架基础功能补齐（2026-12-28，v1.0.0-alpha.2）：monorepo（`apps/web` + 8 个包）、Chart-IR v0.1、PWA 与单文件构建可跑；柱状图 Tier 0 全链路可演示（几何 + OCR + 融合 + 核验 + 播报 + 探索 + 规则问答）；VLM 可插拔后端接口、bench 脚本（内置 6 例骨架样例集生成 `docs/bench.md`）、设置面板（本机持久化）、JSON/HTML 导出与 CI 静态门禁骨架已建；11 个测试文件 37 条测试通过。折线/饼图、中文 OCR、真实 VLM 模型与浏览器 E2E 待 W2–W4。25 天后（2027-01-21 初赛）要交出：3 类图（柱/折线/饼）Tier 0 全链路 + 核验 + 语音问答 + 离线包 + 指标报告 + Demo 视频。
+**现在到哪了**：W1 演示版 + 骨架基础功能补齐 + 自动部署（2026-12-28，v1.0.0-alpha.3）：monorepo（`apps/web` + 8 个包）、Chart-IR v0.1、PWA 与单文件构建可跑；柱状图 Tier 0 全链路可演示（几何 + OCR + 融合 + 核验 + 播报 + 探索 + 规则问答）；VLM 可插拔后端接口、bench 脚本（内置 6 例骨架样例集生成 `docs/bench.md`）、设置面板（本机持久化）、JSON/HTML 导出与 CI 静态门禁骨架已建；GitHub Pages（`.github/workflows/deploy-pages.yml`，`https://ntars.github.io/chartear/`）与 EdgeOne Pages（`edgeone.json`，`VITE_BASE=/` 根路径）自动部署已配置；11 个测试文件 37 条测试通过。折线/饼图、中文 OCR、真实 VLM 模型与浏览器 E2E 待 W2–W4。25 天后（2027-01-21 初赛）要交出：3 类图（柱/折线/饼）Tier 0 全链路 + 核验 + 语音问答 + 离线包 + 指标报告 + Demo 视频。
 
 **成功长什么样**：见 §4.2 的 7 条验收，其中四条最硬——合成集 300 张上数值相对误差中位 ≤ 3%、冲突召回 ≥ 80%、首句播报 ≤ 3 秒、飞行模式可跑全流程；再加至少 2 位真实视障用户的远程试用记录。
 
@@ -511,7 +511,7 @@
 
 ### 9.4 分发方式
 
-1. `https://<org>.github.io/chartear/`（Pages 自动部署，push main 即发布）。
+1. `https://<org>.github.io/chartear/`（GitHub Pages：`.github/workflows/deploy-pages.yml`，push main 即发布）与 EdgeOne Pages（仓库根 `edgeone.json`，根路径 `VITE_BASE=/`，控制台导入 Git 仓库后 push main 自动发布）。
 2. Release 资产：`chartear-v0.1.0.html` 单文件、`chartear-samples.zip` 示例图。
 3. 二维码：打印在物料/PPT/海报上，扫码即用。
 4. npm：`@chartear/ir` 等内核包（v1.0 时发版）。
@@ -519,7 +519,7 @@
 
 ### 9.5 版本与命名规则
 
-- 版本从 `1.0.0-alpha.0` 起步（当前 `package.json` 为 `1.0.0-alpha.2`），预发布用 `-alpha.N`，不带 `v` 前缀于包字段；Release 标签用 `v` 前缀（如 `v1.0.0-alpha.1`）。
+- 版本从 `1.0.0-alpha.0` 起步（当前 `package.json` 为 `1.0.0-alpha.3`），预发布用 `-alpha.N`，不带 `v` 前缀于包字段；Release 标签用 `v` 前缀（如 `v1.0.0-alpha.1`）。
 - Chart-IR 有独立版本号（当前 `0.1`），与产品版本解耦；破坏性修改必须升 minor 并写迁移说明。
 
 ---

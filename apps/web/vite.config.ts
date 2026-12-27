@@ -15,11 +15,23 @@ const appVersion = (() => {
   }
 })();
 
-export default defineConfig(({ command, mode }) => {
+/**
+ * 部署基路径：单文件用相对路径；PWA 构建与预览默认 `/chartear/`（GitHub Pages 项目页）；
+ * 根域名部署（EdgeOne Pages 等）用环境变量 `VITE_BASE=/`；开发服务器默认 `/`。
+ */
+function resolveBase(single: boolean, isBuildOrPreview: boolean): string {
+  if (single) return "./";
+  const raw = process.env.VITE_BASE ?? (isBuildOrPreview ? "/chartear/" : "/");
+  if (raw === "./" || raw === "/") return raw;
+  return `${raw.replace(/\/+$/, "")}/`;
+}
+
+export default defineConfig(({ command, mode, isPreview }) => {
   const single = mode === "single";
+  const base = resolveBase(single, command === "build" || isPreview === true);
 
   return {
-    base: single ? "./" : command === "build" ? "/chartear/" : "/",
+    base,
     define: { __APP_VERSION__: JSON.stringify(appVersion) },
     plugins: [
       preact(),
@@ -36,7 +48,7 @@ export default defineConfig(({ command, mode }) => {
                 short_name: "听图",
                 description: "图表的屏幕阅读器：可听、可摸、可问、可核验",
                 lang: "zh-CN",
-                start_url: "/chartear/",
+                start_url: base,
                 display: "standalone",
                 background_color: "#ffffff",
                 theme_color: "#111827",

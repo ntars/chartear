@@ -50,4 +50,4 @@ jobs:
         run: pnpm build:single
 
       - name: Benchmark skeleton (no report write)
-        run: pnpm bench -- --no-write
+        run: pnpm bench --no-write
