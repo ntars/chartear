@@ -1,0 +1,54 @@
+# 第三方组件声明
+
+> 本文件记录 ChartEar 使用的第三方组件、素材与许可证。与 README 第 6 章、第 19 章、第 20 章保持一致。
+
+## 1. 项目自身声明
+
+- 项目：听图 ChartEar（`ntars/chartear`）
+- 著作权人：ChartEar contributors
+- 年份：2026
+- 许可证：MIT（SPDX：`MIT`），全文见 [LICENSE](./LICENSE)
+
+## 2. 第三方组件清单
+
+以下为根 `package.json`、`apps/web/package.json`、`packages/*/package.json` 中声明的直接依赖（2026-12-28 查 npm registry 的 `license` 字段）。版本约束以各 `package.json` 为准。
+
+| 组件 | 版本约束 | 许可证 | 用途 | 版权方 |
+| --- | --- | --- | --- | --- |
+| zod | `^4.6.7` | MIT | Chart-IR 结构与字段校验 | Colin O'Donnell 等贡献者 |
+| preact | `^11.3.0` | MIT | 前端 UI | Preact 贡献者 |
+| vite | `^8.4.6` | MIT | 开发服务器与构建 | VoidZero 及 Vite 贡献者 |
+| vite-plugin-pwa | `^2.0.0` | MIT | Service Worker 与 manifest | Anthony Fu 等贡献者 |
+| vite-plugin-singlefile | `^2.3.4` | MIT | 单文件 HTML 构建 | Richard T. Knaggs |
+| @preact/preset-vite | `^2.10.6` | MIT | Preact 的 Vite 预设 | Preact 贡献者 |
+| typescript | `^6.0.3` | Apache-2.0 | 类型检查 | Microsoft Corporation |
+| vitest | `^5.1.2` | MIT | 单元测试 | VoidZero 及 Vitest 贡献者 |
+| eslint | `^10.17.0` | MIT | 代码检查 | OpenJS Foundation |
+| typescript-eslint | `^8.77.0` | MIT | TypeScript 的 ESLint 规则 | typescript-eslint 贡献者 |
+| prettier | `^3.10.3` | MIT | 代码格式化 | Prettier 贡献者 |
+| tsx | `^4.23.16` | MIT | 运行 TypeScript 脚本 | tsx 贡献者 |
+| @types/node | `^26.6.12` | MIT | Node.js 类型定义 | DefinitelyTyped 贡献者 |
+
+## 3. 许可证原文附录
+
+- Apache-2.0 组件：TypeScript（`typescript`）。许可证全文见 <https://www.apache.org/licenses/LICENSE-2.0>；本项目未修改其源码。
+- 其余直接依赖均为 MIT，许可证全文见 <https://opensource.org/license/mit>；本项目未修改其源码。
+
+## 4. 修改声明
+
+本项目未修改任何第三方组件的源码。构建产物中内联或预缓存的内容由上述工具生成。
+
+## 5. 素材与数据来源声明
+
+| 素材 | 来源 | 许可证 | 说明 |
+| --- | --- | --- | --- |
+| `apps/web/public/samples/bar.svg`、`line.svg`、`pie.svg` | 本项目自制 | MIT | 数据为虚构示例（营收、气温、费用结构），不代表真实统计 |
+
+## 6. 免责声明
+
+本文件仅用于声明第三方组件与许可证信息，不构成法律意见。许可证义务的最终解释以各组件许可证原文为准；使用或分发本项目前，请自行确认适用法律与许可证要求。
+
+## 7. 待确认事项
+
+- 间接依赖（transitive dependencies）及其许可证尚未逐项枚举，待 W3 引入许可证检查脚本后补全；当前直接依赖中未发现 GPL/AGPL 或来源不明组件。
+- 规划中的 OCR、几何与 VLM 依赖（`onnxruntime-web`、`PP-OCRv5 onnx`、OpenCV.js、transformers.js 及模型权重）尚未引入，引入时在本文件第 2 节补登并更新 [开发手册附录 C](./docs/handbook.md)。
