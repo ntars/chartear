@@ -1,0 +1,19 @@
+{
+  "name": "chartear",
+  "version": "1.0.0-alpha.0",
+  "private": true,
+  "description": "听图 ChartEar — 面向视障用户的纯浏览器图表转译与自我验证系统",
+  "license": "MIT",
+  "packageManager": "pnpm@12.31.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @chartear/web dev",
+    "build": "pnpm --filter @chartear/web build",
+    "build:single": "pnpm --filter @chartear/web build:single",
+    "test": "vitest run",
+    "bench": "pnpm --filter @chartear/bench bench",
+    "e2e": "playwright test"
+  }
+}

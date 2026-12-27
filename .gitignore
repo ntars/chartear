@@ -1,0 +1,30 @@
+# macOS
+.DS_Store
+Icon\r
+
+# Node
+node_modules/
+dist/
+dist-ssr/
+coverage/
+.vite/
+.turbo/
+*.tsbuildinfo
+
+# Test / bench artifacts
+playwright-report/
+test-results/
+bench/out/
+
+# Local env & logs
+.env
+.env.*
+!.env.example
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# Editor
+.idea/
+.vscode/
+*.swp
