@@ -131,3 +131,32 @@ describe("@chartear/ir fuseBarChart 刻度框高度异常", () => {
     expect(ir.yAxis?.ticks.map((t) => t.value)).not.toContain(20);
   });
 });
+
+describe("@chartear/ir fuseBarChart 标签末位精度", () => {
+  it("几何比标签大 1 个量化单位 → 采信印刷标签（fused），不报 label_mismatch", () => {
+    const ir = fuseBarChart({
+      imageHash: "sha256:precision",
+      geo: {
+        imageWidth: 400,
+        imageHeight: 400,
+        plotBox: null,
+        bars: [
+          { x0: 60, x1: 110, yTop: 250, yBottom: 330 }, // 刻度 0@330、50@80 → 几何读数 16
+          { x0: 160, x1: 210, yTop: 80, yBottom: 330 }, // 几何读数 50
+        ],
+      },
+      ocr: [
+        ocrItem("0", 0, 30, 330),
+        ocrItem("50", 50, 30, 80),
+        ocrItem("15", 15, 85, 236),
+        ocrItem("50", 50, 185, 64),
+      ],
+    });
+    const points = ir.series[0]!.points;
+    expect(points[0]!.value).toBe(15);
+    expect(points[0]!.source).toBe("fused");
+    expect(points[0]!.flags ?? []).not.toContain("label_mismatch");
+    expect(points[0]!.confidence).toBe(0.95);
+    expect(points[1]!.value).toBe(50);
+  });
+});

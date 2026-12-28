@@ -324,3 +324,30 @@ describe("@chartear/ir 时间轴修复与饼图图例对齐", () => {
     expect(points[3]!.value).toBeCloseTo(25, 0);
   });
 });
+
+describe("@chartear/ir fuseLineChart 标签位置约束", () => {
+  it("点下方的 OCR 数字不当数据标签，点上方的才匹配", () => {
+    const ir = fuseLineChart({
+      imageHash: "sha256:line-below",
+      geo: {
+        imageWidth: 400,
+        imageHeight: 300,
+        plotBox: null,
+        points: [
+          { x: 100, y: 200 },
+          { x: 150, y: 150 },
+        ],
+      },
+      ocr: [
+        item("0", 0, 70, 250),
+        item("50", 50, 70, 100),
+        item("30", 30, 100, 214), // 点 (100,200) 下方 14px：不应被当标签
+        item("40", 40, 150, 130), // 点 (150,150) 上方 20px：应匹配
+      ],
+    });
+    const points = ir.series[0]!.points;
+    expect(points[0]!.valueText).toBeUndefined();
+    expect(points[0]!.flags ?? []).not.toContain("label_mismatch");
+    expect(points[1]!.valueText).toBe("40");
+  });
+});

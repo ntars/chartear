@@ -83,3 +83,32 @@ describe("@chartear/verify", () => {
     expect(report.overallConfidence).toBeLessThanOrEqual(0.45);
   });
 });
+
+describe("@chartear/verify 规则补强（对数轴 / 点数一致）", () => {
+  it("对数轴刻度不等距不算 tick_irregular", () => {
+    const ir = makeIr();
+    ir.yAxis = {
+      kind: "log",
+      calibrated: true,
+      ticks: [10, 20, 50, 100].map((v) => ({
+        value: v,
+        label: String(v),
+        pixel: 0.9 - (Math.log10(v) - 1) * 0.3,
+      })),
+    };
+    const report = verify(ir);
+    expect(report.checks.find((c) => c.id === "axis_linear")?.passed).toBe(true);
+    expect(report.conflicts.some((c) => c.kind === "tick_irregular")).toBe(false);
+  });
+
+  it("点数与横轴刻度数不一致 → point_count 失败并报冲突", () => {
+    const ir = makeIr();
+    ir.xAxis!.ticks = ir.xAxis!.ticks.slice(0, 3);
+    const report = verify(ir);
+    expect(report.checks.find((c) => c.id === "point_count")?.passed).toBe(false);
+    expect(report.conflicts.some((c) => c.sources.some((s) => s.path === "xAxis.ticks"))).toBe(
+      true,
+    );
+    expect(report.status).toBe("fail");
+  });
+});

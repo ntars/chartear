@@ -18,7 +18,7 @@
 
 </div>
 
-> **Current status (2026-12-28)**: all three chart types end-to-end at Tier 0, Chinese OCR, Tier 1 VLM hookup, full web features, an offline bundle and a real benchmark, version `1.0.0-alpha.5`. **Bar, line and pie charts** all run the full loop in the browser: upload/sample → geometry + Chinese OCR → Chart-IR → verification → spoken narration → finger/keyboard exploration → rule-based Q&A and voice-dictated questions. **Tier 1** lazily loads `SmolVLM-500M-Instruct` (q4) on WebGPU-capable devices to fill gaps only, and silently falls back to Tier 0 when WebGPU is missing, loading fails, or a single inference exceeds 20 s; on headful Chrome (Apple Metal WebGPU) loading (18.45 s) and one inference (3.25 s) completed, but output under the generic prompt has not yet parsed into JSON. **Real 300-image synthetic benchmark** (`pnpm bench:real`): classification 100%, structure 99.7%, median value error 0% / P90 0%, conflict recall 100%, false-positive rate 0%, QA 99.7%, median 366 ms / P90 412 ms per case, 1 failing case; **60-image degraded set** (`pnpm bench:degraded`, 10 each of blur / rotate / JPEG / low-res / glare / tint): classification 100%, structure 98.3%, value P90 5.6%, false positives 15.0%, QA 98.3%, 13 failing cases. **Offline bundle** `pnpm package:offline` produces `apps/web/dist-offline/` and `dist-offline.zip` (11 files, 10.31 MB, with OCR assets and samples, usable offline); browser E2E (`pnpm e2e` / `pnpm e2e:offline`) runs in CI. **Automated deployment** is wired up: push to `main` triggers GitHub Pages (<https://ntars.github.io/chartear/>) and EdgeOne Pages (`edgeone.json`). Still unverified: real phone photos / camera captures and full screen-reader acceptance; see Chapter 15 and [CHANGELOG.md](./CHANGELOG.md).
+> **Current status (2026-12-28)**: all three chart types end-to-end at Tier 0, Chinese OCR, Tier 1 VLM hookup, full web features, an offline bundle and a real benchmark, version `1.0.0-alpha.6`. **Bar, line and pie charts** all run the full loop in the browser: upload/sample → geometry + Chinese OCR → Chart-IR → verification → spoken narration → finger/keyboard exploration → rule-based Q&A and voice-dictated questions. **Tier 1** lazily loads `SmolVLM-500M-Instruct` (q4) on WebGPU-capable devices to fill gaps only, and silently falls back to Tier 0 when WebGPU is missing, loading fails, or a single inference exceeds 20 s; on headful Chrome (Apple Metal WebGPU) loading (18.45 s) and one inference (3.25 s) completed, but output under the generic prompt has not yet parsed into JSON. **Verification-driven targeted re-checks** (alpha.6): degraded images get a second OCR pass over the y-axis tick strip and disputed labels are re-read through multi-candidate crops (tight box / geometry-anchored ROI × scales × thresholds × digit whitelist), and fusion adopts the printed label when it is within one quantization unit of geometry; `point_count` now cross-checks points against x-axis ticks and `axis_linear` uses the log-regression criterion on log axes. **Real 300-image synthetic benchmark** (`pnpm bench:real`): classification 100%, structure 99.7%, median value error 0% / P90 0%, conflict recall 100%, false-positive rate 0%, QA 99.7%, median 408 ms / P90 480 ms per case, 1 failing case; **60-image degraded set** (`pnpm bench:degraded`, 10 each of blur / rotate / JPEG / low-res / glare / tint): classification 100%, structure 98.3%, median value error 0% / P90 0% (overall; line breakdown P90 5.6%), false positives 1.7%, QA 98.3%, 4 failing cases. **Offline bundle** `pnpm package:offline` produces `apps/web/dist-offline/` and `dist-offline.zip` (11 files, 10.32 MB, with OCR assets and samples, usable offline); browser E2E (`pnpm e2e` / `pnpm e2e:offline`) runs in CI. **Automated deployment** is wired up: push to `main` triggers GitHub Pages (<https://ntars.github.io/chartear/>) and EdgeOne Pages (`edgeone.json`). Still unverified: real phone photos / camera captures and full screen-reader acceptance; see Chapter 15 and [CHANGELOG.md](./CHANGELOG.md).
 
 ---
 
@@ -31,7 +31,7 @@
 | Project type | Accessible reader (PWA) and reusable core (npm packages) |
 | Intended users | Blind and low-vision readers; teachers, editors, and data workers who need charts to be understandable by screen readers |
 | Outputs | Structured Chart-IR objects, overview-to-detail spoken narration, sonified and haptic exploration indexes, and verification results with source and confidence |
-| Current version | `1.0.0-alpha.5` (`package.json`); no tags are published before `1.0.0` |
+| Current version | `1.0.0-alpha.6` (`package.json`); no tags are published before `1.0.0` |
 | Maintenance status | Active development, single maintainer (a 3–5 person team during the competition); `main` is the only branch |
 | License | MIT (see Chapter 19) |
 | Metadata | Naming, repository description, and topics are documented in [docs/naming.md](./docs/naming.md) |
@@ -68,15 +68,15 @@ We hope blind users can do what sighted readers do: grasp the whole first, then 
 | --- | --- | --- |
 | Single data contract | All modules exchange data only through Chart-IR v0.1, with source and confidence on fields | [packages/ir/src/schema.ts](./packages/ir/src/schema.ts); 7 tests in `packages/ir/test/schema.test.ts` passed on 2026-12-28 |
 | Zero-server static form | No backend, no accounts, no API keys; deploying means static hosting only | No server code or backend dependencies in the repository; `apps/web/dist` is a pure static build; `pnpm preview` is reachable locally |
-| Single-file offline bundle | Can be copied to a USB drive or intranet share and used offline | `pnpm build:single` produces `apps/web/dist-single/chartear.html` (222.46 kB measured on 2026-12-28, 75.42 kB gzip); `pnpm package:offline` also bundles a complete offline package (`dist-offline/` and `dist-offline.zip`, 11 files, 10.31 MB, with OCR assets and samples) |
-| Degraded-input robustness | Main flow stays usable under six degradations (tilt, blur, JPEG, low resolution, glare, tint); failures are reported honestly as conflicts | `pnpm bench:degraded`: 60 degraded cases, classification 100%, structure 98.3%, value P90 5.6%, QA 98.3%, 13 failing cases (all OCR misreads of small text); see `docs/bench-degraded.md` |
+| Single-file offline bundle | Can be copied to a USB drive or intranet share and used offline | `pnpm build:single` produces `apps/web/dist-single/chartear.html` (227.22 kB measured on 2026-12-28, 77.00 kB gzip); `pnpm package:offline` also bundles a complete offline package (`dist-offline/` and `dist-offline.zip`, 11 files, 10.32 MB, with OCR assets and samples) |
+| Degraded-input robustness | Main flow stays usable under six degradations (tilt, blur, JPEG, low resolution, glare, tint); failures are reported honestly as conflicts, and conflicts trigger targeted re-checks before being kept | `pnpm bench:degraded`: 60 degraded cases, classification 100%, structure 98.3%, value P90 0.0%, false positives 1.7%, QA 98.3%, 4 failing cases (2 low-res line tick misreads, 1 pie legend misread, 1 tinted pie percent misread); see `docs/bench-degraded.md` |
 | Tiered degradation | Tier 0 works fully with OCR, geometry, and rules alone; large models are optional | [ADR-0002](./docs/adr/0002-tier0-without-vlm.md); `detectTier()` selects the tier; WebGPU devices lazily load `SmolVLM-500M-Instruct`, falling back to Tier 0 on failure or timeout |
 
 **Limitations**
 
 | Limitation | Impact | Workaround |
 | --- | --- | --- |
-| Not yet validated on real phone photos or camera captures (a 60-case synthetic degraded set covers blur / rotate / JPEG / low-res / glare / tint) | Camera use may fail or drift in value | Prefer clean screenshots or scans; 13/60 degraded cases still fail from OCR misreads of blurry/low-res small text |
+| Not yet validated on real phone photos or camera captures (a 60-case synthetic degraded set covers blur / rotate / JPEG / low-res / glare / tint) | Camera use may fail or drift in value | Prefer clean screenshots or scans; 4/60 degraded cases still fail (2 low-res line tick misreads, 1 pie legend misread, 1 tinted pie percent misread) |
 | Tier 1 VLM output not yet usable | Headful Chrome with hardware WebGPU loads and runs one inference (3.25 s), but the generic prompt output does not parse into JSON and returns empty readings; `model.generate` still stalls headless | VLM is an optional enhancement only; failures/timeouts fall back to Tier 0 after 20 s; prompt needs SmolVLM-specific tuning |
 | No real blind-user testing yet | Gestures, sonification mapping, and phrasing are design assumptions | Plan to invite 2–3 real users for remote trials |
 | Planned types cover only bar, line, and pie charts | Other chart types are out of scope for 1.0 | None; unsupported chart types must be reported clearly to the user (planned behavior) |
@@ -87,17 +87,17 @@ We hope blind users can do what sighted readers do: grasp the whole first, then 
 
 ## 3. Core Features
 
-Features available in the current version (`1.0.0-alpha.5`, 2026-12-28):
+Features available in the current version (`1.0.0-alpha.6`, 2026-12-28):
 
 - Upload or pick a sample chart and hear an overview: upload PNG/JPG/SVG or click the bar / line / pie sample; it speaks chart type, point count, max/min, trend or shares, and the Chinese title. Status: implemented (bar, line, pie; Tier 0 geometry + Chinese OCR).
 - Finger exploration: slide over the chart; pitch follows value, pan follows horizontal position; line charts glide between points, pie charts explore by slice; pausing reads the point; tap pins it; arrow keys + Space work too; the pitch range is switchable in settings. Status: implemented (all three chart types).
 - Text and voice questions: preset chips and an input box return answers citing points; browser speech dictation is supported (with a hint to type when unavailable). Status: implemented (rule-based, 10 intent classes).
-- Self-verification: 8 rules with per-type thresholds (bar 5%, line 8%, pie 5 percentage points, plus pie sum-to-100 check), outputting pass/attention, one-line human conflict explanations and overall confidence. Status: implemented (all three chart types).
+- Self-verification: 8 rules with per-type thresholds (bar 5%, line 8%, pie 5 percentage points, plus pie sum-to-100 check; `point_count` cross-checks points against x-axis ticks and `axis_linear` applies the log-regression criterion on log axes), outputting pass/attention, one-line human conflict explanations and overall confidence; degraded images also get a tick-strip region re-check and multi-candidate label re-crops, and a conflict is kept only when the re-check still disagrees. Status: implemented (all three chart types); `stacked_sum` is a placeholder (v0.1 does not parse stacked charts).
 - Tier 1 VLM enhancement: on WebGPU-capable devices it lazily loads `SmolVLM-500M-Instruct` (q4) in the background and only fills title, axis names and missing points without overwriting geometry/OCR; falls back to Tier 0 without WebGPU, on failure, or after a 20 s timeout. Status: hooked up; headful Chrome (Apple Metal WebGPU) loaded in 18.45 s and completed one inference in 3.25 s, but output did not parse into JSON (empty readings); generation still stalls headless and times out.
 - Verification report export: Chart-IR JSON and a self-contained readable HTML report (overview, verification, per-point table, rule details). Status: implemented.
 - Settings and recent history: speech rate (0.8–2.0), dwell delay (300–800 ms), exploration pitch range, and basic-only mode; recent items live in local IndexedDB (max 20, clearable); a 30-second tutorial. Status: implemented.
 - Benchmark scripts: `pnpm bench:real` drives the real pipeline over 300 synthetic cases (100 bar / 100 line / 100 pie, 60 faulty, covering `label_mismatch` / `no_calibration` / `pie_sum` / `pie_transfer`) in headless Chromium and writes `docs/bench.md` (per-type breakdown, confusion matrix, timing, failure classes) plus a `cases.json` snapshot; `pnpm bench:degraded` runs 60 degraded cases (blur / rotate / JPEG / low-res / glare / tint) and writes `docs/bench-degraded.md`; `pnpm bench` recomputes offline from a snapshot. Status: implemented.
-- Single-file and offline bundle: `pnpm build:single` produces one HTML file (222.46 kB, 75.42 kB gzip); `pnpm package:offline` packages `apps/web/dist-offline/` and `dist-offline.zip` (11 files, 10.31 MB, including `chartear.html`, `ocr/`, `samples/` and `README.txt`), which runs fully (with Chinese OCR) once extracted and opened. Status: implemented; browser E2E covers both the PWA and the offline bundle.
+- Single-file and offline bundle: `pnpm build:single` produces one HTML file (227.22 kB, 77.00 kB gzip); `pnpm package:offline` packages `apps/web/dist-offline/` and `dist-offline.zip` (11 files, 10.32 MB, including `chartear.html`, `ocr/`, `samples/` and `README.txt`), which runs fully (with Chinese OCR) once extracted and opened. Status: implemented; browser E2E covers both the PWA and the offline bundle.
 
 ---
 
@@ -117,7 +117,7 @@ Only characteristics already in place are listed here; VLM and further planned w
 - **Value**: No server to run and no API key to request; organizations can host the artifact on any static host, intranet directory, or USB drive. With no server there is no image upload and no server cost, and the privacy claim is auditable.
 - **Implementation**: Vite static builds; `pnpm build` produces a PWA with a Service Worker (`apps/web/dist`), and `pnpm build:single` inlines all scripts and styles via `vite-plugin-singlefile` into a single `chartear.html`.
 - **Differentiation**: Visual assistance apps such as Seeing AI, Lookout, and Be My Eyes send images to the cloud and do not work offline; this project keeps inference in the browser, so the base tier still runs with no network.
-- **Evidence**: `pnpm build` on 2026-12-28 produced a PWA (first-screen JS 214.98 kB / 73.10 kB gzip, 8 precache entries / 217.61 KiB); `pnpm build:single` produced a 222.46 kB single file; `pnpm package:offline` produced a 10.31 MB offline package (11 files) and a 10.32 MB zip; no server code in the repository.
+- **Evidence**: `pnpm build` on 2026-12-28 produced a PWA (first-screen JS 219.74 kB / 74.65 kB gzip, 8 precache entries / 222.26 KiB); `pnpm build:single` produced a 227.22 kB single file; `pnpm package:offline` produced a 10.32 MB offline package (11 files) and a 10.32 MB zip; no server code in the repository.
 
 ### 4.3 Accessibility built into the landing page baseline
 
@@ -190,7 +190,7 @@ Only characteristics already in place are listed here; VLM and further planned w
 | OCR | tesseract.js `^7.0.0` (local assets, `eng 4.0.0_fast` + `chi_sim 4.0.0_fast`; `CHARTEAR_CHI_SIM_MODEL=best` switches to `4.0.0_best`) | per `apps/web/package.json` | In-browser OCR |
 | VLM (optional) | `@huggingface/transformers@3.8.1` (CDN runtime) + `SmolVLM-500M-Instruct` q4 | not bundled | Tier 1 lazy-load enhancement |
 | Benchmark and E2E driver | playwright-core | `^1.66.1` (devDependency) | Headless Chromium for `pnpm bench:real`, `pnpm bench:degraded` and `pnpm e2e` / `pnpm e2e:offline` |
-| Testing | Vitest | `^5.1.2` | Unit tests (20 files, 94 tests) |
+| Testing | Vitest | `^5.1.2` | Unit tests (20 files, 100 tests) |
 | Static checks | ESLint `^10.17.0`, typescript-eslint `^8.77.0`, Prettier `^3.10.3` | As in root `package.json` | Lint and formatting |
 | Script runner | tsx | `^4.23.16` | Running `scripts/*.ts` |
 | Type definitions | @types/node | `^26.6.12` | Node API types |
@@ -218,7 +218,7 @@ Expected output (measured 2026-12-28):
 
 ```text
  Test Files  20 passed (20)
-      Tests  94 passed (94)
+      Tests  100 passed (100)
 ```
 
 Upgrade: `git pull && pnpm install`. Uninstall: delete this repository directory (the project installs nothing globally).
@@ -235,7 +235,7 @@ Upgrade: `git pull && pnpm install`. Uninstall: delete this repository directory
 - **Base path**: root-domain deployments build with `VITE_BASE=/`, so asset URLs, Service Worker scope, manifest `start_url` and OCR asset paths all follow the base; project-page deployments default to `/chartear/` with no extra config.
 - **OCR asset preparation**: `pnpm fetch:ocr` copies the `tesseract.js` worker and wasm core from local `node_modules` into `apps/web/public/ocr` (offline, reproducible) and downloads the `eng 4.0.0_fast` and `chi_sim` language packs from the network (3 mirrors with fallback + gzip validation; valid files are skipped on re-runs); `chi_sim` defaults to `4.0.0_fast` (1.73 MB), 5 files in total, about 9.7 MB; `CHARTEAR_CHI_SIM_MODEL=best pnpm fetch:ocr` switches back to `4.0.0_best` (11.43 MB, re-downloaded automatically via the `tessdata/.chi_sim-model` stamp). OCR assets are not committed and not precached by the Service Worker; they ship inside `dist/ocr/`.
 - **Local check**: `pnpm build && pnpm preview` then open `http://localhost:4173/chartear/`; `VITE_BASE=/ pnpm build && VITE_BASE=/ pnpm preview` simulates a root-path deployment.
-- **Offline distribution**: `pnpm build:single` outputs `apps/web/dist-single/chartear.html` (without OCR assets); `pnpm package:offline` outputs `apps/web/dist-offline/` and `apps/web/dist-offline.zip` (11 files, 10.31 MB, including `chartear.html`, `ocr/`, `samples/` and `README.txt`), which runs fully once extracted. Neither distribution mode needs a container or a backend.
+- **Offline distribution**: `pnpm build:single` outputs `apps/web/dist-single/chartear.html` (without OCR assets); `pnpm package:offline` outputs `apps/web/dist-offline/` and `apps/web/dist-offline.zip` (11 files, 10.32 MB, including `chartear.html`, `ocr/`, `samples/` and `README.txt`), which runs fully once extracted. Neither distribution mode needs a container or a backend.
 
 ---
 
@@ -385,7 +385,7 @@ console.log(ir.chartType, checkInvariants(ir).length); // bar 0
 
 For a complete runnable version see [scripts/demo-ir.ts](./scripts/demo-ir.ts) (`pnpm demo:ir`). Rate limits and quotas: none (local pure-function library).
 
-Module status (2026-12-28, `1.0.0-alpha.5`): `@chartear/ir`, `@chartear/verify`, `@chartear/narrate`, `@chartear/extract-geo`, `@chartear/extract-ocr` and `@chartear/media` have real implementations for bar, line and pie charts (Chinese OCR, per-type verification thresholds, line glissando and pie-slice exploration; this round also adds tilt correction, RANSAC-style tick consensus refitting, blur-resistant dot detection and conditional unsharp masking for blurry images); `@chartear/extract-vlm` has real lazy model loading (`loadWebGpuVlm`: CDN ESM + `SmolVLM-500M-Instruct` q4, 20 s per-inference timeout, silent fallback) plus the pluggable backend contract; `@chartear/bench` has the 300-case synthetic generator (four fault types), the 60-case degraded set, real-pipeline report metrics (per-type, confusion matrix, failure classes, timing) and offline snapshot recomputation. Signatures follow each package's `src/index.ts`; the full plan is in [Handbook §11–§14](./docs/handbook.md) (Chinese).
+Module status (2026-12-28, `1.0.0-alpha.6`): `@chartear/ir`, `@chartear/verify`, `@chartear/narrate`, `@chartear/extract-geo`, `@chartear/extract-ocr` and `@chartear/media` have real implementations for bar, line and pie charts (Chinese OCR, per-type verification thresholds, line glissando and pie-slice exploration; alpha.6 adds a tick-strip region re-check for degraded images, multi-candidate label re-crops, Otsu/fixed-threshold binarization, label-precision adoption in fusion and verification rule polish); `@chartear/extract-vlm` has real lazy model loading (`loadWebGpuVlm`: CDN ESM + `SmolVLM-500M-Instruct` q4, 20 s per-inference timeout, silent fallback) plus the pluggable backend contract; `@chartear/bench` has the 300-case synthetic generator (four fault types), the 60-case degraded set, real-pipeline report metrics (per-type, confusion matrix, failure classes, timing) and offline snapshot recomputation. Signatures follow each package's `src/index.ts`; the full plan is in [Handbook §11–§14](./docs/handbook.md) (Chinese).
 
 ---
 
@@ -432,20 +432,20 @@ Method: `pnpm test`, `pnpm build`, `pnpm build:single`, `pnpm package:offline`, 
 
 | Metric | Value | Baseline |
 | --- | --- | --- |
-| Unit tests | 20 files / 94 tests all passed | None |
-| PWA first-screen assets | JS 214.98 kB (73.10 kB gzip), CSS 6.92 kB (1.98 kB gzip) | First-screen JS ≤ 500 kB |
-| Single-file offline bundle | `chartear.html` 222.46 kB (75.42 kB gzip) | None |
-| Full offline bundle | `dist-offline/` 11 files, 10.31 MB; `dist-offline.zip` 10.32 MB (with OCR assets and samples) | None |
+| Unit tests | 20 files / 100 tests all passed | None |
+| PWA first-screen assets | JS 219.74 kB (74.65 kB gzip), CSS 6.92 kB (1.98 kB gzip) | First-screen JS ≤ 500 kB |
+| Single-file offline bundle | `chartear.html` 227.22 kB (77.00 kB gzip) | None |
+| Full offline bundle | `dist-offline/` 11 files, 10.32 MB; `dist-offline.zip` 10.32 MB (with OCR assets and samples) | None |
 | OCR assets | 5 files, about 9.7 MB (`chi_sim 4.0.0_fast` 1.73 MB); about 19.9 MB when manually switched to `best` | Handbook §21 “OCR model ≤ 15 MB” |
-| PWA precache | 8 entries / 217.61 KiB (OCR assets excluded from precache) | None |
-| Build time | single file 75 ms; PWA 93 ms (Vite output) | None |
-| Per-case end-to-end (synthetic set, client) | median 366 ms, P90 412 ms (geometry + OCR + fuse + verify + Q&A; headless Chromium, warm OCR worker) | First sentence ≤ 3s target |
-| Real 300-case synthetic benchmark | classification 100.0%, structure 99.7%, median value error 0.0% / P90 0.0%, conflict recall 100.0%, false positives 0.0%, QA 99.7%; 37.2 s total; 1 failing case (`pie-025`: label “市场” read as “市”) | All Handbook §20.2 preliminary targets met |
-| Real 60-case degraded benchmark | classification 100.0%, structure 98.3%, median value error 0.0% / P90 5.6%, recall not applicable (no injected faults), false positives 15.0%, QA 98.3%; median 456 ms / P90 624 ms; 13 failing cases | Value P90 ≤ 8%, structure ≥ 85%, QA ≥ 90% met; false positives 15.0% miss the ≤ 10% target |
+| PWA precache | 8 entries / 222.26 KiB (OCR assets excluded from precache) | None |
+| Build time | single file 84 ms; PWA ~0.1–0.3 s (Vite output) | None |
+| Per-case end-to-end (synthetic set, client) | median 408 ms, P90 480 ms (geometry + OCR + fuse + verify + Q&A; headless Chromium, warm OCR worker); degraded set median 553 ms / P90 819 ms (including tick-strip region re-check and label re-checks) | First sentence ≤ 3s target |
+| Real 300-case synthetic benchmark | classification 100.0%, structure 99.7%, median value error 0.0% / P90 0.0%, conflict recall 100.0%, false positives 0.0%, QA 99.7%; 42 s total; 1 failing case (`pie-025`: label “市场” read as “市”) | All Handbook §20.2 preliminary targets met |
+| Real 60-case degraded benchmark | classification 100.0%, structure 98.3%, median value error 0.0% / P90 0.0% (overall; line breakdown P90 5.6%), recall not applicable (no injected faults), false positives 1.7%, QA 98.3%; median 553 ms / P90 819 ms; 4 failing cases | All preliminary targets met (value P90 ≤ 8%, structure ≥ 85%, QA ≥ 90%, false positives ≤ 10%) |
 | Browser E2E | `pnpm e2e` and `pnpm e2e:offline` pass: three sample charts, rule-based Q&A, verification; 0 unexpected external requests, 0 page errors | In CI |
 | Offline recomputation | `pnpm bench --dataset packages/bench/datasets/synthetic-300 --no-write` and `--dataset packages/bench/datasets/degraded-60 --no-write` reproduce the metrics above | None |
 
-Bottleneck analysis: the 222.46 kB single-file artifact and 214.98 kB PWA first-screen JS are well under the 500 kB budget; the main runtime cost is the first OCR worker, WASM and two language packs (about 9.7 MB, cached by the browser afterwards). The 13 degraded failures concentrate on OCR misreads of blurry/low-res small text (e.g. bar label 25 read as 2, tick 18 read as 1) and the 15.0% false positives on clean charts; next steps are targeted re-checking of ticks/labels and stronger preprocessing; bundle and model-loading budgets are tracked in [Handbook §21](./docs/handbook.md).
+Bottleneck analysis: the 227.22 kB single-file artifact and 219.74 kB PWA first-screen JS are well under the 500 kB budget; the main runtime cost is the first OCR worker, WASM and two language packs (about 9.7 MB, cached by the browser afterwards), plus one extra tick-strip region pass and multi-candidate label re-checks on degraded images (raising degraded per-case median to 553 ms, still far below the 3 s target). The 4 remaining degraded failures are 2 low-res line tick misreads (axis read 10× too small / only ticks 0, 20, 100 read), 1 low-res pie legend “生产” read as “wt”, and 1 tinted pie “9%” read as “0%”; next steps are per-tick multi-candidate re-checks and targeted pie legend/percent re-checks; bundle and model-loading budgets are tracked in [Handbook §21](./docs/handbook.md).
 
 ---
 
@@ -495,7 +495,7 @@ Explicitly unsupported: Internet Explorer; old browsers without WebAssembly (the
 | Issue | Impact | Workaround | Tracking |
 | --- | --- | --- | --- |
 | Real phone photos / camera captures unverified; current samples are synthetic charts plus a 60-case synthetic degraded set | Real camera use may involve cropping, perspective or heavy glare | Prefer clean screenshots/scans; degraded-set metrics do not imply real-photo accuracy | [issues](https://github.com/ntars/chartear/issues) |
-| 13/60 degraded cases fail and clean-chart false positives reach 15.0%: OCR misreads blurry/low-res small text (bar labels, ticks) | Readings and false alarms on blurry or low-res photos | Verification reports the conflict honestly; next steps are targeted tick/label re-checking and stronger preprocessing | [issues](https://github.com/ntars/chartear/issues) |
+| 4/60 degraded cases fail and clean-chart false positives are 1.7%: low-res line tick misreads (2), pie legend/percent misreads (2) | Readings on very low-res text and pie legends | Verification reports the conflict honestly; tick-strip and multi-candidate label re-checks are in place; next steps are per-tick re-checks and pie legend re-checks | [issues](https://github.com/ntars/chartear/issues) |
 | Chinese OCR defaults to `chi_sim 4.0.0_fast` (1.73 MB; 5 OCR files about 9.7 MB), and a few labels are still misread (e.g. `pie-025` “市场” → “市”) | A few labels | Cached by the browser after first use; `CHARTEAR_CHI_SIM_MODEL=best pnpm fetch:ocr` switches to the high-accuracy pack; verification flags labels needing confirmation | [issues](https://github.com/ntars/chartear/issues) |
 | Single-file `chartear.html` does not include OCR assets; copying it alone degrades to geometry-only (no values) | Offline distribution | Use `pnpm package:offline` to get the complete offline bundle (`dist-offline/` or `dist-offline.zip`, with `ocr/`) | [issues](https://github.com/ntars/chartear/issues) |
 | Tier 1 VLM output not yet usable: headful Chrome with hardware WebGPU loads and runs inference, but output does not parse into JSON; `model.generate` still stalls headless | VLM enhancement quality | Tune the prompt for SmolVLM's template; failures/timeouts fall back to Tier 0 after 20 s | [issues](https://github.com/ntars/chartear/issues) |
@@ -514,7 +514,7 @@ Chinese UI and speech only; only bar, line and pie charts are supported (other c
 | Tier 1 prompt tuning (SmolVLM-specific JSON output) | Hardware WebGPU load and inference work (18.45 s / 3.25 s), output does not parse into JSON; headless still stalls (20 s timeout fallback) | Not scheduled |
 | Full screen-reader acceptance (VoiceOver / TalkBack) | Not done | Scheduled (W4) |
 | Three-device E2E (Safari/Firefox/mobile) | Currently headless Chromium E2E for the PWA and offline bundle only, in CI | Not scheduled |
-| More fault types (dual axis, stacked, occlusion) and lower degraded false positives | Synthetic set covers four injected fault types; degraded set has 15.0% false positives and 13/60 failures | Not scheduled |
+| More fault types (dual axis, stacked, occlusion) and remaining degraded failures | Synthetic set covers four injected fault types; degraded false positives are down to 1.7% with 4/60 failures left (low-res ticks / pie legends) | Not scheduled |
 
 ---
 
@@ -536,7 +536,8 @@ Version changes follow semantic versioning and the Keep a Changelog structure; f
 | Automated deployment: GitHub Pages workflow, EdgeOne `edgeone.json`, configurable `VITE_BASE`, reproducible OCR asset preparation | Done | 1.0.0-alpha.3 |
 | Line and pie chart pipeline, Chinese OCR (high-accuracy chi_sim pack + two-pass bleaching), Tier 1 VLM lazy loading hooked up, full web features (four modes / tutorial / cancel / history / export / voice dictation), real 300-case synthetic benchmark | Done | 1.0.0-alpha.4 |
 | Degraded robustness (tilt correction, tick consensus, blur-resistant dots, conditional unsharp masking for blurry images), four fault types, real 60-case degraded benchmark, OCR assets trimmed to 9.7 MB, complete offline bundle, browser E2E in CI, headful hardware-WebGPU VLM measurement | Done | 1.0.0-alpha.5 |
-| Real phone-photo samples and perspective robustness, Tier 1 prompt tuning, full screen-reader acceptance (VoiceOver / TalkBack), three-device E2E | Not started | 1.0.0-alpha.6 |
+| Verification-driven targeted re-checks (tick-strip region re-check, multi-candidate label re-crops, label-precision adoption in fusion), verification rule polish (point_count vs x-axis ticks, log-axis criterion), degraded 13→4 failures, false positives 15.0%→1.7%, P90 5.6%→0.0% | Done | 1.0.0-alpha.6 |
+| Real phone-photo samples and perspective robustness, Tier 1 prompt tuning, full screen-reader acceptance (VoiceOver / TalkBack), three-device E2E | Not started | 1.0.0-alpha.7 |
 | Full 3 chart types, verification and Q&A, screen-reader acceptance, public deployment | Not started | 1.0.0 |
 
 ---

@@ -8,7 +8,15 @@ import {
   type TextField,
 } from "@chartear/ir";
 import { extractGeometry } from "@chartear/extract-geo";
-import { parseNumberText, recognizeCrop, runOcr } from "@chartear/extract-ocr";
+import {
+  measureSharpness,
+  parseNumberText,
+  recognizeCropCandidates,
+  recognizeRegion,
+  runOcr,
+  type CropOcrResult,
+  type OcrBox,
+} from "@chartear/extract-ocr";
 import { verify } from "@chartear/verify";
 import { deskewBitmap } from "./deskew";
 import type { VlmResult } from "@chartear/extract-vlm";
@@ -103,6 +111,35 @@ async function analyzeBitmap(bitmap: ImageBitmap, options: AnalyzeOptions): Prom
     confidence: item.confidence,
   }));
 
+  // 退化图（模糊/低清）纵轴刻度栏定向复核：整页 OCR 常把刻度读错一位（100→10、45→49）或读丢；
+  // 对绘图区左侧刻度栏单独放大再识别一次，结果并入 observed 交给 RANSAC 一致集筛选。
+  if (geo.chartType !== "pie" && geo.plotBox && measureSharpness(bitmap) < 5.5) {
+    const box = geo.plotBox;
+    const top = Math.max(0, box.y - 72);
+    const bottom = Math.min(geo.imageHeight, box.y + box.height + 72);
+    const right = Math.min(geo.imageWidth, box.x + 6);
+    try {
+      const tickItems = await recognizeRegion(
+        bitmap,
+        { x: 0, y: top, width: right, height: bottom - top },
+        {
+          assetBase: options.assetBase,
+          ...(options.lang ? { lang: options.lang } : {}),
+        },
+      );
+      for (const item of tickItems) {
+        observed.push({
+          text: item.text,
+          value: parseNumberText(item.text),
+          bbox: item.bbox,
+          confidence: item.confidence,
+        });
+      }
+    } catch {
+      // 区域复核失败不阻断主流程
+    }
+  }
+
   const fuseObserved = (): ChartIR => {
     if (geo.chartType === "pie" && geo.pie) {
       return fusePieChart({
@@ -146,24 +183,42 @@ async function analyzeBitmap(bitmap: ImageBitmap, options: AnalyzeOptions): Prom
   };
 
   /**
-   * 有争议标签的局部复核：整页 OCR 偶发把 90 读成 390、45 读成 46 时，
-   * 核验会报标签与几何不一致；此时对争议标签裁剪放大再识别一次。
-   * 复核读数仍与几何不一致（真实错标）时保留冲突，不洗掉故障。
+   * 有争议标签的局部复核（系统自检 → 定向复核）：
+   * 整页 OCR 偶发把模糊/低清小字读错（90 读 390、16 读 7、25 读 2）时，核验会报标签与几何不一致；
+   * 此时做两种裁剪复核：① 按 OCR 框紧裁；② 按几何位置锚定的 ROI（柱顶/点上方完整标注区域，
+   * 避免整页 OCR 只框住半个数字）。复核读数与几何一致（硬阈值内）则采信，否则取最高置信读数。
+   * 复核仍与几何不一致（真实错标）时保留冲突，不洗掉故障。
    */
   const recheckDisputedLabels = async (ir: ChartIR): Promise<boolean> => {
-    const disputed = (ir.series[0]?.points ?? []).filter(
+    const points = ir.series[0]?.points ?? [];
+    const disputed = points.filter(
       (point) =>
         point.valueText &&
         point.value !== null &&
         (point.flags ?? []).some((flag) => flag === "label_mismatch" || flag === "label_soft"),
     );
     if (disputed.length === 0) return false;
+    const tolerance = geo.chartType === "line" ? 0.08 : 0.05;
+    const agreesWithGeometry = (value: number | null, geoValue: number | null): boolean => {
+      if (value === null || geoValue === null) return false;
+      if (geo.chartType === "pie") return Math.abs(value - geoValue) <= 5;
+      return (
+        Math.abs(value - geoValue) / Math.max(Math.abs(value), Math.abs(geoValue), 1e-6) <=
+        tolerance
+      );
+    };
+    const ocrOptions = {
+      assetBase: options.assetBase,
+      ...(options.lang ? { lang: options.lang } : {}),
+    };
     let changed = false;
     for (const point of disputed) {
       const text = point.valueText;
       if (!text) continue;
       const px = (point.pixel?.x ?? 0) * geo.imageWidth;
       const py = (point.pixel?.y ?? 0) * geo.imageHeight;
+
+      // 整页 OCR 里与争议标签同文本、离该点最近的条目
       let bestIndex = -1;
       let bestDist = Infinity;
       observed.forEach((item, index) => {
@@ -176,27 +231,96 @@ async function analyzeBitmap(bitmap: ImageBitmap, options: AnalyzeOptions): Prom
           bestIndex = index;
         }
       });
-      if (bestIndex < 0 || bestDist > 140) continue;
-      const item = observed[bestIndex];
-      if (!item) continue;
-      let crop;
-      try {
-        crop = await recognizeCrop(bitmap, item.bbox, {
-          assetBase: options.assetBase,
-          ...(options.lang ? { lang: options.lang } : {}),
-        });
-      } catch {
-        continue;
-      }
-      if (!crop || crop.value === null || crop.confidence < 0.35) continue;
-      if (crop.value === item.value) continue;
-      observed[bestIndex] = {
-        ...item,
-        text: crop.text,
-        value: crop.value,
-        confidence: Math.max(item.confidence, crop.confidence),
+
+      // 几何锚定 ROI：柱顶/点上方完整标注区域（含周边少量留白）
+      const roiFor = (): OcrBox | null => {
+        if (geo.chartType === "bar") {
+          let best: (typeof geo.bars)[number] | null = null;
+          let bestDx = Infinity;
+          for (const bar of geo.bars) {
+            const d = Math.abs((bar.x0 + bar.x1) / 2 - px);
+            if (d < bestDx) {
+              bestDx = d;
+              best = bar;
+            }
+          }
+          if (!best || bestDx > 30) return null;
+          const x0 = Math.max(0, Math.floor(Math.min(best.x0, px - 20) - 3));
+          const x1 = Math.min(geo.imageWidth, Math.ceil(Math.max(best.x1, px + 20) + 3));
+          const y0 = Math.max(0, Math.floor(Math.min(py, best.yTop) - 30));
+          const y1 = Math.min(geo.imageHeight, Math.ceil(Math.min(py, best.yTop) + 4));
+          return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+        }
+        if (geo.chartType === "line") {
+          const x0 = Math.max(0, Math.floor(px - 22));
+          const x1 = Math.min(geo.imageWidth, Math.ceil(px + 22));
+          const y0 = Math.max(0, Math.floor(py - 26));
+          const y1 = Math.min(geo.imageHeight, Math.ceil(py + 4));
+          return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+        }
+        return null;
       };
-      changed = true;
+
+      const crops: CropOcrResult[] = [];
+      const tryCrop = async (bbox: OcrBox): Promise<void> => {
+        if (bbox.width < 4 || bbox.height < 4) return;
+        try {
+          const results = await recognizeCropCandidates(bitmap, bbox, ocrOptions);
+          for (const result of results) {
+            if (result.value !== null && result.confidence >= 0.25) crops.push(result);
+          }
+        } catch {
+          // 单次复核失败不阻断整体识别
+        }
+      };
+      if (bestIndex >= 0 && bestDist <= 140) {
+        const item = observed[bestIndex];
+        if (item) await tryCrop(item.bbox);
+      }
+      const roi = roiFor();
+      if (roi) await tryCrop(roi);
+      if (crops.length === 0) continue;
+
+      // 优先与几何一致（硬阈值内）的读数，其次取最高置信
+      const agreeing = crops
+        .filter((crop) => agreesWithGeometry(crop.value, point.value))
+        .sort((a, b) => b.confidence - a.confidence);
+      const chosen =
+        agreeing[0] ??
+        [...crops]
+          .sort((a, b) => b.confidence - a.confidence)
+          .find((crop) => {
+            const item = bestIndex >= 0 ? observed[bestIndex] : undefined;
+            return !item || crop.value !== item.value || crop.text !== item.text;
+          });
+      if (!chosen || chosen.value === null) continue;
+      const item = bestIndex >= 0 ? observed[bestIndex] : undefined;
+      if (item) {
+        if (chosen.value === item.value && chosen.text === item.text) continue;
+        observed[bestIndex] = {
+          ...item,
+          text: chosen.text,
+          value: chosen.value,
+          confidence: Math.max(item.confidence, chosen.confidence),
+        };
+        changed = true;
+      } else {
+        // 整页 OCR 没对上该标签条目：仅当复核与几何一致时补入，避免引入新噪声
+        if (!agreesWithGeometry(chosen.value, point.value)) continue;
+        const anchor: OcrBox = roi ?? {
+          x: Math.max(0, px - 14),
+          y: Math.max(0, py - 18),
+          width: 28,
+          height: 18,
+        };
+        observed.push({
+          text: chosen.text,
+          value: chosen.value,
+          bbox: anchor,
+          confidence: chosen.confidence,
+        });
+        changed = true;
+      }
     }
     return changed;
   };

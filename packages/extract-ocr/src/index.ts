@@ -345,6 +345,64 @@ export async function runOcr(img: ImageBitmap, options: OcrOptions = {}): Promis
   return { items };
 }
 
+/**
+ * 区域二次识别（如纵轴刻度栏）：裁剪指定区域 → 放大 → 漂白/模糊图反锐化/固定阈值二值化 →
+ * 整块识别 → 坐标折回原图。用于整页 OCR 漏读或读错刻度（100 读 10、45 读 49）的去向复核。
+ */
+export async function recognizeRegion(
+  img: ImageBitmap,
+  region: OcrBox,
+  options: OcrOptions = {},
+): Promise<OcrItem[]> {
+  const x0 = Math.max(0, Math.floor(region.x));
+  const y0 = Math.max(0, Math.floor(region.y));
+  const x1 = Math.min(img.width, Math.ceil(region.x + region.width));
+  const y1 = Math.min(img.height, Math.ceil(region.y + region.height));
+  const cw = x1 - x0;
+  const ch = y1 - y0;
+  if (cw < 8 || ch < 8) return [];
+  const scale = 5;
+  const sharp = measureSharpness(img);
+  const heavyBlur = sharp < 2;
+  const worker = await getWorker(options);
+
+  const draw = (threshold?: number): OffscreenCanvas | HTMLCanvasElement => {
+    const { canvas, ctx } = makeCanvas(cw * scale, ch * scale);
+    ctx.imageSmoothingEnabled = true;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, cw * scale, ch * scale);
+    ctx.drawImage(img, x0, y0, cw, ch, 0, 0, cw * scale, ch * scale);
+    if (sharp < 5.5) {
+      const passes = heavyBlur ? 2 : 1;
+      for (let pass = 0; pass < passes; pass += 1) {
+        unsharpCanvas(ctx, cw * scale, ch * scale, heavyBlur ? 1.0 : 0.55);
+      }
+    }
+    if (threshold !== undefined) {
+      const image = ctx.getImageData(0, 0, cw * scale, ch * scale);
+      bleachSaturatedPixels(image.data);
+      binarizeCanvasInPlace(image.data, threshold);
+      ctx.putImageData(image, 0, 0);
+    }
+    return canvas;
+  };
+
+  const toItems = (data: Tesseract.RecognizeResult["data"]): OcrItem[] =>
+    collectItems(data, scale).map((item) => ({
+      ...item,
+      bbox: { ...item.bbox, x: x0 + item.bbox.x, y: y0 + item.bbox.y },
+    }));
+
+  const variants: (number | undefined)[] = [undefined];
+  if (sharp < 5.5) variants.push(175);
+  let items: OcrItem[] = [];
+  for (const threshold of variants) {
+    const result = await worker.recognize(draw(threshold), {}, { blocks: true, text: true });
+    items = items.length === 0 ? toItems(result.data) : mergeOcrItems(items, toItems(result.data));
+  }
+  return items;
+}
+
 export interface CropOcrResult {
   text: string;
   value: number | null;
@@ -361,32 +419,135 @@ export async function recognizeCrop(
   bbox: OcrBox,
   options: OcrOptions = {},
 ): Promise<CropOcrResult | null> {
-  const padX = Math.max(6, Math.ceil(bbox.height * 0.6));
-  const padY = Math.max(6, Math.ceil(bbox.height * 0.6));
+  const results = await recognizeCropCandidates(img, bbox, options);
+  return results[0] ?? null;
+}
+
+/**
+ * 局部复核候选：对同一裁剪区域试多个放大倍数与增强方式，返回所有能解析出数值的读数
+ * （按置信度降序）。调用方（pipeline）按「与几何一致优先」挑选，避免单次 OCR 偶发误读。
+ * 增强组合：低清 → 漂白 + Otsu 二值化 + 数字白名单；重模糊（sharpness < 2）→ 强反锐化 +
+ * 数字白名单（二值化会把笔画糊成黑块），另试低阈值二值化分离粘连笔画。
+ */
+export async function recognizeCropCandidates(
+  img: ImageBitmap,
+  bbox: OcrBox,
+  options: OcrOptions = {},
+): Promise<CropOcrResult[]> {
+  const padX = Math.max(4, Math.ceil(bbox.height * 0.35));
+  const padY = Math.max(3, Math.ceil(bbox.height * 0.25));
   const x0 = Math.max(0, Math.floor(bbox.x - padX));
   const y0 = Math.max(0, Math.floor(bbox.y - padY));
   const x1 = Math.min(img.width, Math.ceil(bbox.x + bbox.width + padX));
   const y1 = Math.min(img.height, Math.ceil(bbox.y + bbox.height + padY));
   const cw = x1 - x0;
   const ch = y1 - y0;
-  if (cw < 4 || ch < 4) return null;
-  const scale = Math.max(4, Math.min(8, Math.round(72 / Math.max(1, ch - 2 * padY))));
-  const { canvas, ctx } = makeCanvas(cw * scale, ch * scale);
-  ctx.imageSmoothingEnabled = true;
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(0, 0, cw * scale, ch * scale);
-  ctx.drawImage(img, x0, y0, cw, ch, 0, 0, cw * scale, ch * scale);
-  // 模糊/低清图的标签笔画本就发虚，裁剪放大后同样反锐化，否则会继续读成 7/14/2
-  if (isBlurry(img)) unsharpCanvas(ctx, cw * scale, ch * scale);
-  // 彩色标签底/柱边在裁剪图里仍可能干扰：直接漂白高饱和像素（黑字白底最稳）
-  const pixels = ctx.getImageData(0, 0, cw * scale, ch * scale);
-  bleachSaturatedPixels(pixels.data);
-  ctx.putImageData(pixels, 0, 0);
+  if (cw < 4 || ch < 4) return [];
+  const sharp = measureSharpness(img);
+  // 重模糊（sharpness < 2，blur 退化）在放大图上二值化会把相邻笔画糊成一团黑块（25 → blob）
+  const heavyBlur = sharp < 2;
+
+  const h = Math.max(1, bbox.height);
+  const scales = new Set<number>([
+    Math.max(4, Math.min(10, Math.round(64 / h))),
+    Math.max(6, Math.min(14, Math.round(84 / h))),
+  ]);
+  // 模糊字放大太大会把笔画边界放得更虚；补一个更小的倍率
+  if (heavyBlur) scales.add(Math.max(2, Math.min(5, Math.round(36 / h))));
 
   const worker = await getWorker(options);
+  const drawCrop = (scale: number): OffscreenCanvas | HTMLCanvasElement => {
+    const { canvas, ctx } = makeCanvas(cw * scale, ch * scale);
+    ctx.imageSmoothingEnabled = true;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, cw * scale, ch * scale);
+    ctx.drawImage(img, x0, y0, cw, ch, 0, 0, cw * scale, ch * scale);
+    if (sharp < 5.5) {
+      // 重模糊需要更强的边缘恢复：3×3 反锐化叠 3 遍近似更大半径
+      const passes = heavyBlur ? 3 : 1;
+      for (let pass = 0; pass < passes; pass += 1) {
+        unsharpCanvas(ctx, cw * scale, ch * scale, heavyBlur ? 1.1 : 0.55);
+      }
+    }
+    return canvas;
+  };
+
+  const results: CropOcrResult[] = [];
+  const seen = new Set<string>();
+  const add = (candidate: CropOcrResult | null): void => {
+    if (!candidate || candidate.value === null) return;
+    const key = `${candidate.text}|${candidate.value}`;
+    if (seen.has(key)) {
+      const prev = results.find((r) => `${r.text}|${r.value}` === key);
+      if (prev && candidate.confidence > prev.confidence) prev.confidence = candidate.confidence;
+      return;
+    }
+    seen.add(key);
+    results.push(candidate);
+  };
+
+  for (const scale of scales) {
+    const numeric = await recognizeVariant(worker, drawCrop(scale), {
+      binarize: !heavyBlur,
+      whitelist: true,
+    });
+    add(numeric);
+    if (!numeric || numeric.value === null) {
+      // 少量图（如低清 32）默认分段读不出时，单字模式反而有效：两种模式都试
+      add(
+        await recognizeVariant(worker, drawCrop(scale), {
+          binarize: !heavyBlur,
+          whitelist: true,
+          psm: "single",
+        }),
+      );
+      add(await recognizeVariant(worker, drawCrop(scale), { binarize: false, whitelist: false }));
+    }
+    if (heavyBlur) {
+      // 重模糊下 Otsu 阈值偏高会把两字糊成黑块；固定阈 165/180 可保笔画又分开粘连（25 → 25）
+      for (const threshold of [165, 180]) {
+        add(
+          await recognizeVariant(worker, drawCrop(scale), {
+            binarize: true,
+            whitelist: true,
+            threshold,
+          }),
+        );
+      }
+    }
+  }
+  results.sort((a, b) => b.confidence - a.confidence);
+  return results;
+}
+
+/** 把一个裁剪画布按 variant 方式识别；binarize=true 时漂白 + 二值化（默认 Otsu）并启用数字白名单。 */
+async function recognizeVariant(
+  worker: Tesseract.Worker,
+  canvas: OffscreenCanvas | HTMLCanvasElement,
+  variant: { binarize: boolean; whitelist: boolean; threshold?: number; psm?: "single" },
+): Promise<CropOcrResult | null> {
+  if (variant.binarize) {
+    const ctx = canvas.getContext("2d") as
+      CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
+    if (ctx) {
+      const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      bleachSaturatedPixels(image.data);
+      binarizeCanvasInPlace(image.data, variant.threshold);
+      ctx.putImageData(image, 0, 0);
+    }
+  }
+  // 通过 recognize 的 options 传参数：tesseract.js 内部会 SaveParameters 并在结束后自动还原，
+  // 不会污染后续整页 OCR 的分段模式/白名单。
+  // 用默认分段模式 + 数字白名单：实测 SINGLE_WORD 在小裁剪图上反而常吐空串
+  const params: Partial<Tesseract.WorkerParams> = variant.whitelist
+    ? {
+        tessedit_char_whitelist: "0123456789.,%-+()",
+        ...(variant.psm === "single" ? { tessedit_pageseg_mode: Tesseract.PSM.SINGLE_WORD } : {}),
+      }
+    : {};
   const result = await worker.recognize(
     canvas as unknown as Tesseract.ImageLike,
-    {},
+    params as unknown as Partial<Tesseract.RecognizeOptions>,
     { blocks: false, text: true },
   );
   const text = (result.data.text ?? "").trim().replace(/\s+/g, "");
@@ -396,6 +557,47 @@ export async function recognizeCrop(
     value: parseNumberText(text),
     confidence: Math.max(0, Math.min(1, (result.data.confidence ?? 0) / 100)),
   };
+}
+
+/** Otsu 阈值二值化（就地）：低清/模糊下的灰边文字转成纯黑纯白，喂给 LSTM 更稳。 */
+export function binarizeCanvasInPlace(data: Uint8ClampedArray, fixedThreshold?: number): void {
+  const n = Math.floor(data.length / 4);
+  if (n <= 0) return;
+  const hist = new Array<number>(256).fill(0);
+  for (let i = 0; i < data.length; i += 4) {
+    const lum = Math.round(0.299 * data[i]! + 0.587 * data[i + 1]! + 0.114 * data[i + 2]!);
+    hist[lum] = (hist[lum] ?? 0) + 1;
+  }
+  let sum = 0;
+  for (let t = 0; t < 256; t += 1) sum += t * (hist[t] ?? 0);
+  let sumB = 0;
+  let wB = 0;
+  let maxVar = -1;
+  let threshold = fixedThreshold ?? 128;
+  if (fixedThreshold === undefined) {
+    for (let t = 0; t < 256; t += 1) {
+      wB += hist[t] ?? 0;
+      if (wB === 0) continue;
+      const wF = n - wB;
+      if (wF === 0) break;
+      sumB += t * (hist[t] ?? 0);
+      const mB = sumB / wB;
+      const mF = (sum - sumB) / wF;
+      const varBetween = wB * wF * (mB - mF) * (mB - mF);
+      if (varBetween > maxVar) {
+        maxVar = varBetween;
+        threshold = t;
+      }
+    }
+  }
+  for (let i = 0; i < data.length; i += 4) {
+    const lum = 0.299 * data[i]! + 0.587 * data[i + 1]! + 0.114 * data[i + 2]!;
+    const v = lum > threshold ? 255 : 0;
+    data[i] = v;
+    data[i + 1] = v;
+    data[i + 2] = v;
+    data[i + 3] = 255;
+  }
 }
 
 const FULLWIDTH_MAP: Record<string, string> = {

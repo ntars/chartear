@@ -220,6 +220,15 @@ export function applyCalibration(reg: Regression, pixel: number): number {
   return reg.log ? 10 ** raw : raw;
 }
 
+/** 标签文字的末位精度单位："15" → 1，"24.6" → 0.1；用于吸收几何 ±1 像素量化误差。 */
+function labelPrecisionUnit(text: string): number {
+  const compact = text.replace(/,/g, "");
+  const m = /-?\d+(?:\.(\d+))?/.exec(compact);
+  if (!m) return 1;
+  const decimals = m[1]?.length ?? 0;
+  return 10 ** -decimals;
+}
+
 function roundToStep(value: number, step: number): number {
   const decimals = step >= 10 ? 0 : step >= 1 ? 1 : 2;
   const f = 10 ** decimals;
@@ -469,7 +478,9 @@ export function fuseBarChart(input: FuseBarInput): ChartIR {
       if (label && label.value !== null) {
         const diff = Math.abs(geoValue - label.value);
         const rel = diff / Math.max(Math.abs(label.value), Math.abs(geoValue), 1e-6);
-        if (rel <= 0.02) {
+        // 末位精度内（|差| ≤ 1 个标注单位）或 2% 内：印刷标签是精确读数，采信标签并记为 fused
+        if (diff <= labelPrecisionUnit(label.text) + 1e-9 || rel <= 0.02) {
+          value = label.value;
           source = "fused";
           confidence = Math.min(CONFIDENCE_MAX, 0.85 + 0.1);
         } else if (rel <= 0.05) {
@@ -745,9 +756,10 @@ export function fuseLineChart(input: FuseLineInput): ChartIR {
       const icx = item.bbox.x + item.bbox.width / 2;
       const icy = item.bbox.y + item.bbox.height / 2;
       const dx = Math.abs(icx - point.x);
-      const dy = Math.abs(icy - point.y);
-      if (dx > Math.max(18, spacing * 0.42) || dy > 30) continue;
-      const score = dx + dy;
+      // 数据标签画在点上方（约 10–20px）；不用对称距离，避免把点下方/侧面的 OCR 噪声当标签
+      const dy = icy - point.y;
+      if (dx > Math.max(18, spacing * 0.42) || dy > -2 || dy < -28) continue;
+      const score = dx + Math.abs(dy + 10);
       if (score < bestScore) {
         bestScore = score;
         label = item;
@@ -765,10 +777,11 @@ export function fuseLineChart(input: FuseLineInput): ChartIR {
       source = "geometry";
       confidence = 0.85;
       if (label && label.value !== null) {
-        const rel =
-          Math.abs(geoValue - label.value) /
-          Math.max(Math.abs(label.value), Math.abs(geoValue), 1e-6);
-        if (rel <= 0.02) {
+        const diff = Math.abs(geoValue - label.value);
+        const rel = diff / Math.max(Math.abs(label.value), Math.abs(geoValue), 1e-6);
+        // 同柱状图：末位精度内（|差| ≤ 1 个标注单位）或 2% 内采信印刷标签
+        if (diff <= labelPrecisionUnit(label.text) + 1e-9 || rel <= 0.02) {
+          value = label.value;
           source = "fused";
           confidence = Math.min(CONFIDENCE_MAX, 0.85 + 0.1);
         } else if (rel <= 0.08) {

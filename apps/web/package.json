@@ -1,6 +1,6 @@
 {
   "name": "@chartear/web",
-  "version": "1.0.0-alpha.5",
+  "version": "1.0.0-alpha.6",
   "private": true,
   "type": "module",
   "description": "听图 ChartEar PWA — 纯浏览器图表转译与自我验证",

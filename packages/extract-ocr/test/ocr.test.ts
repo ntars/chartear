@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { bleachSaturatedPixels, mergeOcrItems, parseNumberText, type OcrItem } from "../src/index";
+import {
+  binarizeCanvasInPlace,
+  bleachSaturatedPixels,
+  mergeOcrItems,
+  parseNumberText,
+  type OcrItem,
+} from "../src/index";
 
 describe("@chartear/extract-ocr parseNumberText", () => {
   it("解析常见数字与单位", () => {
@@ -77,5 +83,36 @@ describe("@chartear/extract-ocr 双遍 OCR 合并", () => {
     expect(merged.map((m) => m.text)).toEqual(["研发", "场", "市", "31%", "服务"]);
     expect(merged.find((m) => m.text === "研发")?.confidence).toBe(0.94);
     expect(merged.find((m) => m.text === "服务")).toBeDefined();
+  });
+});
+
+describe("@chartear/extract-ocr binarizeCanvasInPlace", () => {
+  function rgba(lum: number): number[] {
+    return [lum, lum, lum, 255];
+  }
+
+  it("固定阈值：低于阈值的像素变黑、高于变白（模糊图 25 的分离阈值 165/180）", () => {
+    const data = new Uint8ClampedArray([...rgba(120), ...rgba(200), ...rgba(170)]);
+    binarizeCanvasInPlace(data, 165);
+    expect(data[0]).toBe(0);
+    expect(data[4]).toBe(255);
+    expect(data[8]).toBe(255);
+    binarizeCanvasInPlace(new Uint8ClampedArray([...rgba(170)]), 180);
+    // 固定阈值下 170 < 180 → 黑
+    const d2 = new Uint8ClampedArray([...rgba(170), ...rgba(190)]);
+    binarizeCanvasInPlace(d2, 180);
+    expect(d2[0]).toBe(0);
+    expect(d2[4]).toBe(255);
+  });
+
+  it("Otsu 自适应：白底黑字（含少量深色像素）自动分成两值", () => {
+    const pixels: number[] = [];
+    for (let i = 0; i < 400; i += 1) pixels.push(...rgba(250));
+    for (let i = 0; i < 40; i += 1) pixels.push(...rgba(30));
+    const data = new Uint8ClampedArray(pixels);
+    binarizeCanvasInPlace(data);
+    expect(data[0]).toBe(255); // 白底
+    expect(data[400 * 4]).toBe(0); // 黑字
+    expect(data[400 * 4 + 3]).toBe(255);
   });
 });

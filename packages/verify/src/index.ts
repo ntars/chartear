@@ -160,7 +160,8 @@ export function verify(ir: ChartIR): VerificationReport {
     }));
     const r2 = fitR2(pairs);
     const cv = spacingCv(yTicks.map((t) => t.pixel));
-    const ok = r2 >= 0.98 || cv <= 0.03;
+    // 对数轴刻度间距本就按档位变化（1/2/5×10^n），只认对数回归 R²；线性轴才用等距 CV
+    const ok = ir.yAxis?.kind === "log" ? r2 >= 0.98 : r2 >= 0.98 || cv <= 0.03;
     pushCheck("axis_linear", ok, `R²=${r2.toFixed(4)}，间距 CV=${(cv * 100).toFixed(1)}%`);
     if (!ok) {
       conflicts.push({
@@ -236,8 +237,8 @@ export function verify(ir: ChartIR): VerificationReport {
   }
   pushCheck("data_label_agree", softFail === 0, `容差 2%；${softFail} 处标签轻微不一致`);
 
-  // 4. stacked_sum：v0.1 不做堆叠
-  pushCheck("stacked_sum", true, "非堆叠图，不适用");
+  // 4. stacked_sum：v0.1 不解析堆叠柱（按单段柱读数），规则保留占位但不谎报通过
+  pushCheck("stacked_sum", true, "本版本不解析堆叠图（按单段柱读数），不适用");
 
   // 5. pie_total：扇区占比之和 100% ±2 个百分点（有图注时同时核对图注之和）
   if (!isPie) {
@@ -298,9 +299,30 @@ export function verify(ir: ChartIR): VerificationReport {
     pushCheck("monotonic_time", true, "非时间轴，不适用");
   }
 
-  // 7. point_count
+  // 7. point_count：点数非空，且与横轴刻度数一致（漏读/多读一个点时能报警）
   const pointCount = points.length;
-  pushCheck("point_count", pointCount > 0, `系列 ${ir.series.length} 个，点 ${pointCount} 个`);
+  const xTickCount = ir.xAxis?.ticks.length ?? 0;
+  const countOk = pointCount > 0 && (xTickCount === 0 || xTickCount === pointCount);
+  pushCheck(
+    "point_count",
+    countOk,
+    `系列 ${ir.series.length} 个，点 ${pointCount} 个${xTickCount > 0 ? `，横轴刻度 ${xTickCount} 个` : ""}`,
+  );
+  if (!countOk) {
+    conflicts.push({
+      target: { seriesId },
+      kind: "value_mismatch",
+      sources: [
+        { path: "series.points", value: pointCount },
+        { path: "xAxis.ticks", value: xTickCount },
+      ],
+      messageToUser:
+        pointCount === 0
+          ? "这张图里我没读到任何数据点，建议换一张更清晰的图。"
+          : `横轴有 ${xTickCount} 个刻度，但只读到 ${pointCount} 个数据点，可能漏了一个；建议听逐点数据核对。`,
+      resolution: "保留已读点并标注数量不一致",
+    });
+  }
 
   // 8. no_calibration：仅柱/折线需要纵轴刻度；饼图不需要
   const hasNoCalibration = !isPie && !calibrated;
