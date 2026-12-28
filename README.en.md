@@ -14,7 +14,7 @@
 
   **One-line positioning**: A browser-only chart reader that turns charts into structured information blind users can hear, feel, query, and verify.
 
-  [Use online](https://ntars.github.io/chartear/) · [Overview](#2-project-overview) · [Core characteristics](#4-core-characteristics) · [Quick start](#8-quick-start) · [Known issues and limitations](#15-known-issues-and-limitations) · [Roadmap](#17-roadmap) · [Handbook](./docs/handbook.md) (Chinese) · [Contributing](#18-contributing)
+  [Use online](https://ntars.github.io/chartear/) · [Project overview](./PROJECT.md) (Chinese) · [Weekly progress](./docs/weekly/) (Chinese) · [Overview](#2-project-overview) · [Core characteristics](#4-core-characteristics) · [Quick start](#8-quick-start) · [Known issues and limitations](#15-known-issues-and-limitations) · [Roadmap](#17-roadmap) · [Handbook](./docs/handbook.md) (Chinese) · [Contributing](#18-contributing)
 
 </div>
 
@@ -568,6 +568,8 @@ This project uses third-party components; a summary of their licenses and copyri
 
 ## Documents
 
+- [Project overview `PROJECT.md`](./PROJECT.md) — problem, approach, stack, current state, key files, verification (self-check) status and next validation steps (Chinese)
+- [Weekly progress `docs/weekly/`](./docs/weekly/) — weekly notes on what was done, blockers, self-check status and next steps (Chinese)
 - [Handbook `docs/handbook.md`](./docs/handbook.md) — product definition, interaction spec, Chart-IR, three-path extraction, verification rules, evaluation system, schedule, and team roles (single master document, Chinese)
 - [Naming and metadata `docs/naming.md`](./docs/naming.md) — repository name, description, topics, and version policy (Chinese)
 - [Architecture decision records](./docs/adr/) — ADR-0001 browser-only zero-server, ADR-0002 Tier 0 without large models, ADR-0003 monorepo skeleton, ADR-0004 degraded robustness and offline bundle revision (Chinese)

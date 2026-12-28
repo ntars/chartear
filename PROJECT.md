@@ -1,0 +1,154 @@
+# 听图 · ChartEar —— 项目说明
+
+> 版本 `1.0.0-alpha.5`（2026-12-28）· 在线体验 <https://ntars.github.io/chartear/> · 仓库 <https://github.com/ntars/chartear> · MIT
+>
+> 本文按「解决什么问题 → 怎么做的 → 用了哪些技术 → 做到哪一步 → 关键文件在哪 → 系统自检到哪一步 → 下一步验证什么」组织，供导师、评委与人工核对使用。开发周报见 [docs/weekly/](./docs/weekly/)。
+
+## 1. 解决什么问题
+
+图形是人类获取信息的重要方式，但视障读者面对一张柱状图、折线图或饼图时，读屏软件往往只念出一声「image」：既不知道整体讲了什么，也不能逐点探索细节、开口追问，更无法判断读到的数字可不可信。现有 AI 描述工具只给一段一次性概括，读者只能被动接受，出了错也无从察觉。
+
+听图 ChartEar 要在浏览器里把一张图变成**可听、可摸、可问、可核验**的结构化信息：先听懂整体，再用手指导航细节，随时提问，并且系统主动说出「哪里可能错了、更信哪一路证据、为什么」。
+
+## 2. 怎么做的
+
+1. **读出来**：图像先做倾斜估计与纠偏（`apps/web/src/deskew.ts`），然后三路独立提取——像素几何（`extract-geo`：柱高/折线点位/饼图扇区角度 + 纵轴刻度标定）、图上文字 OCR（`extract-ocr`：Tesseract.js 双遍识别 + 模糊图条件反锐化）、可选的 Tier 1 小模型 VLM（`extract-vlm`：`SmolVLM-500M-Instruct` q4，仅补缺）。三路结果在 `packages/ir/src/fuse.ts` 融合为统一的 **Chart-IR**（图型、轴、刻度、系列、每个点的值/像素位置/来源 `source`/置信度 `confidence`/标记 `flags`），刻度标定用两两刻度假设一致集重拟合。
+2. **摸出来**：前端（`apps/web`，Preact + Vite）把 Chart-IR 变成语音播报（`narrate`：先整体后局部）、手指/键盘探索（`explore`：音高随数值、声像随位置、停住播报、轻点钉住；折线连续滑音、饼图按扇区）、规则问答与语音听写（`qa`：10 类意图，带引用点）。
+3. **验出来**：`packages/verify` 用 8 条规则交叉核验几何、标签与图注，产出 `VerificationReport`（通过/注意、冲突列表、每条冲突的「给用户听的话术」与「处理方式」、整体置信度）。界面「核验」页签、播报与导出文件都直接使用这份报告。
+4. **离线和分发**：纯静态 PWA（`pnpm build`）、单文件（`pnpm build:single`）、完整离线包（`pnpm package:offline` → `dist-offline/` 与 `dist-offline.zip`）。零后端、零账号、零 API Key，图片不出设备。
+
+## 3. 用了哪些技术
+
+| 层 | 技术 | 说明 |
+| --- | --- | --- |
+| 语言与工程 | TypeScript 6.0.x、pnpm workspace（`apps/web` + 8 个包）、Node ≥ 22 | 单一 `main` 主干；Chart-IR v0.1 是唯一数据契约 |
+| 前端 | Preact、Vite、PWA（Service Worker 预缓存）、Web Audio、Vibration API、IndexedDB、`SpeechRecognition`（可选） | 静态托管即可运行；无服务端代码 |
+| OCR | Tesseract.js 7.0.0（worker + WASM，本地 `public/ocr` 资源） | `eng 4.0.0_fast` + `chi_sim 4.0.0_fast`（默认，5 个文件约 9.7 MB；`CHARTEAR_CHI_SIM_MODEL=best` 可切高精度包） |
+| 几何 | 自写 Canvas 像素分析（未引 OpenCV） | 柱：饱和度分割 + 连通域；折线：圆点检测 + 局部厚度抗糊 + RDP；饼：连通域合并扇区；倾斜：剪切投影方差 |
+| 核验 | 自写规则引擎（`@chartear/verify`） | 8 条规则 + 冲突话术 + 置信度聚合，不修改数值本身 |
+| 可选 VLM | `@huggingface/transformers` 3.8.1（CDN ESM 动态加载）+ `SmolVLM-500M-Instruct` q4 / WebGPU | 懒加载、单次推理 20 秒超时、失败静默回退 Tier 0 |
+| 评测 | Vitest、playwright-core（无头 Chromium）、自写夹具页 `apps/web/bench.html` | 300 例合成集（含四类注入故障）+ 60 例降质集；报告与快照可离线复算 |
+
+## 4. 做到哪一步
+
+当前版本 `1.0.0-alpha.5`。三类图（柱状图 / 折线图 / 饼图）在 **Tier 0（不上大模型）** 下已走通：上传或示例图 → 几何 + 中文 OCR → Chart-IR → 核验 → 语音播报 → 探索 → 规则问答，并在桌面 Chromium 上通过浏览器端到端测试（PWA 与离线包两种形态）。
+
+| 实测项（2026-12-28，`chi_sim 4.0.0_fast`） | 结果 |
+| --- | --- |
+| 300 例合成集（`pnpm bench:real`，含 60 张四类注入故障） | 分类 100.0%、结构 99.7%、数值误差中位 0.0% / P90 0.0%、冲突召回 100.0%、误报 0.0%、问答 99.7%；单例中位 366 ms / P90 412 ms；1 例未通过（`pie-025` 标签「市场」读成「市」） |
+| 60 例降质集（`pnpm bench:degraded`，模糊/旋转/JPEG/低清/反光/偏色各 10 张） | 分类 100.0%、结构 98.3%、数值误差中位 0.0% / P90 5.6%、问答 98.3%、误报 15.0%；单例中位 456 ms / P90 624 ms；13 例未通过（均为模糊/低清小字的 OCR 误读） |
+| 单元测试 | 20 个文件 94 条通过（其中核验包 10 条） |
+| 浏览器 E2E | `pnpm e2e`（PWA）与 `pnpm e2e:offline`（离线包）通过：三张示例图、规则问答、核验；非预期外网请求 0、页面异常 0 |
+| 构建产物 | PWA 首屏 JS 214.98 kB（gzip 73.10 kB）；单文件 222.46 kB（gzip 75.42 kB）；完整离线包 11 个文件 10.31 MB（zip 10.32 MB） |
+| CI（`.github/workflows/ci.yml`） | 格式、lint、类型、单测、构建、单文件、离线包、两条 E2E、`bench:real`/`bench:degraded` 各 3 例冒烟、两份快照离线复算 |
+| Tier 1 VLM | 有头 Chrome（macOS，Apple Metal-3 WebGPU）实测：加载 18.45 s、单次推理 3.25 s 完成，但通用提示词下输出未解析出 JSON（返回空读数）；无头环境仍会卡住并由 20 秒超时回退；**不参与主流程与自检** |
+
+**还没有做到的**：真实手机翻拍与相机照片（目前是合成退化集）、降质集误报 15.0% 未达 ≤10% 目标、13/60 未通过、Tier 1 输出不可用、真实视障用户测试、读屏软件全流程验收（VoiceOver / TalkBack）、Safari/Firefox 与移动端。
+
+## 5. 关键文件与目录（方便人工核对）
+
+| 路径 | 作用 | 现状 |
+| --- | --- | --- |
+| `apps/web/` | 产品前端（Preact + Vite）：四模式页签、教程、历史、设置、导出 | 可运行；`pnpm dev` / `pnpm build` / <https://ntars.github.io/chartear/> |
+| `apps/web/src/pipeline.ts` | 浏览器端总入口 `analyzeChart`：纠偏 → 三路提取 → 融合 → 核验 → 问答 | 已实现；评测夹具与 E2E 都走它 |
+| `apps/web/src/deskew.ts` | 倾斜估计（剪切投影方差）与纠偏位图 | 已实现；单测 3 条（`deskew.test.ts`） |
+| `apps/web/src/ui/VerifyPanel.tsx` | 「核验」页签：置信度、摘要、冲突列表（可听）、8 条规则明细、逐点表 | 已实现 |
+| `apps/web/src/verify/index.ts` | 核验摘要句 | 已实现 |
+| `packages/verify/src/index.ts` | 规则引擎：8 条规则、冲突话术、置信度聚合 | 已实现；单测 10 条（`packages/verify/test/`） |
+| `packages/ir/src/schema.ts` / `fuse.ts` | Chart-IR v0.1 契约与三路融合（含刻度一致集、饼图匹配） | 已实现；单测 7 条（schema） |
+| `packages/extract-geo/src/index.ts` | 几何提取：柱/折线/饼图 + 刻度 | 已实现 |
+| `packages/extract-ocr/src/index.ts` | Tesseract.js 双遍 OCR、漂白、合并、条件反锐化 | 已实现 |
+| `packages/extract-vlm/src/index.ts` | WebGPU VLM 懒加载与可插拔后端契约 | 加载/推理已通，输出未解析成 JSON |
+| `packages/narrate/`、`packages/media/`、`packages/bench/` | 播报模板、探索映射、数据集与指标 | 已实现 |
+| `packages/bench/src/synthetic.ts` / `degraded.ts` | 300 例合成集（四类故障）与 60 例降质集生成器 | 已实现 |
+| `packages/bench/datasets/synthetic-300/cases.json`、`degraded-60/cases.json` | 两份评测快照（金标/预测/问答/耗时） | 可离线复算 |
+| `docs/bench.md`、`docs/bench-degraded.md` | 真实管线评测报告（含失败分类与已知缺陷） | 已生成 |
+| `docs/handbook.md` | 开发总纲（v0.5）：产品定义、Chart-IR、核验规则、评测、排期 | 已同步 |
+| `docs/adr/0001`–`0004` | 架构决策：零服务器、Tier 0 不依赖大模型、monorepo、降质鲁棒性与离线包 | 已记录 |
+| `scripts/bench-real.ts` | 无头 Chromium 驱动真实管线：`bench:real` / `bench:degraded` | 已实现 |
+| `scripts/e2e.ts`、`scripts/package-offline.ts`、`scripts/fetch-ocr-assets.mjs` | 浏览器 E2E、离线包打包、OCR 资源准备 | 已实现 |
+| `.github/workflows/ci.yml`、`deploy-pages.yml` | CI 门禁与 GitHub Pages 自动部署 | 已运行通过 |
+
+## 6. 系统自检（检查点 3 重点）
+
+设计原则：**不猜、不圆场、冲突明说**。核验层只判断多路证据是否一致，不改写数值本身；报告页原文写明「这是系统自检，不是事实认定」。每条冲突都有两张话术：`messageToUser` 给用户听（不出现 OCR/VLM/IR 等术语），`resolution` 给陪跑者/开发者看；两者都进入界面与导出 HTML。
+
+### 6.1 已经实现并验证到哪一步
+
+| 规则 id | 实际判据（以 `packages/verify/src/index.ts` 为准） | 状态 |
+| --- | --- | --- |
+| `axis_linear` | 柱/折线且刻度已标定：刻度像素—数值回归 R² ≥ 0.98，或像素间距 CV ≤ 3%；不满足报 `tick_irregular`（warn）；饼图不适用 | 已实现 |
+| `value_agree` | 几何值 vs 图上标签：柱相对误差 > 5%、折线 > 8%、饼 > 5 个百分点报 `value_mismatch`（fail）；话术说明「按坐标轴/折线位置/扇形角度量出来是 X，我更相信它」；融合阶段该点置信度已置 0.425（×0.5） | 已实现 |
+| `data_label_agree` | 误差介于软阈值（2% / 2 个百分点）与硬阈值之间报 `ocr_lowconf`（warn），采信几何值，不阻断 | 已实现 |
+| `stacked_sum` | 规划为堆叠柱各段之和 = 标注总值（±5%） | **仅占位**：v0.1 不解析堆叠图，恒记「非堆叠图，不适用」并通过 |
+| `pie_total` | 饼图：有全部百分比图注时核对图注之和，否则核对角度之和，允许 100 ± 2 个百分点；超差报 `pie_sum`（fail） | 已实现 |
+| `monotonic_time` | `xAxis.kind === "time"` 时检查刻度值严格递增；否则不适用；不递增报 `tick_irregular`（warn） | 已实现（仅年份型时间轴） |
+| `point_count` | 规划为 series 点数 = 柱数/折点数 | **部分实现**：当前只检查点数 > 0（系列数与点数写进检查明细），未与几何目标数交叉比对 |
+| `no_calibration` | 柱/折线未标定报 `no_calibration`（warn），整体置信度上限 0.45，提示「只能做相对比较，建议换更清晰的图」；饼图不适用 | 已实现 |
+
+补充：
+- **仅 VLM 读数的点**（`source === "vlm"`）单独列为 `vlm_only` 冲突，只作参考，不覆盖几何/标签；当前 VLM 输出尚不可用，该分支主要由单测覆盖。
+- **置信度聚合**：`overall = 1 − Π(1 − conf_i)`，上限 0.95；`typeConfidence < 0.8` 再乘 0.9；`no_calibration` 时封顶 0.45。状态：出现 `value_mismatch` / `sum_mismatch` / `pie_sum` 判 fail，其他冲突判 warn，否则 pass。
+- **界面与导出**：核验页签展示整体置信度与用语档位（「很有把握 / 大致可靠 / 把握不大 / 只作参考，建议换图」）、一句话摘要（「各点读数一致，没有发现冲突」或「这张图有 N 处不确定，建议听核验详情」）、可点击朗读的冲突列表、8 条规则明细、逐点表（数值/置信度/来源/标记）；可导出 Chart-IR JSON 与单文件 HTML 报告。
+- **验证证据**：300 例合成集含 60 张四类注入故障（`label_mismatch`、`no_calibration`、`pie_sum`、`pie_transfer`），冲突检出召回 100.0%、误报 0.0%；60 例降质集（无注入故障）误报 15.0%（9 张正常图被报冲突）、13/60 未通过，失败主因是模糊/低清小字被 OCR 误读后被核验如实报冲突——说明自检在结构性冲突上有效，在退化输入上偏保守、误报高于 ≤10% 目标。核验包 10 条单测覆盖 pass、标签冲突、未标定封顶、折线 2%–8% 软冲突、饼图合计、饼图方向冲突、VLM 点等。
+
+### 6.2 尚未实现、目前还只是设想
+
+| 设想 | 现状 | 为什么重要 |
+| --- | --- | --- |
+| 堆叠柱/堆叠图分段求和核验 | `stacked_sum` 恒不适用 | 教材与报告中堆叠图常见 |
+| 点数与几何柱数/折点数严格比对 | `point_count` 仅检查非空 | 漏检/多检一个点也是错 |
+| 双轴图检测与降权 | 未做；仅有 `typeConfidence < 0.8` 乘 0.9 | 双轴图读错轴会系统性偏差 |
+| 刻度不规则后自动按 log/时间轴重标定 | 只报 `tick_irregular` 并保留几何读数 | 对数轴图表目前无法正确读数 |
+| 冲突逐点图上高亮与「三路芯片」 | 手册 §14.3 的设想；当前是逐点表 + 冲突列表，画布不高亮冲突点 | 陪跑者与低视力用户定位更快 |
+| VLM 读数参与交叉核验 | VLM 输出尚未解析成 JSON；目前只作 `vlm_only` 参考点 | 三路证据变四路前需先让 VLM 输出可靠 |
+| 阈值自校准 / 按退化程度调整 | 现为固定阈值（柱 5%、折线 8%、饼 5 个百分点、软 2%） | 降质集 15% 误报的一部分源于阈值与 OCR 误读叠加 |
+| 标签/刻度二次定向复核 | 只有模糊图整体反锐化（阈值 5.5，amount 0.55） | 直接针对 13 例未通过的主因 |
+| 真实视障用户对「更信谁、为什么」话术的理解度测试 | 未开始 | 话术是设计假设，需要真人验证 |
+
+### 6.3 下一步打算验证什么（按优先级）
+
+| 验证项 | 方法 | 判据 | 计划 |
+| --- | --- | --- | --- |
+| 降质集误报收敛 | 针对误读的标签/刻度做定向二次复核；只对低置信或存疑项触发 | 降质集误报 ≤ 10%、未通过 ≤ 5 例 | 2026-12-29 起两周 |
+| 真实手机翻拍样本 | 收集 20–30 张真实手机拍照/扫描件（含透视、反光、阴影），建独立样本集并跑真实管线 | 与降质集分开报告，不混口径 | 2027-01 第 1 周 |
+| 核验规则补强 | 实现 `point_count` 与几何目标数比对；补 `stacked_sum` 或明确标为不支持；`axis_linear` 未标定分支与对数轴判断 | 新增单测覆盖，合成集召回不降、误报不升 | 2027-01 第 1 周 |
+| 双轴与图型不确定 | 检测双纵轴并降权或提示 | 遇到双轴图不给出误导性读数 | 2027-01 第 2 周 |
+| 视障用户试用 | 邀请 2–3 位视障读者远程试用，记录探索、提问、听冲突话术的理解情况 | 至少 2 份可引用记录；修正明显听不懂的话术 | 2027-01 第 2 周 |
+| Tier 1 提示词与输出解析 | 按 SmolVLM 对话模板约束 JSON 输出，有头硬件 WebGPU 重测 | 能解析出非空读数再谈接入自检；否则保持回退 | 2027-01 第 2 周 |
+| 读屏与多浏览器 | VoiceOver（macOS/iOS）走一遍主流程；Safari/Firefox 冒烟 | 主流程无阻断；记录差异 | 2027-01 第 3 周 |
+
+> 「计划」是排期，不代表已完成；完成后会写入当周周报与对应版本 CHANGELOG。
+
+## 7. 现在就能跑通（人工核对用）
+
+```bash
+corepack enable && pnpm install
+pnpm fetch:ocr        # 下载 eng + chi_sim 4.0.0_fast 到 apps/web/public/ocr（约 9.7 MB）
+pnpm test             # 20 个文件 94 条测试通过
+pnpm build            # PWA 构建（apps/web/dist）
+pnpm e2e              # 无头 Chromium：三张示例图、规则问答、核验、拦截外网
+pnpm package:offline  # 产出 apps/web/dist-offline/ 与 dist-offline.zip（11 文件 10.31 MB）
+pnpm e2e:offline      # 无头 Chromium 验证离线包
+pnpm bench:real       # 无头 Chromium 跑 300 例合成集，写 docs/bench.md（约 37 s）
+pnpm bench:degraded   # 无头 Chromium 跑 60 例降质集，写 docs/bench-degraded.md（约 10 s）
+```
+
+在线直接体验：<https://ntars.github.io/chartear/>（打开后点「示例柱状图 / 示例折线图 / 示例饼图」，再切到「核验」页签看自检结果与冲突话术）。
+
+## 8. 边界与诚实声明
+
+- 只支持柱状图、折线图、饼图三类；地图、流程图、公式、工程图、三维图不在范围，会明确提示不支持。
+- 只在桌面 Chromium（无头 PWA + 离线包 E2E）与有头 Chrome（macOS 硬件 WebGPU 探针）上实测；Safari、Firefox、移动端与读屏软件全流程未验证。
+- 未在真实手机翻拍/相机照片上验证；降质集为合成 SVG 栅格化后叠加六种退化。
+- 核验只说明「多路证据是否一致」，不判断图表本身对错，不构成审计、医疗或财务结论。
+- 全部识别、核验与语音在本机浏览器完成，不上传图片、无服务器、无账号；语音听写使用浏览器 `SpeechRecognition`（部分实现会把录音发往厂商服务），不点语音输入即不申请麦克风。
+- 当前版本为预发布 `1.0.0-alpha.5`，接口与数值仍可能调整。
+
+## 9. 进度与变更
+
+- 每周进度记录：[docs/weekly/](./docs/weekly/)（含本周记录与模板）
+- 版本变更：[CHANGELOG.md](./CHANGELOG.md)
+- 开发总纲：[docs/handbook.md](./docs/handbook.md)
+- 评测报告：[docs/bench.md](./docs/bench.md)（合成集）、[docs/bench-degraded.md](./docs/bench-degraded.md)（降质集）
+- 架构决策：[docs/adr/](./docs/adr/)
