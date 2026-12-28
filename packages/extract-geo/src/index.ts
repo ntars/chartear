@@ -50,6 +50,8 @@ export interface GeoResult {
   axisPixels: GeoTickPixel[];
   /** 饼图几何（仅 chartType === "pie" 时给出）。 */
   pie?: GeoPie;
+  /** 柱状图：柱身上方紧贴另一段同宽实心块（堆叠柱），仅读到最底一段。 */
+  stacked?: boolean;
 }
 
 interface Component {
@@ -112,7 +114,11 @@ function labelComponents(mask: Uint8Array, width: number, height: number): Label
   return { comps, labels };
 }
 
-function pickBars(comps: Component[], width: number, height: number): GeoBar[] {
+function pickBars(
+  comps: Component[],
+  width: number,
+  height: number,
+): { bars: GeoBar[]; stacked: boolean } {
   // 实心块：填充率高、宽高达到最小柱尺寸、不贴边
   const solids = comps.filter((c) => {
     const cw = c.x1 - c.x0 + 1;
@@ -122,7 +128,7 @@ function pickBars(comps: Component[], width: number, height: number): GeoBar[] {
     if (c.x0 <= 0 || c.y0 <= 0 || c.x1 >= width - 1 || c.y1 >= height - 1) return false;
     return ch >= cw * 0.5;
   });
-  if (solids.length < 2) return [];
+  if (solids.length < 2) return { bars: [], stacked: false };
 
   // 按底边分组（容差 5px），取成员最多的一组为同一系列柱
   const sorted = [...solids].sort((a, b) => a.y1 - b.y1);
@@ -138,11 +144,69 @@ function pickBars(comps: Component[], width: number, height: number): GeoBar[] {
     }
     clusters.push([c]);
   }
-  const best = clusters.sort((a, b) => b.length - a.length)[0] ?? [];
-  if (best.length < 2) return [];
-  return best
-    .map((c) => ({ x0: c.x0, x1: c.x1 + 1, yTop: c.y0, yBottom: c.y1 + 1 }))
-    .sort((a, b) => a.x0 - b.x0);
+  // 同成员数时取底边最靠下的一组：堆叠柱各段成簇数量相同，真正的基线簇在下方
+  const meanBottom = (list: Component[]) => list.reduce((s, m) => s + m.y1, 0) / list.length;
+  const best =
+    clusters.sort((a, b) => b.length - a.length || meanBottom(b) - meanBottom(a))[0] ?? [];
+  if (best.length < 2) return { bars: [], stacked: false };
+  // 堆叠柱：底段同底线成柱簇，上方各段与底段同 x 范围、紧贴在底段顶边之上（是另一个实心块）
+  const bestIds = new Set(best.map((c) => c.id));
+  let stackedCount = 0;
+  for (const c of best) {
+    const cw = c.x1 - c.x0 + 1;
+    const hasUpper = solids.some((s) => {
+      if (s.id === c.id || bestIds.has(s.id)) return false;
+      const overlap = Math.min(c.x1, s.x1) - Math.max(c.x0, s.x0) + 1;
+      if (overlap < cw * 0.65) return false;
+      // 上方段的底边 s.y1 应紧贴底段顶边 c.y0（允许 0–8px 缝隙/描边）
+      const gap = c.y0 - s.y1;
+      return gap >= -2 && gap <= 8;
+    });
+    if (hasUpper) stackedCount += 1;
+  }
+  const stacked = stackedCount >= Math.max(2, Math.ceil(best.length * 0.5));
+  return {
+    bars: best
+      .map((c) => ({ x0: c.x0, x1: c.x1 + 1, yTop: c.y0, yBottom: c.y1 + 1 }))
+      .sort((a, b) => a.x0 - b.x0),
+    stacked,
+  };
+}
+
+/**
+ * 通过柱身中轴的颜色分层识别堆叠柱：同一根柱从顶到底出现两段以上明显不同的颜色，
+ * 每段高度至少占柱高 12% 且 ≥4px，视为堆叠分段（各段常紧贴被饱和度掩膜并成一个连通域）。
+ */
+function detectStackedByColor(
+  bars: GeoBar[],
+  data: Uint8ClampedArray | Uint8Array,
+  width: number,
+): boolean {
+  let stackedCount = 0;
+  for (const bar of bars) {
+    const height = bar.yBottom - bar.yTop;
+    if (height < 24) continue;
+    const cx = Math.min(width - 1, Math.max(0, Math.round((bar.x0 + bar.x1 - 1) / 2)));
+    const minRun = Math.max(4, Math.floor(height * 0.12));
+    let runs = 0;
+    let ref: [number, number, number] | null = null;
+    let runStart = bar.yTop;
+    const flush = (endY: number): void => {
+      if (ref && endY - runStart >= minRun) runs += 1;
+    };
+    for (let y = bar.yTop; y < bar.yBottom; y += 1) {
+      const o = (y * width + cx) * 4;
+      const c: [number, number, number] = [data[o] ?? 255, data[o + 1] ?? 255, data[o + 2] ?? 255];
+      if (!ref || Math.hypot(c[0] - ref[0], c[1] - ref[1], c[2] - ref[2]) > 60) {
+        flush(y);
+        ref = c;
+        runStart = y;
+      }
+    }
+    flush(bar.yBottom);
+    if (runs >= 2) stackedCount += 1;
+  }
+  return stackedCount >= Math.max(2, Math.ceil(bars.length * 0.5));
 }
 
 /** Ramer–Douglas–Peucker 折线简化：保留端点与拐点。 */
@@ -769,11 +833,12 @@ export function analyzePixels(
   }
 
   // 2) 柱状图
-  let bars = pickBars(satLabeled.comps, width, height);
-  if (bars.length < 2) {
+  let picked = pickBars(satLabeled.comps, width, height);
+  if (picked.bars.length < 2) {
     const darkLabeled = labelComponents(darkMask, width, height);
-    bars = pickBars(darkLabeled.comps, width, height);
+    picked = pickBars(darkLabeled.comps, width, height);
   }
+  const bars = picked.bars;
   if (bars.length >= 2) {
     const plotX0 = Math.min(...bars.map((b) => b.x0));
     const plotX1 = Math.max(...bars.map((b) => b.x1));
@@ -788,6 +853,7 @@ export function analyzePixels(
       points: [],
       slices: [],
       axisPixels: [],
+      ...(picked.stacked || detectStackedByColor(bars, data, width) ? { stacked: true } : {}),
     };
   }
 

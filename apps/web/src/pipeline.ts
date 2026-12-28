@@ -1,11 +1,14 @@
 import {
+  axisTicksSuspicious,
   fuseBarChart,
   fuseLineChart,
   fusePieChart,
   parseChartIR,
+  rebuildTickModel,
   type ChartIR,
   type FuseOcrItem,
   type TextField,
+  type TickCandidateGroup,
 } from "@chartear/ir";
 import { extractGeometry } from "@chartear/extract-geo";
 import {
@@ -13,6 +16,7 @@ import {
   parseNumberText,
   recognizeCropCandidates,
   recognizeRegion,
+  recognizeTextCropCandidates,
   runOcr,
   type CropOcrResult,
   type OcrBox,
@@ -42,6 +46,11 @@ export interface AnalyzeOptions {
   signal?: AbortSignal;
   /** OCR 语言包，默认由 extract-ocr 决定（eng+chi_sim，缺中文时回退 eng）。 */
   lang?: string;
+  /**
+   * 评测消融用：false 时关闭核验层（跳过核验驱动的复核，也不产出冲突报告与降权），
+   * 仅输出融合结果；默认 true，产品路径不要传 false。
+   */
+  verification?: boolean;
 }
 
 export type ChartReadErrorCode = "not-chart" | "unsupported" | "aborted" | "ocr";
@@ -175,6 +184,7 @@ async function analyzeBitmap(bitmap: ImageBitmap, options: AnalyzeOptions): Prom
           imageHeight: geo.imageHeight,
           bars: geo.bars,
           plotBox: geo.plotBox,
+          ...(geo.stacked ? { stacked: true } : {}),
         },
         ocr: observed,
       });
@@ -189,6 +199,10 @@ async function analyzeBitmap(bitmap: ImageBitmap, options: AnalyzeOptions): Prom
    * 避免整页 OCR 只框住半个数字）。复核读数与几何一致（硬阈值内）则采信，否则取最高置信读数。
    * 复核仍与几何不一致（真实错标）时保留冲突，不洗掉故障。
    */
+  const ocrOptions = {
+    assetBase: options.assetBase,
+    ...(options.lang ? { lang: options.lang } : {}),
+  };
   const recheckDisputedLabels = async (ir: ChartIR): Promise<boolean> => {
     const points = ir.series[0]?.points ?? [];
     const disputed = points.filter(
@@ -206,10 +220,6 @@ async function analyzeBitmap(bitmap: ImageBitmap, options: AnalyzeOptions): Prom
         Math.abs(value - geoValue) / Math.max(Math.abs(value), Math.abs(geoValue), 1e-6) <=
         tolerance
       );
-    };
-    const ocrOptions = {
-      assetBase: options.assetBase,
-      ...(options.lang ? { lang: options.lang } : {}),
     };
     let changed = false;
     for (const point of disputed) {
@@ -273,7 +283,10 @@ async function analyzeBitmap(bitmap: ImageBitmap, options: AnalyzeOptions): Prom
           // 单次复核失败不阻断整体识别
         }
       };
-      if (bestIndex >= 0 && bestDist <= 140) {
+      // 饼图点的像素是扇区内的锚点，而图上百分比标签在图例列（距离可达数百像素），
+      // 不能沿用柱/折线的 140px 限制，否则饼图百分比争议永远复核不到
+      const distLimit = geo.chartType === "pie" ? Infinity : 140;
+      if (bestIndex >= 0 && bestDist <= distLimit) {
         const item = observed[bestIndex];
         if (item) await tryCrop(item.bbox);
       }
@@ -285,16 +298,19 @@ async function analyzeBitmap(bitmap: ImageBitmap, options: AnalyzeOptions): Prom
       const agreeing = crops
         .filter((crop) => agreesWithGeometry(crop.value, point.value))
         .sort((a, b) => b.confidence - a.confidence);
-      const chosen =
-        agreeing[0] ??
-        [...crops]
-          .sort((a, b) => b.confidence - a.confidence)
-          .find((crop) => {
-            const item = bestIndex >= 0 ? observed[bestIndex] : undefined;
-            return !item || crop.value !== item.value || crop.text !== item.text;
-          });
-      if (!chosen || chosen.value === null) continue;
       const item = bestIndex >= 0 ? observed[bestIndex] : undefined;
+      // 无与几何一致的读数时，只在替代读数明显更可信时才替换；
+      // 若整页读数本身已是最高置信候选（如真实错标的「43%」(0.93)），
+      // 不能降级采用低置信的第二候选（「438%」(0.70)），否则会把真实故障洗成噪声
+      const fallback = [...crops]
+        .sort((a, b) => b.confidence - a.confidence)
+        .find(
+          (crop) =>
+            (!item || crop.value !== item.value || crop.text !== item.text) &&
+            (!item || crop.confidence > item.confidence),
+        );
+      const chosen = agreeing[0] ?? fallback;
+      if (!chosen || chosen.value === null) continue;
       if (item) {
         if (chosen.value === item.value && chosen.text === item.text) continue;
         observed[bestIndex] = {
@@ -325,9 +341,176 @@ async function analyzeBitmap(bitmap: ImageBitmap, options: AnalyzeOptions): Prom
     return changed;
   };
 
+  /**
+   * 饼图图例名称定向复核：整页 OCR 偶发把低清小字中文名称读成乱码拉丁短词（生产 → wt）
+   * 或截断成单个汉字（市场 → 市），而占比数值来自几何角度、核验不会报错。
+   * ① 不含汉字、含小写字母的短名称：裁剪放大再识别，读出汉字名称且置信度足够才替换，英文图例不受影响；
+   * ② 单个汉字名称：裁剪后读出以原字开头、更长的纯汉字名称（如 市 → 市场）且置信度足够才补全。
+   */
+  const recheckPieLabels = async (ir: ChartIR): Promise<boolean> => {
+    if (geo.chartType !== "pie" || !geo.pie) return false;
+    const points = ir.series[0]?.points ?? [];
+    let changed = false;
+    for (const point of points) {
+      const label = point.label;
+      if (!label) continue;
+      const hasCjk = /[\u3400-\u9fff]/.test(label);
+      const latinGarbled = !hasCjk && /[a-z]/.test(label) && label.length <= 3;
+      const truncatedCjk = hasCjk && Array.from(label).length === 1;
+      if (!latinGarbled && !truncatedCjk) continue;
+      const candidates = observed
+        .filter((item) => item.text === label && item.bbox.x > geo.pie!.cx)
+        .sort((a, b) => b.bbox.x - a.bbox.x);
+      const item = candidates[0];
+      if (!item) continue;
+      try {
+        const results = await recognizeTextCropCandidates(bitmap, item.bbox, ocrOptions);
+        const best = results.find((result) => {
+          if (!/^[\u3400-\u9fff]+$/.test(result.text)) return false;
+          if (latinGarbled) return result.confidence >= 0.6;
+          return (
+            result.text.startsWith(label) &&
+            result.text.length > label.length &&
+            result.confidence >= 0.7
+          );
+        });
+        if (!best) continue;
+        const index = observed.indexOf(item);
+        if (index < 0) continue;
+        observed[index] = {
+          ...item,
+          text: best.text,
+          value: parseNumberText(best.text),
+          confidence: Math.max(item.confidence, best.confidence),
+        };
+        changed = true;
+      } catch {
+        // 单次复核失败不阻断整体识别
+      }
+    }
+    return changed;
+  };
+
+  /**
+   * 纵轴刻度模型重建：低清/模糊图上整页 OCR 常把刻度读错（100→109、80→a)、40→4、20→2），
+   * 而两个错读数也可能拼出 R²=1 的标定直线，核验发现不了。
+   * 当标定可疑（刻度 <3 个、间隔不均、读数非圆整）时，对刻度列每个位置做裁剪多候选复核，
+   * 用「等差 + 圆整步长」先验搜索最受支持的刻度模型；命中明显时把各位置归一为模型读数再融合。
+   */
+  const recheckAxisTicks = async (ir: ChartIR): Promise<boolean> => {
+    if (geo.chartType === "pie" || !geo.plotBox) return false;
+    const yAxis = ir.yAxis;
+    if (!yAxis?.calibrated || !axisTicksSuspicious(yAxis.ticks)) return false;
+    const box = geo.plotBox;
+    const regionTop = Math.max(0, box.y - 90);
+    const regionBottom = Math.min(geo.imageHeight, box.y + box.height + 90);
+    const inColumn = observed.filter((item) => {
+      const cx = item.bbox.x + item.bbox.width / 2;
+      const cy = item.bbox.y + item.bbox.height / 2;
+      return (
+        item.bbox.width <= 80 &&
+        item.bbox.height <= 26 &&
+        cx < box.x &&
+        cy >= regionTop &&
+        cy <= regionBottom
+      );
+    });
+    const numeric = inColumn.filter((item) => item.value !== null);
+    if (numeric.length < 2) return false;
+    const cols = numeric.map((item) => item.bbox.x + item.bbox.width / 2).sort((a, b) => a - b);
+    const colX = cols[Math.floor(cols.length / 2)] ?? 0;
+
+    interface TickGroup {
+      cy: number;
+      items: FuseOcrItem[];
+      numeric: boolean;
+    }
+    const groups: TickGroup[] = [];
+    for (const item of numeric) {
+      const cy = item.bbox.y + item.bbox.height / 2;
+      let group = groups.find((g) => Math.abs(g.cy - cy) <= 6);
+      if (group) {
+        group.items.push(item);
+        group.cy =
+          group.items.reduce((s, i) => s + i.bbox.y + i.bbox.height / 2, 0) / group.items.length;
+      } else {
+        group = { cy, items: [item], numeric: true };
+        groups.push(group);
+      }
+    }
+    // 整页读成乱码的刻度（如 a)：无数值但位置在刻度列上、与数值刻度错开）也加入为「空值位置」
+    for (const item of inColumn) {
+      if (item.value !== null) continue;
+      const cx = item.bbox.x + item.bbox.width / 2;
+      if (Math.abs(cx - colX) > 15) continue;
+      const cy = item.bbox.y + item.bbox.height / 2;
+      if (groups.some((g) => Math.abs(g.cy - cy) <= 8)) continue;
+      groups.push({ cy, items: [item], numeric: false });
+    }
+    groups.sort((a, b) => a.cy - b.cy);
+    if (groups.length < 2) return false;
+
+    const inputs: TickCandidateGroup[] = [];
+    for (const group of groups) {
+      const rawValues = group.items
+        .map((item) => item.value)
+        .filter((v): v is number => v !== null);
+      let cropValues: number[] = [];
+      if (group.numeric) {
+        const rep = [...group.items].sort((a, b) => b.confidence - a.confidence)[0];
+        if (rep) {
+          try {
+            const results = await recognizeCropCandidates(bitmap, rep.bbox, ocrOptions);
+            cropValues = results
+              .filter((result) => result.value !== null && result.confidence >= 0.4)
+              .map((result) => result.value as number);
+          } catch {
+            // 单次复核失败不阻断整体识别
+          }
+        }
+      }
+      inputs.push({ pixel: group.cy, rawValues, cropValues });
+    }
+    const model = rebuildTickModel(inputs);
+    if (!model) return false;
+
+    let changed = false;
+    const removed = new Set<FuseOcrItem>();
+    groups.forEach((group, k) => {
+      const value = model.values[k];
+      if (value === undefined) return;
+      const anchor = group.items[0];
+      if (!anchor) return;
+      const text = String(value);
+      if (anchor.value !== value || anchor.text !== text) {
+        anchor.text = text;
+        anchor.value = value;
+        anchor.confidence = Math.max(anchor.confidence, 0.85);
+        changed = true;
+      }
+      for (const other of group.items.slice(1)) removed.add(other);
+    });
+    if (removed.size > 0) {
+      const kept = observed.filter((item) => !removed.has(item));
+      observed.length = 0;
+      observed.push(...kept);
+      changed = true;
+    }
+    return changed;
+  };
+
   let fused = fuseObserved();
-  if (await recheckDisputedLabels(fused)) fused = fuseObserved();
-  const report = verify(fused);
+  const withVerification = options.verification !== false;
+  if (withVerification) {
+    let rechecked = await recheckPieLabels(fused);
+    if (await recheckDisputedLabels(fused)) rechecked = true;
+    if (await recheckAxisTicks(fused)) rechecked = true;
+    if (rechecked) fused = fuseObserved();
+  }
+  // 无核验层（对照实验基线）：不跑 verify、不出冲突；置信度占位 0.95 不代表校准结果。
+  const report = withVerification
+    ? verify(fused)
+    : { status: "pass" as const, checks: [], conflicts: [], overallConfidence: 0.95 };
   const ir = parseChartIR({ ...fused, verification: report });
   const tEnd = performance.now();
 

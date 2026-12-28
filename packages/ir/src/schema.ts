@@ -64,6 +64,8 @@ export const ConflictKindSchema = z.enum([
   "ocr_lowconf",
   "no_calibration",
   "vlm_only",
+  "dual_axis",
+  "stacked_chart",
 ]);
 
 export const ConflictSchema = z.strictObject({

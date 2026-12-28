@@ -27,6 +27,8 @@ export interface BenchCaseRunResult {
   answered: string | null;
   /** 核验状态：pass / warn / fail；未产出 IR 时为 null。 */
   verification: string | null;
+  /** 整体置信度（0–0.95）；未产出 IR 时为 null。 */
+  confidence: number | null;
   /** 核验冲突明细（调试与 --verbose 用）。 */
   conflicts?: BenchConflictDto[];
   /** 失败阶段或原因（ok=false 时）。 */
@@ -40,6 +42,7 @@ declare global {
       svg: string,
       question: string,
       degradation?: string,
+      options?: { verification?: boolean },
     ) => Promise<BenchCaseRunResult>;
   }
 }
@@ -129,6 +132,7 @@ async function runCase(
   svg: string,
   question: string,
   degradation?: string,
+  options?: { verification?: boolean },
 ): Promise<BenchCaseRunResult> {
   const t0 = performance.now();
   try {
@@ -138,7 +142,10 @@ async function runCase(
       bitmap.close();
       bitmap = degraded;
     }
-    const { ir } = await analyzeChart(bitmap, { assetBase: "/ocr" });
+    const { ir } = await analyzeChart(bitmap, {
+      assetBase: "/ocr",
+      ...(options?.verification === false ? { verification: false } : {}),
+    });
     bitmap.close();
     const points = (ir.series[0]?.points ?? []).map((p) => ({
       label: p.label ?? null,
@@ -149,6 +156,7 @@ async function runCase(
       ok: true,
       ms,
       verification: ir.verification.status,
+      confidence: ir.verification.overallConfidence,
       conflicts: ir.verification.conflicts.map((conflict) => ({
         kind: conflict.kind,
         ...(conflict.target.pointIndex !== undefined
@@ -166,7 +174,15 @@ async function runCase(
   } catch (error) {
     const ms = Math.round(performance.now() - t0);
     const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-    return { ok: false, ms, prediction: null, answered: null, verification: null, error: message };
+    return {
+      ok: false,
+      ms,
+      prediction: null,
+      answered: null,
+      verification: null,
+      confidence: null,
+      error: message,
+    };
   }
 }
 

@@ -160,3 +160,58 @@ describe("@chartear/ir fuseBarChart 标签末位精度", () => {
     expect(points[1]!.value).toBe(50);
   });
 });
+
+describe("@chartear/ir 双轴检测与堆叠标注", () => {
+  const baseGeo = {
+    imageWidth: 500,
+    imageHeight: 400,
+    plotBox: null,
+    bars: [
+      { x0: 60, x1: 110, yTop: 130, yBottom: 330 },
+      { x0: 160, x1: 210, yTop: 180, yBottom: 330 },
+      { x0: 260, x1: 310, yTop: 80, yBottom: 330 },
+    ],
+  };
+  const baseOcr: FuseOcrItem[] = [
+    ocrItem("0", 0, 30, 330),
+    ocrItem("50", 50, 30, 80),
+    ocrItem("40", 40, 85, 114),
+    ocrItem("30", 30, 185, 164),
+    ocrItem("50", 50, 285, 64),
+    ocrItem("2020", 2020, 85, 350),
+    ocrItem("2021", 2021, 185, 350),
+    ocrItem("2022", 2022, 285, 350),
+  ];
+
+  it("绘图区右侧另有一列纵轴刻度数字 → unsupported 含 dual-axis", () => {
+    const ir = fuseBarChart({
+      imageHash: "sha256:dual",
+      geo: baseGeo,
+      ocr: [
+        ...baseOcr,
+        ocrItem("0", 0, 420, 330),
+        ocrItem("100", 100, 414, 200),
+        ocrItem("200", 200, 414, 70),
+      ],
+    });
+    expect(ir.unsupported).toContain("dual-axis");
+  });
+
+  it("右侧只有单个数字/纵向跨度不足 → 不误标 dual-axis", () => {
+    const ir = fuseBarChart({
+      imageHash: "sha256:single",
+      geo: baseGeo,
+      ocr: [...baseOcr, ocrItem("100", 100, 420, 200)],
+    });
+    expect(ir.unsupported ?? []).not.toContain("dual-axis");
+  });
+
+  it("几何标出 stacked → unsupported 含 stacked", () => {
+    const ir = fuseBarChart({
+      imageHash: "sha256:stacked",
+      geo: { ...baseGeo, stacked: true },
+      ocr: baseOcr,
+    });
+    expect(ir.unsupported).toEqual(["stacked"]);
+  });
+});

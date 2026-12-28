@@ -112,3 +112,35 @@ describe("@chartear/verify 规则补强（对数轴 / 点数一致）", () => {
     expect(report.status).toBe("fail");
   });
 });
+
+describe("@chartear/verify 双轴/堆叠明示与降权", () => {
+  it("标注 dual-axis → dual_axis 冲突、仅按左轴、整体置信度上限 0.6", () => {
+    const ir = makeIr({ unsupported: ["dual-axis"] });
+    const report = verify(ir);
+    expect(report.status).toBe("warn");
+    const conflict = report.conflicts.find((c) => c.kind === "dual_axis");
+    expect(conflict).toBeDefined();
+    expect(conflict?.messageToUser).toContain("左边这组刻度");
+    expect(report.overallConfidence).toBeLessThanOrEqual(0.6);
+    expect(report.checks).toHaveLength(8);
+  });
+
+  it("标注 dual-axis 但本已未标定 → 置信度仍按更低的 0.45 封顶", () => {
+    const ir = makeIr({ unsupported: ["dual-axis"] });
+    ir.yAxis = { kind: "linear", calibrated: false, ticks: [] };
+    const report = verify(ir);
+    expect(report.overallConfidence).toBeLessThanOrEqual(0.45);
+  });
+
+  it("标注 stacked → stacked_sum 不通过、stacked_chart 冲突、置信度上限 0.5", () => {
+    const ir = makeIr({ unsupported: ["stacked"] });
+    const report = verify(ir);
+    expect(report.status).toBe("warn");
+    expect(report.checks.find((c) => c.id === "stacked_sum")?.passed).toBe(false);
+    expect(report.checks.find((c) => c.id === "stacked_sum")?.detail).toContain("不拆分各段");
+    const conflict = report.conflicts.find((c) => c.kind === "stacked_chart");
+    expect(conflict).toBeDefined();
+    expect(conflict?.messageToUser).toContain("堆叠柱状图");
+    expect(report.overallConfidence).toBeLessThanOrEqual(0.5);
+  });
+});

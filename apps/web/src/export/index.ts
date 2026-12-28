@@ -38,6 +38,8 @@ const CONFLICT_KIND_LABEL: Record<string, string> = {
   ocr_lowconf: "图上标签轻微不一致",
   no_calibration: "刻度缺失",
   vlm_only: "仅模型估计",
+  dual_axis: "双轴图（只按左轴读）",
+  stacked_chart: "堆叠柱（只读底段）",
 };
 
 function escapeHtml(value: string): string {

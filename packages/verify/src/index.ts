@@ -237,8 +237,35 @@ export function verify(ir: ChartIR): VerificationReport {
   }
   pushCheck("data_label_agree", softFail === 0, `容差 2%；${softFail} 处标签轻微不一致`);
 
-  // 4. stacked_sum：v0.1 不解析堆叠柱（按单段柱读数），规则保留占位但不谎报通过
-  pushCheck("stacked_sum", true, "本版本不解析堆叠图（按单段柱读数），不适用");
+  // 4. stacked_sum：检测到堆叠柱 → 明确不通过（只读底段，无法核验堆叠总和）；否则规则不适用
+  const unsupported = new Set(ir.unsupported ?? []);
+  const hasStacked = !isPie && unsupported.has("stacked");
+  const hasDualAxis = !isPie && unsupported.has("dual-axis");
+  if (hasStacked) {
+    pushCheck(
+      "stacked_sum",
+      false,
+      "检测到堆叠柱：本版本不拆分各段，只按整柱/底段读值，不做堆叠总和核验",
+    );
+    conflicts.push({
+      target: { seriesId },
+      kind: "stacked_chart",
+      sources: [{ path: "unsupported", value: "stacked" }],
+      messageToUser: "这张图看起来是堆叠柱状图，我只能读出整根柱子的高度，各段分别是多少读不出来。",
+      resolution: "不拆分各段、不核验堆叠总和；整体置信度上限 0.5",
+    });
+  } else {
+    pushCheck("stacked_sum", true, "本版本不解析堆叠图（按单段柱读数），不适用");
+  }
+  if (hasDualAxis) {
+    conflicts.push({
+      target: { seriesId },
+      kind: "dual_axis",
+      sources: [{ path: "unsupported", value: "dual-axis" }],
+      messageToUser: "这张图左右两边都有刻度，我只按左边这组刻度读，右边那组数可能对不上。",
+      resolution: "仅按左轴标定；整体置信度上限 0.6",
+    });
+  }
 
   // 5. pie_total：扇区占比之和 100% ±2 个百分点（有图注时同时核对图注之和）
   if (!isPie) {
@@ -359,6 +386,8 @@ export function verify(ir: ChartIR): VerificationReport {
   let overall = Math.min(0.95, 1 - miss);
   if (ir.typeConfidence < 0.8) overall *= 0.9;
   if (hasNoCalibration) overall = Math.min(overall, 0.45);
+  if (hasDualAxis) overall = Math.min(overall, 0.6);
+  if (hasStacked) overall = Math.min(overall, 0.5);
 
   const failKinds = new Set(["value_mismatch", "sum_mismatch", "pie_sum"]);
   const status: VerificationReport["status"] = conflicts.some((c) => failKinds.has(c.kind))

@@ -452,17 +452,18 @@ export async function recognizeCropCandidates(
     Math.max(4, Math.min(10, Math.round(64 / h))),
     Math.max(6, Math.min(14, Math.round(84 / h))),
   ]);
-  // 模糊字放大太大会把笔画边界放得更虚；补一个更小的倍率
-  if (heavyBlur) scales.add(Math.max(2, Math.min(5, Math.round(36 / h))));
+  // 小倍率补一档：低清图小数字放大 3–4 倍刚好落在 Tesseract 最稳的字号区间（6–8 倍常把「20」读成「2」）
+  // 重模糊图放大太大会把笔画边界放得更虚，也保留小倍率
+  scales.add(Math.max(2, Math.min(5, Math.round(36 / h))));
 
   const worker = await getWorker(options);
-  const drawCrop = (scale: number): OffscreenCanvas | HTMLCanvasElement => {
+  const drawCrop = (scale: number, unsharp = true): OffscreenCanvas | HTMLCanvasElement => {
     const { canvas, ctx } = makeCanvas(cw * scale, ch * scale);
     ctx.imageSmoothingEnabled = true;
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, cw * scale, ch * scale);
     ctx.drawImage(img, x0, y0, cw, ch, 0, 0, cw * scale, ch * scale);
-    if (sharp < 5.5) {
+    if (unsharp && sharp < 5.5) {
       // 重模糊需要更强的边缘恢复：3×3 反锐化叠 3 遍近似更大半径
       const passes = heavyBlur ? 3 : 1;
       for (let pass = 0; pass < passes; pass += 1) {
@@ -492,15 +493,17 @@ export async function recognizeCropCandidates(
       whitelist: true,
     });
     add(numeric);
+    // 单字模式与默认分段互补：低清图上「20」常被默认分段读成「2」，单字模式能读回「20」。
+    // 小倍率单字模式不反锐化：锐化会把低清字边缘的细弧放大成毛刺，LSTM 反而只认出一位
+    add(
+      await recognizeVariant(worker, drawCrop(scale, scale >= 5), {
+        binarize: !heavyBlur,
+        whitelist: true,
+        psm: "single",
+      }),
+    );
     if (!numeric || numeric.value === null) {
-      // 少量图（如低清 32）默认分段读不出时，单字模式反而有效：两种模式都试
-      add(
-        await recognizeVariant(worker, drawCrop(scale), {
-          binarize: !heavyBlur,
-          whitelist: true,
-          psm: "single",
-        }),
-      );
+      // 默认分段与单字模式都没读出数值时，再试不二值化的灰度原样
       add(await recognizeVariant(worker, drawCrop(scale), { binarize: false, whitelist: false }));
     }
     if (heavyBlur) {
@@ -557,6 +560,90 @@ async function recognizeVariant(
     value: parseNumberText(text),
     confidence: Math.max(0, Math.min(1, (result.data.confidence ?? 0) / 100)),
   };
+}
+
+export interface TextCropResult {
+  text: string;
+  confidence: number;
+}
+
+/**
+ * 文字类局部复核（如饼图图例名称）：对裁剪区域试多个放大倍数与灰度/二值化增强，
+ * 返回所有非空读数（按置信度降序）。用于纠正如「生产」被整页 OCR 读成 wt 的偶发误读。
+ */
+export async function recognizeTextCropCandidates(
+  img: ImageBitmap,
+  bbox: OcrBox,
+  options: OcrOptions = {},
+): Promise<TextCropResult[]> {
+  const padX = Math.max(5, Math.ceil(bbox.height * 0.45));
+  const padY = Math.max(3, Math.ceil(bbox.height * 0.3));
+  const x0 = Math.max(0, Math.floor(bbox.x - padX));
+  const y0 = Math.max(0, Math.floor(bbox.y - padY));
+  const x1 = Math.min(img.width, Math.ceil(bbox.x + bbox.width + padX));
+  const y1 = Math.min(img.height, Math.ceil(bbox.y + bbox.height + padY));
+  const cw = x1 - x0;
+  const ch = y1 - y0;
+  if (cw < 6 || ch < 6) return [];
+  const h = Math.max(1, bbox.height);
+  const sharp = measureSharpness(img);
+  const heavyBlur = sharp < 2;
+  const scales = new Set<number>([
+    Math.max(3, Math.min(10, Math.round(60 / h))),
+    Math.max(4, Math.min(12, Math.round(96 / h))),
+  ]);
+  const worker = await getWorker(options);
+  const draw = (scale: number, threshold?: number): OffscreenCanvas | HTMLCanvasElement => {
+    const { canvas, ctx } = makeCanvas(cw * scale, ch * scale);
+    ctx.imageSmoothingEnabled = true;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, cw * scale, ch * scale);
+    ctx.drawImage(img, x0, y0, cw, ch, 0, 0, cw * scale, ch * scale);
+    if (sharp < 5.5) {
+      const passes = heavyBlur ? 2 : 1;
+      for (let pass = 0; pass < passes; pass += 1) {
+        unsharpCanvas(ctx, cw * scale, ch * scale, heavyBlur ? 1.0 : 0.5);
+      }
+    }
+    if (threshold !== undefined) {
+      const image = ctx.getImageData(0, 0, cw * scale, ch * scale);
+      bleachSaturatedPixels(image.data);
+      binarizeCanvasInPlace(image.data, threshold);
+      ctx.putImageData(image, 0, 0);
+    }
+    return canvas;
+  };
+  const results: TextCropResult[] = [];
+  const seen = new Set<string>();
+  const add = (text: string, confidence: number): void => {
+    const t = text.trim().replace(/\s+/g, "");
+    if (!t || /^[\p{P}\p{S}]+$/u.test(t)) return;
+    if (seen.has(t)) {
+      const prev = results.find((r) => r.text === t);
+      if (prev && confidence > prev.confidence) prev.confidence = confidence;
+      return;
+    }
+    seen.add(t);
+    results.push({ text: t, confidence: Math.max(0, Math.min(1, confidence)) });
+  };
+  for (const scale of scales) {
+    const plain = await worker.recognize(
+      draw(scale) as unknown as Tesseract.ImageLike,
+      {},
+      { blocks: false, text: true },
+    );
+    add(plain.data.text ?? "", (plain.data.confidence ?? 0) / 100);
+    if (sharp < 5.5) {
+      const binarized = await worker.recognize(
+        draw(scale, heavyBlur ? 170 : 175) as unknown as Tesseract.ImageLike,
+        {},
+        { blocks: false, text: true },
+      );
+      add(binarized.data.text ?? "", (binarized.data.confidence ?? 0) / 100);
+    }
+  }
+  results.sort((a, b) => b.confidence - a.confidence);
+  return results;
 }
 
 /** Otsu 阈值二值化（就地）：低清/模糊下的灰边文字转成纯黑纯白，喂给 LSTM 更稳。 */

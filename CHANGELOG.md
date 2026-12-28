@@ -8,6 +8,48 @@
 
 - 暂无（见下一版本）。
 
+## [1.0.0-alpha.7] - 2026-12-28
+
+正式开发第二轮：**降质集剩余失败清零 + 双轴/堆叠明示与降权 + 对照实验与版本归档**。降质集未通过 4/60 → 0/60、误报 1.7% → 0.0%、问答 98.3% → 100%；合成集保持 300/300 通过、冲突召回 100%、误报 0%；新增手册 §20.3 对照实验（有核验层 0 例未通过 vs 无核验层 64 例），并建立 `docs/bench/` 版本归档。
+
+### Added
+
+- **纵轴刻度模型重建**（`packages/ir/src/axis-rebuild.ts`，新文件）：
+  - `axisTicksSuspicious(ticks)`：相邻刻度数值差的变异系数 > 8%、步长不圆整（如 7、11、0.55/0.44）或读数非步长整数倍时判可疑；
+  - `rebuildTickModel(inputs)`：按像素位置分组，用整页读数与裁剪复核候选（`TickCandidateGroup`）枚举等差步长，统计命中数；原始读数已能解释全部有读数位置（或漏一个位置且其步长不圆整）时判为自洽返回 `null`，允许末位截断（`100/80/6/4` 中 8、6、4 恰成步长 −2）重建为 `100/80/60/40`；只接受递减步长，输出按像素升序排列；单测 13 条。
+- **刻度逐位置裁剪复核**（`apps/web/src/pipeline.ts` `recheckAxisTicks`）：柱/折线纵轴已标定且 `axisTicksSuspicious` 时，对每个刻度位置取代表 OCR 项做 `recognizeCropCandidates` 多候选放大复核，把整页读数与裁剪读数一起交给 `rebuildTickModel`；重建成功才替换刻度并把该位置置信度抬到 ≥0.85。
+- **饼图图例定向复核扩展**（`recheckPieLabels`）：除既有的短拉丁乱码分支外，新增单汉字截断分支——裁剪候选须为纯汉字、以原字开头且更长、置信度 ≥0.7 才补全（「市」→「市场」）；拉丁乱码分支（如「wt」）候选须纯汉字且置信度 ≥0.6（→「生产」）。
+- **双轴检测与明示**（`packages/ir/src/fuse.ts`）：`detectRightAxisColumn` 在绘图区右侧（柱：`plotRight + 6` 之外、纵向 `top-60..baseline+40`；折线：右侧按画面高度放宽）取 `value !== null && text.length ≤ 8`、小框（宽 ≤80、高 ≤26）的数字条目，18px 内按 x 聚类；某簇 ≥2 项、≥2 个不同数值、纵向跨度 ≥ `max(28, plotHeight × 0.25)` 即判存在右轴，写入 IR `unsupported: ["dual-axis"]`；单个右侧数字不误报。
+- **堆叠柱检测**（`packages/extract-geo/src/index.ts`）：`pickBars` 返回 `{ bars, stacked }`（同规模簇取底边最靠下者；上方紧贴同宽实心块、重叠 ≥65% 且间隙 −2..8px 计入）；新增 `detectStackedByColor` 沿柱中轴按颜色分段（色距 >60、每段高 ≥ `max(4, 柱高 12%)`、≥2 段计一根），≥半数柱满足即 `GeoResult.stacked`，管线写入 IR `unsupported: ["stacked"]`。
+- **核验明示不支持与降权**（`packages/verify`）：
+  - `ConflictKindSchema` 新增 `dual_axis`、`stacked_chart`；
+  - 读取 `ir.unsupported`（非饼图）：堆叠 → `stacked_sum` 判 `passed=false`（「检测到堆叠柱：本版本不拆分各段，只按整柱/底段读值，不做堆叠总和核验」）并给 `stacked_chart` 冲突（「这张图看起来是堆叠柱状图，我只能读出整根柱子的高度，各段分别是多少读不出来。」），整体置信度封顶 0.5；双轴 → `dual_axis` 冲突（「这张图左右两边都有刻度，我只按左边这组刻度读，右边那组数可能对不上。」），置信度封顶 0.6（同时未标定仍取更低 0.45）。新冲突只是 warn（fail 仍仅 `value_mismatch` / `sum_mismatch` / `pie_sum`）；
+  - 核验面板 `VerifyPanel.tsx` 与导出 `export/index.ts` 新增中文标签「双轴图（只按左轴读）」「堆叠柱（只读底段）」。
+- **对照实验脚本**（`scripts/bench-compare.ts`）：同批图同管线跑「有核验层 vs 无核验层」，输出 `docs/bench-compare.md`（有/无核验对比、干净 vs 故障图的召回/误报/置信度与按注入类型明细、合成 vs 降质集及按退化类型误差分布、Tier 0 vs Tier 1 未量化说明）。`pnpm bench:compare`（`--concurrency` / `--port` / `--out` / `--no-write` / `--archive` / `--archive-only`）。
+- **消融开关**（`apps/web/src/pipeline.ts`）：`analyzeChart` 增加 `verification?: boolean`（默认 `true`；评测对照传 `false` 时跳过核验驱动复核与 `verify`，IR 核验用 `status=pass` 空报告占位）；评测夹具 `bench-harness.ts` 增加 `confidence` 返回值与 `options` 参数。
+- **版本归档**（手册 §20.4）：`pnpm bench:all` 依次跑合成集、降质集、对照实验并合并三份报告到 `docs/bench/v<版本号>.md`（首份 `docs/bench/v1.0.0-alpha.7.md`）。
+
+### Changed
+
+- **降质集 60 例耗时上升**：默认 `chi_sim 4.0.0_fast`；刻度可疑时对每个位置做裁剪多候选复核，使单例中位由 553 ms 升至 648 ms、P90 由 819 ms 升至 1285 ms（仍远低于首句 ≤3 s 目标）；无刻度异常或无需复核的干净图耗时中位 444 ms（alpha.6 为 408 ms，随机器负载波动）。
+- 版本号 `1.0.0-alpha.6` → `1.0.0-alpha.7`（根、`apps/web` 与 8 个包）。
+- 评测报告与快照重跑：`docs/bench.md`、`docs/bench-degraded.md`、`packages/bench/datasets/{synthetic-300,degraded-60}/cases.json`；`scripts/bench-real.ts` 的 `knownIssues` 更新为 alpha.7 现状（降质集 60/60 通过；双轴/堆叠明示不解析）。
+- 测试 21 文件 121 条通过（新增 `axis-rebuild.test.ts` 13 条、extract-geo 堆叠 1 条、ir 双轴/堆叠 3 条、verify 双轴/堆叠 3 条）。
+
+### Fixed
+
+- `recheckDisputedLabels` 饼图 fallback 回归（开发中曾致合成集 `pie-006-fault` 结构/问答失败）：没有与几何一致的候选读数时，只在替换候选与整页条目不同且 `crop.confidence > item.confidence` 时才替换，避免把真实错标的高置信读数（如「43%」0.93）降级成低置信候选（「438%」0.70）。
+- 降质集 4 例失败收敛（`line-003@lowres`、`line-010@lowres` 折线刻度误读；`pie-008@lowres` 图例「生产」→「wt」；`pie-025@tint` 饼图百分比误读）：刻度模型重建、饼图图例定向复核扩展与 fallback 门槛共同修复，降质集 0 例未通过、误报 0.0%。
+
+### Verified
+
+- **300 例合成集**（`pnpm bench:real`，总耗时 47.7 s）：分类 100.0%、结构 100.0%、数值误差中位 0.0% / P90 0.0%、冲突召回 100.0%、误报 0.0%、问答 100.0%；单例中位 444 ms / P90 613 ms；0 例未通过（alpha.6 为 1 例）。
+- **60 例降质集**（`pnpm bench:degraded`，总耗时 16.4 s）：分类 100.0%、结构 100.0%、数值误差中位 0.0% / P90 0.0%、冲突召回不适用（无注入故障）、误报 0.0%、问答 100.0%；单例中位 648 ms / P90 1285 ms；0 例未通过（alpha.6 为 4 例、误报 1.7%）。
+- **对照实验**（`pnpm bench:compare`，`docs/bench-compare.md`）：有核验层合计 0 例未通过，无核验层 64 例（合成 61 + 降质 3）；合成故障图召回 100.0% / 注入故障可解释率 100.0%，无核验层 0.0% / 0.0%；降质集无核验层超阈值点数占比 3.0%、案例级数值错误率 3.3%，有核验层均为 0.0%；干净图 240 例全 pass、平均整体置信度 0.95，故障图 60 例 warn 10 / fail 50、平均 0.87、自认不确定比例 100%（干净图 0.0%）。Tier 0 vs Tier 1、合成 vs 真实翻拍未量化（无头环境无 VLM 运行时、无真实翻拍样本），已在报告中如实标注。
+- **单测**：21 文件 121 条通过。
+- **构建体积**（alpha.7 实测）：PWA 首屏 JS 228.37 kB（gzip 77.40 kB）、CSS 6.92 kB（gzip 1.98 kB）、预缓存 8 项 230.69 KiB；单文件 `chartear.html` 235.85 kB（gzip 79.74 kB）；完整离线包 11 个文件 10.33 MB（zip 10.33 MB）；OCR 资源 5 个文件约 9.7 MB 不变。
+- **门禁**：`format:check`、`lint`、`typecheck`、`test`、`build`、`build:single`、`package:offline`、`e2e`、`e2e:offline`、`bench --no-write`、`bench:real`、`bench:degraded`、`bench:compare` 与离线复算全部通过；提交并推送 `main`。
+
 ## [1.0.0-alpha.6] - 2026-12-28
 
 正式开发第一轮：**自检驱动的定向复核**与核验规则补强。降质集未通过从 13/60 降到 4/60，正常图误报从 15.0% 降到 1.7%，数值 P90 从 5.6% 降到 0.0%（全部初赛指标达标）；300 例合成集保持 1 例未通过、冲突召回 100%、误报 0%。
