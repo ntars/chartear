@@ -1,6 +1,6 @@
 {
   "name": "@chartear/media",
-  "version": "1.0.0-alpha.4",
+  "version": "1.0.0-alpha.5",
   "description": "ChartEar media layer: pitch/pan sonification mapping, haptics with audio fallback, TTS scheduling, Dwell explorer",
   "license": "MIT",
   "type": "module",

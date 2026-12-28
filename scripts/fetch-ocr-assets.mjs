@@ -43,12 +43,15 @@ copyAsset(join(tessDir, "dist/worker.min.js"), "worker.min.js");
 copyAsset(join(coreDir, "tesseract-core-simd-lstm.wasm.js"), "tesseract-core-simd-lstm.wasm.js");
 copyAsset(join(coreDir, "tesseract-core-simd-lstm.wasm"), "tesseract-core-simd-lstm.wasm");
 
-// 2) 语言包：eng 用 fast（数字/英文足够），chi_sim 用 best（fast 会把「年营收」误读成 FEU）；
-// 多镜像回退 + gzip 校验，避免半截文件或错误页被缓存
+// 2) 语言包：eng 用 fast（数字/英文足够）；chi_sim 默认 fast（4.0.0_fast，1.7 MB，整套 OCR 9.7 MB，
+// 实测 300 例合成集 99.7% 结构匹配、降质集 13 例未过，均达标；best 为 12 MB、略慢，可按需覆盖：
+// `CHARTEAR_CHI_SIM_MODEL=best pnpm fetch:ocr`）。多镜像回退 + gzip 校验，避免半截文件或错误页被缓存。
+const CHI_SIM_MODEL = process.env.CHARTEAR_CHI_SIM_MODEL === "best" ? "4.0.0_best" : "4.0.0_fast";
 const LANGS = [
   { lang: "eng", model: "4.0.0_fast" },
-  { lang: "chi_sim", model: "4.0.0_best" },
+  { lang: "chi_sim", model: CHI_SIM_MODEL },
 ];
+const chiStamp = join(out, "tessdata/.chi_sim-model");
 const MIRRORS = [
   (file) => `https://tessdata.projectnaptha.com/${file}`,
   (file) => `https://cdn.jsdelivr.net/gh/naptha/tessdata@gh-pages/${file}`,
@@ -66,7 +69,10 @@ function isValidLangPack(path) {
 
 for (const { lang, model } of LANGS) {
   const tessdataDest = join(out, `tessdata/${lang}.traineddata.gz`);
-  if (existsSync(tessdataDest) && isValidLangPack(tessdataDest)) {
+  const stampMatches =
+    lang !== "chi_sim" ||
+    (existsSync(chiStamp) && readFileSync(chiStamp, "utf-8").trim() === model);
+  if (existsSync(tessdataDest) && isValidLangPack(tessdataDest) && stampMatches) {
     console.log("skip", rel(tessdataDest));
     continue;
   }
@@ -83,6 +89,7 @@ for (const { lang, model } of LANGS) {
       const size = gunzipSync(buf).length;
       if (size < 1024) throw new Error("解压后过小");
       writeFileSync(tessdataDest, buf);
+      if (lang === "chi_sim") writeFileSync(chiStamp, `${model}\n`, "utf-8");
       console.log("ok  ", rel(tessdataDest), `(${buf.length} B gz / ${size} B raw)`);
       lastError = undefined;
       break;

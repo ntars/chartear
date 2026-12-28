@@ -4,9 +4,12 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  DEGRADATIONS,
+  DEGRADED_COUNT,
   SYNTHETIC_COUNT,
   SYNTHETIC_FAULTS,
   computeBenchReport,
+  generateDegradedTasks,
   generateSyntheticCases,
   loadDataset,
   parseDataset,
@@ -186,7 +189,10 @@ describe("@chartear/bench 合成集（300 张）", () => {
     const faults = specs.filter((s) => s.fault);
     expect(faults).toHaveLength(SYNTHETIC_FAULTS);
     expect(faults).toHaveLength(60);
-    expect(faults.filter((s) => s.fault === "pie_sum")).toHaveLength(20);
+    expect(faults.filter((s) => s.fault === "pie_sum")).toHaveLength(10);
+    expect(faults.filter((s) => s.fault === "pie_transfer")).toHaveLength(10);
+    expect(faults.filter((s) => s.fault === "no_calibration")).toHaveLength(10);
+    expect(faults.filter((s) => s.fault === "label_mismatch")).toHaveLength(30);
     expect(new Set(specs.map((s) => s.id)).size).toBe(300);
     // 同 seed 可复现
     expect(generateSyntheticCases()).toEqual(specs);
@@ -209,10 +215,20 @@ describe("@chartear/bench 合成集（300 张）", () => {
         expect(spec.values.reduce((a, b) => a + b, 0)).toBe(100);
         expect(spec.values.every((v) => v > 0)).toBe(true);
       }
-      if (spec.fault) {
+      if (spec.fault && spec.fault !== "no_calibration") {
         expect(spec.shownValues).not.toEqual(spec.values);
       } else {
         expect(spec.shownValues).toEqual(spec.values);
+      }
+      if (spec.fault === "pie_transfer") {
+        expect(spec.shownValues.reduce((a, b) => a + b, 0)).toBe(100);
+        expect(spec.shownValues.every((v) => v > 0)).toBe(true);
+      }
+      if (spec.fault === "no_calibration") {
+        // 缺刻度：整张图不渲染纵轴刻度数字
+        const svg = renderSyntheticSvg(spec);
+        const tickLabels = [...svg.matchAll(/text-anchor="end"[^>]*>(\d+)<\/text>/g)];
+        expect(tickLabels).toHaveLength(0);
       }
     }
   });
@@ -294,5 +310,28 @@ describe("@chartear/bench 真实报告扩展", () => {
     expect(md).toContain("## 混淆矩阵");
     expect(md).toContain("单例耗时");
     expect(md).toContain("合成集是程序生成的干净 SVG 渲染。");
+  });
+});
+
+describe("@chartear/bench 降质集", () => {
+  it("确定性生成 60 张：每类 20、六种退化各 10、只用干净图、id 唯一", () => {
+    const tasks = generateDegradedTasks();
+    expect(tasks).toHaveLength(DEGRADED_COUNT);
+    expect(tasks.filter((t) => t.base.chartType === "bar")).toHaveLength(20);
+    expect(tasks.filter((t) => t.base.chartType === "line")).toHaveLength(20);
+    expect(tasks.filter((t) => t.base.chartType === "pie")).toHaveLength(20);
+    for (const kind of DEGRADATIONS) {
+      expect(tasks.filter((t) => t.degradation === kind)).toHaveLength(10);
+    }
+    for (const type of ["bar", "line", "pie"] as const) {
+      const kinds = new Set(
+        tasks.filter((t) => t.base.chartType === type).map((t) => t.degradation),
+      );
+      expect(kinds.size).toBe(DEGRADATIONS.length);
+    }
+    expect(tasks.every((t) => !t.base.fault)).toBe(true);
+    expect(new Set(tasks.map((t) => t.id)).size).toBe(60);
+    expect(tasks.every((t) => t.gold === t.base.gold)).toBe(true);
+    expect(generateDegradedTasks()).toEqual(tasks);
   });
 });

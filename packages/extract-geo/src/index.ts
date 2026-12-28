@@ -354,8 +354,24 @@ function pickLinePoints(
       while (right < comp.x1 && labels[row * width + right + 1] === comp.id) right += 1;
       hRun[i] = right - left + 1;
     }
-    // 连续满足 (v≥6 且 h≥6) 的列聚成一段，段内按 v*h 加权求质心
-    const qualifies = (i: number): boolean => (vThick[i] ?? 0) >= 6 && (hRun[i] ?? 0) >= 6;
+    // 圆点相对所在线段的「局部变粗」才是可靠特征：模糊/JPEG/低清会让整条线都变粗，
+    // 单看绝对厚度会把线身误判成圆点。用 ±10 列垂直厚度的中位数作基线，要求凸起 ≥3px。
+    const thickBase = new Float32Array(cw);
+    {
+      const win = 10;
+      const buf: number[] = [];
+      for (let i = 0; i < cw; i += 1) {
+        buf.length = 0;
+        for (let k = Math.max(0, i - win); k <= Math.min(cw - 1, i + win); k += 1) {
+          buf.push(vThick[k] ?? 0);
+        }
+        buf.sort((a, b) => a - b);
+        thickBase[i] = buf[Math.floor(buf.length / 2)] ?? 0;
+      }
+    }
+    // 连续满足 (局部变粗且垂直/水平都够厚) 的列聚成一段（圆点候选）
+    const qualifies = (i: number): boolean =>
+      (vThick[i] ?? 0) >= 5 && (vThick[i] ?? 0) >= (thickBase[i] ?? 0) + 3 && (hRun[i] ?? 0) >= 6;
     let i = 0;
     while (i < cw) {
       if (!qualifies(i)) {
@@ -364,27 +380,80 @@ function pickLinePoints(
       }
       let j = i;
       while (j + 1 < cw && (qualifies(j + 1) || qualifies(j + 2))) j += 1;
-      let sumW = 0;
-      let sumX = 0;
-      let sumY = 0;
-      for (let k = i; k <= j; k += 1) {
-        if (!qualifies(k)) continue;
-        const wgt = (vThick[k] ?? 1) * (hRun[k] ?? 1);
-        const x = comp.x0 + k;
-        const y = traceByX.get(x) ?? trace[Math.min(trace.length - 1, k)]?.y ?? 0;
-        sumW += wgt;
-        sumX += wgt * x;
-        sumY += wgt * y;
+      // 圆点中心：求窗口内的「内切圆余量」（以该像素为圆心能放下的最大实心圆半径）。
+      // 圆点半径约 3.5px，圆心附近余量可达 3；折线只有 2.5px 粗，余量最多 1，不会干扰。
+      // 取余量最大的像素簇的质心作为圆心，比按列/行均值更不受斜线来向影响。
+      const winX0 = Math.max(comp.x0, comp.x0 + i - 3);
+      const winX1 = Math.min(comp.x1, comp.x0 + j + 3);
+      const rowY0 = Math.max(0, comp.y0 - 1);
+      const rowY1 = Math.min(height - 1, comp.y1 + 1);
+      const offsetsByRadius: [number, number][][] = [];
+      for (let r = 1; r <= 3; r += 1) {
+        const offs: [number, number][] = [];
+        for (let dy = -r; dy <= r; dy += 1) {
+          for (let dx = -r; dx <= r; dx += 1) {
+            if (dx * dx + dy * dy <= r * r) offs.push([dx, dy]);
+          }
+        }
+        offsetsByRadius.push(offs);
       }
-      if (sumW > 0) {
-        const mx = sumX / sumW;
-        const my = sumY / sumW;
-        const last = markers[markers.length - 1];
-        if (last && mx - last.x < 7) {
-          last.x = (last.x + mx) / 2;
-          last.y = (last.y + my) / 2;
-        } else {
-          markers.push({ x: mx, y: my });
+      const wW = winX1 - winX0 + 1;
+      const wH = rowY1 - rowY0 + 1;
+      const clearance = new Uint8Array(Math.max(0, wW * wH));
+      for (let wy = 0; wy < wH; wy += 1) {
+        const y = rowY0 + wy;
+        for (let wx = 0; wx < wW; wx += 1) {
+          const x = winX0 + wx;
+          if (labels[y * width + x] !== comp.id) continue;
+          let best = 1;
+          for (let r = 3; r >= 2; r -= 1) {
+            let fits = true;
+            for (const [dx, dy] of offsetsByRadius[r - 1]!) {
+              const nx = x + dx;
+              const ny = y + dy;
+              if (
+                nx < 0 ||
+                ny < 0 ||
+                nx >= width ||
+                ny >= height ||
+                labels[ny * width + nx] !== comp.id
+              ) {
+                fits = false;
+                break;
+              }
+            }
+            if (fits) {
+              best = r;
+              break;
+            }
+          }
+          clearance[wy * wW + wx] = best;
+        }
+      }
+      let maxC = 0;
+      for (let k = 0; k < clearance.length; k += 1) if (clearance[k]! > maxC) maxC = clearance[k]!;
+      if (maxC >= 2) {
+        let sumX = 0;
+        let sumY = 0;
+        let count = 0;
+        for (let wy = 0; wy < wH; wy += 1) {
+          for (let wx = 0; wx < wW; wx += 1) {
+            if (clearance[wy * wW + wx] !== maxC) continue;
+            sumX += winX0 + wx;
+            sumY += rowY0 + wy;
+            count += 1;
+          }
+        }
+        if (count > 0) {
+          const mx = sumX / count;
+          const my = sumY / count;
+          const last = markers[markers.length - 1];
+          if (last && mx - last.x < 7) {
+            last.x = (last.x + mx) / 2;
+            last.y = (last.y + my) / 2;
+          } else {
+            markers.push({ x: mx, y: my });
+          }
         }
       }
       i = j + 1;

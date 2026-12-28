@@ -1,41 +1,48 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { chromium, type Browser, type Page } from "playwright-core";
+import { findChromium } from "./lib/chromium";
 import {
   DEFAULT_REAL_DATASET_DIR,
   DEFAULT_REPORT_PATH,
   computeBenchReport,
+  generateDegradedTasks,
   generateSyntheticCases,
   relativeForDisplay,
   renderBenchMarkdown,
   renderSyntheticSvg,
   resolveBenchPaths,
   type BenchCase,
+  type BenchChart,
   type BenchPrediction,
-  type SyntheticSpec,
+  type DegradationKind,
 } from "@chartear/bench";
 import type { ChartType } from "@chartear/ir";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const VITE_BIN = join(REPO_ROOT, "apps/web/node_modules/vite/bin/vite.js");
 
-const HELP = `听图 ChartEar 真实管线评测（300 张合成集）
+const HELP = `听图 ChartEar 真实管线评测（300 张合成集 / 60 张降质集）
 
 用法：pnpm bench:real [选项]
+      pnpm bench:degraded [选项]   （等价于 --suite degraded）
 
 流程：启动 Vite dev → 无头 Chromium 打开 bench.html（仅 dev 夹具）
-→ 逐张栅格化合成 SVG，跑真实管线（几何 + Tesseract OCR → 融合 → 核验 → 规则问答）
-→ 写出数据集快照与 Markdown 报告（默认 docs/bench.md）。
+→ 逐张栅格化合成 SVG（降质集再叠加 blur/rotate/jpeg/lowres/glare/tint），
+跑真实管线（几何 + Tesseract OCR → 融合 → 核验 → 规则问答）
+→ 写出数据集快照与 Markdown 报告。
 
 选项：
+  --suite <name>      synthetic（默认，300 张合成集）| degraded（60 张降质集）
   --limit <n>         只跑前 n 例（冒烟用）
-  --out <file>        报告输出路径，默认 ${DEFAULT_REPORT_PATH}
-  --dataset <dir>     数据集输出目录（写 cases.json），默认 ${DEFAULT_REAL_DATASET_DIR}
+  --only <ids>        只跑指定 id（逗号分隔，调试用；未显式给 --out/--dataset 时不写文件）
+  --verbose           打印每例的预测与冲突/失败原因
+  --out <file>        报告输出路径，默认合成集 ${DEFAULT_REPORT_PATH}、降质集 docs/bench-degraded.md
+  --dataset <dir>     数据集输出目录（写 cases.json），默认合成集 ${DEFAULT_REAL_DATASET_DIR}、降质集 packages/bench/datasets/degraded-60
   --no-write          只打印指标，不写报告与数据集
   --concurrency <n>   并行页面数（默认 3）
   --port <n>          Vite 端口（默认自动选空闲端口）
@@ -44,6 +51,12 @@ const HELP = `听图 ChartEar 真实管线评测（300 张合成集）
 
 前置：已安装 Chromium（pnpm exec playwright-core install chromium-headless-shell，
 或用 CHROME_PATH 指向本机 Chrome）且已拉取 OCR 资源（pnpm fetch:ocr）。`;
+
+interface CaseConflict {
+  kind: string;
+  pointIndex?: number;
+  message: string;
+}
 
 interface CaseRunResult {
   ok: boolean;
@@ -55,62 +68,13 @@ interface CaseRunResult {
   } | null;
   answered: string | null;
   verification: string | null;
+  conflicts?: CaseConflict[];
   error?: string;
 }
 
 function fail(message: string): never {
   console.error(message);
   process.exit(1);
-}
-
-function findChromium(): string | undefined {
-  const fromEnv = process.env.CHROME_PATH;
-  if (fromEnv && existsSync(fromEnv)) return fromEnv;
-  const candidates: string[] = [];
-  try {
-    candidates.push(chromium.executablePath());
-  } catch {
-    // 未安装对应版本的浏览器时忽略
-  }
-  const caches = [
-    join(homedir(), "Library/Caches/ms-playwright"),
-    join(homedir(), ".cache/ms-playwright"),
-  ];
-  for (const base of caches) {
-    if (!existsSync(base)) continue;
-    const dirs = readdirSync(base)
-      .filter((name) => name.startsWith("chromium"))
-      .sort()
-      .reverse();
-    for (const dir of dirs) {
-      const sub = join(base, dir);
-      if (dir.startsWith("chromium_headless_shell")) {
-        candidates.push(
-          join(sub, "chrome-headless-shell-mac-arm64/chrome-headless-shell"),
-          join(sub, "chrome-headless-shell-mac-x64/chrome-headless-shell"),
-          join(sub, "chrome-headless-shell-linux64/chrome-headless-shell"),
-          join(sub, "chrome-headless-shell-linux/chrome-headless-shell"),
-        );
-      } else {
-        candidates.push(
-          join(
-            sub,
-            "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
-          ),
-          join(sub, "chrome-mac/Chromium.app/Contents/MacOS/Chromium"),
-          join(sub, "chrome-linux64/chrome"),
-          join(sub, "chrome-linux/chrome"),
-        );
-      }
-    }
-  }
-  candidates.push(
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    "/usr/bin/google-chrome",
-    "/usr/bin/chromium",
-    "/usr/bin/chromium-browser",
-  );
-  return candidates.find((candidate) => existsSync(candidate));
 }
 
 async function waitForServer(url: string, server: ChildProcess, timeoutMs: number): Promise<void> {
@@ -136,7 +100,38 @@ async function waitForServer(url: string, server: ChildProcess, timeoutMs: numbe
   }
 }
 
-function toBenchCase(spec: SyntheticSpec, result: CaseRunResult): BenchCase {
+interface BenchTask {
+  id: string;
+  chartType: "bar" | "line" | "pie";
+  gold: BenchChart;
+  fault?: string;
+  qa: { question: string; expected: string };
+  svg: string;
+  degradation?: DegradationKind;
+}
+
+function buildTasks(suite: "synthetic" | "degraded"): BenchTask[] {
+  if (suite === "degraded") {
+    return generateDegradedTasks().map((task) => ({
+      id: task.id,
+      chartType: task.base.chartType,
+      gold: task.gold,
+      qa: task.qa,
+      svg: renderSyntheticSvg(task.base),
+      degradation: task.degradation,
+    }));
+  }
+  return generateSyntheticCases().map((spec) => ({
+    id: spec.id,
+    chartType: spec.chartType,
+    gold: spec.gold,
+    qa: spec.qa,
+    svg: renderSyntheticSvg(spec),
+    ...(spec.fault ? { fault: spec.fault } : {}),
+  }));
+}
+
+function toBenchCase(task: BenchTask, result: CaseRunResult): BenchCase {
   const prediction: BenchPrediction | null =
     result.ok && result.prediction
       ? {
@@ -149,18 +144,21 @@ function toBenchCase(spec: SyntheticSpec, result: CaseRunResult): BenchCase {
         }
       : null;
   return {
-    id: spec.id,
-    gold: spec.gold,
+    id: task.id,
+    gold: task.gold,
     prediction,
-    ...(spec.fault ? { faultInjected: true } : {}),
-    qa: { question: spec.qa.question, expected: spec.qa.expected, answered: result.answered },
+    ...(task.fault ? { faultInjected: true } : {}),
+    qa: { question: task.qa.question, expected: task.qa.expected, answered: result.answered },
     durationMs: result.ms,
   };
 }
 
 const parsed = parseArgs({
   options: {
+    suite: { type: "string" },
     limit: { type: "string" },
+    only: { type: "string" },
+    verbose: { type: "boolean", default: false },
     out: { type: "string" },
     dataset: { type: "string" },
     "no-write": { type: "boolean", default: false },
@@ -192,13 +190,41 @@ if (port !== undefined && (!Number.isInteger(port) || port <= 0 || port > 65535)
 
 if (!existsSync(VITE_BIN)) fail(`找不到 Vite：${VITE_BIN}（先运行 pnpm install）`);
 
-const specs = generateSyntheticCases();
-const limitSpecs = limit !== undefined ? specs.slice(0, limit) : specs;
+const suiteArg = values.suite ?? "synthetic";
+if (suiteArg !== "synthetic" && suiteArg !== "degraded")
+  fail(`--suite 只能是 synthetic 或 degraded，收到：${suiteArg}`);
+const suite: "synthetic" | "degraded" = suiteArg;
+const onlyIds = values.only
+  ? new Set(
+      values.only
+        .split(",")
+        .map((id) => id.trim())
+        .filter(Boolean),
+    )
+  : undefined;
+if (onlyIds && onlyIds.size === 0) fail(`--only 需要至少一个 id，收到：${values.only}`);
+
+const allTasks = buildTasks(suite);
+let limitSpecs = limit !== undefined ? allTasks.slice(0, limit) : allTasks;
+if (onlyIds) {
+  const known = new Set(allTasks.map((task) => task.id));
+  const missing = [...onlyIds].filter((id) => !known.has(id));
+  if (missing.length > 0) fail(`--only 含未知案例 id：${missing.join("、")}`);
+  limitSpecs = limitSpecs.filter((task) => onlyIds.has(task.id));
+  if (limitSpecs.length === 0) fail("--only 与 --limit 无交集");
+}
 const datasetDir = values.dataset
   ? resolve(process.cwd(), values.dataset)
-  : join(REPO_ROOT, DEFAULT_REAL_DATASET_DIR);
-const paths = resolveBenchPaths({ output: values.out });
-const writeFiles = values["no-write"] !== true;
+  : join(
+      REPO_ROOT,
+      suite === "degraded" ? "packages/bench/datasets/degraded-60" : DEFAULT_REAL_DATASET_DIR,
+    );
+const paths = resolveBenchPaths({
+  output: values.out ?? (suite === "degraded" ? "docs/bench-degraded.md" : undefined),
+});
+const writeFiles =
+  values["no-write"] !== true &&
+  (onlyIds === undefined || values.out !== undefined || values.dataset !== undefined);
 
 let server: ChildProcess | null = null;
 let browser: Browser | null = null;
@@ -259,6 +285,8 @@ try {
 
   const startedAt = Date.now();
   const results: (BenchCase | null)[] = new Array(limitSpecs.length).fill(null);
+  const verboseLines: string[] = new Array(limitSpecs.length).fill("");
+  const verbose = values.verbose === true;
   let cursor = 0;
   let done = 0;
   console.log(`开始跑分：${limitSpecs.length} 例，并发 ${pages.length} 页面`);
@@ -267,18 +295,35 @@ try {
       for (;;) {
         const index = cursor;
         cursor += 1;
-        const spec = limitSpecs[index];
-        if (!spec) return;
-        const svg = renderSyntheticSvg(spec);
+        const task = limitSpecs[index];
+        if (!task) return;
         const result = await page.evaluate(
           (input) => {
             const run = window.__benchRun;
             if (!run) throw new Error("bench harness 未就绪");
-            return run(input.svg, input.question);
+            return run(input.svg, input.question, input.degradation);
           },
-          { svg, question: spec.qa.question },
+          { svg: task.svg, question: task.qa.question, degradation: task.degradation },
         );
-        results[index] = toBenchCase(spec, result as CaseRunResult);
+        const caseResult = result as CaseRunResult;
+        results[index] = toBenchCase(task, caseResult);
+        if (verbose) {
+          const pred = caseResult.prediction;
+          const predText = pred
+            ? `${pred.chartType} ${pred.points.map((p) => `${p.label ?? "?"}=${p.value ?? "∅"}`).join(",")}`
+            : `ERROR ${caseResult.error ?? "无结果"}`;
+          const conflicts = (caseResult.conflicts ?? [])
+            .map(
+              (c) =>
+                `${c.kind}${c.pointIndex !== undefined ? `@${c.pointIndex}` : ""}:${c.message}`,
+            )
+            .join(" | ");
+          verboseLines[index] = `[${task.id}] gold=${task.gold.chartType} ${task.gold.points
+            .map((p) => `${p.label ?? "?"}=${p.value ?? "∅"}`)
+            .join(
+              ",",
+            )}${task.fault ? ` fault=${task.fault}` : ""}\n  pred=${predText}\n  verify=${caseResult.verification ?? "-"} conflicts=${conflicts || "-"}\n  qa=${caseResult.answered ?? "-"}`;
+        }
         done += 1;
         if (done % 10 === 0 || done === limitSpecs.length) {
           const elapsed = ((Date.now() - startedAt) / 1000).toFixed(0);
@@ -287,6 +332,9 @@ try {
       }
     }),
   );
+  if (verbose) {
+    for (const line of verboseLines) if (line) console.log(line);
+  }
   if (pageErrors.length > 0)
     console.warn(`页面异常（前 ${pageErrors.length} 条）：${pageErrors.join(" | ")}`);
 
@@ -295,20 +343,33 @@ try {
     throw new Error(`结果数量不符：期望 ${limitSpecs.length}，实际 ${cases.length}`);
   }
 
-  const countType = (type: SyntheticSpec["chartType"]) =>
-    limitSpecs.filter((spec) => spec.chartType === type).length;
-  const faultCount = limitSpecs.filter((spec) => spec.fault).length;
+  const countType = (type: BenchTask["chartType"]) =>
+    limitSpecs.filter((task) => task.chartType === type).length;
+  const faultCount = limitSpecs.filter((task) => task.fault).length;
   const elapsedSec = Math.round((Date.now() - startedAt) / 100) / 10;
+  const knownIssues =
+    suite === "degraded"
+      ? [
+          "降质集不是真实手机照片：由干净合成 SVG 栅格化后在浏览器 Canvas 里叠加 blur(1.2px)/rotate(3°)/jpeg(0.42)/lowres(55%)/glare/tint 六种退化，共 60 张（每种图型均覆盖六种，每种退化总计 10 张）。",
+          "降质集不含注入故障图，冲突检出召回不适用；冲突误报率指正常图被报冲突的比例。",
+          "残留未通过主要来自 OCR 对模糊/低清小字号的误读（如柱标 25 读成 2、刻度 18 读成 1）：核验采信几何读数并如实报冲突，因而同时表现为数值偏差与正常图误报；后续方向是刻度/标签定向复核与更强预处理。",
+          "未启用 Tier 1 VLM；耗时是桌面无头 Chromium 的客户端单例耗时，不等价于中端手机首句时延。",
+        ]
+      : [
+          "合成集是程序生成的干净 SVG 渲染（720×480、白底、固定字体与布局、单一数据系列），不代表真实截图、翻拍、低质量照片或复杂版式的表现。",
+          "本次跑分未启用 Tier 1 VLM，也不含真实用户翻拍样本。",
+          "故障图覆盖四类：label_mismatch（柱/折线单点标注与柱高/点位不符）、no_calibration（柱图纵轴刻度数字缺失，只能靠柱标读值）、pie_sum（饼图标注占比合计不为 100）、pie_transfer（饼图两块间转移占比，合计仍为 100）；双轴、堆叠、遮挡等不在本期范围。",
+          "耗时是桌面无头 Chromium 的客户端单例耗时，不等价于中端手机首句时延。",
+        ];
   const report = computeBenchReport(cases, {
     dataset: relativeForDisplay(datasetDir),
-    note: `合成集 ${limitSpecs.length} 张（柱 ${countType("bar")} / 折线 ${countType("line")} / 饼 ${countType("pie")}；故障图 ${faultCount} 张），由 scripts/bench-real.ts 在无头 Chromium 中驱动真实管线现场产出预测（总耗时 ${elapsedSec}s）。`,
+    note:
+      suite === "degraded"
+        ? `降质集 ${limitSpecs.length} 张（柱 ${countType("bar")} / 折线 ${countType("line")} / 饼 ${countType("pie")}；blur/rotate/jpeg/lowres/glare/tint 各 10 张），由 scripts/bench-real.ts 在无头 Chromium 中现场施加退化并跑真实管线（总耗时 ${elapsedSec}s）。`
+        : `合成集 ${limitSpecs.length} 张（柱 ${countType("bar")} / 折线 ${countType("line")} / 饼 ${countType("pie")}；故障图 ${faultCount} 张），由 scripts/bench-real.ts 在无头 Chromium 中驱动真实管线现场产出预测（总耗时 ${elapsedSec}s）。`,
     pipeline: "real",
-    knownIssues: [
-      "合成集是程序生成的干净 SVG 渲染（720×480、白底、固定字体与布局、单一数据系列），不代表真实截图、翻拍、低质量照片或复杂版式的表现。",
-      "本次跑分未启用 Tier 1 VLM，也不含真实用户翻拍样本。",
-      "故障图仅覆盖 label_mismatch（柱/折线单点标注与柱高/点位不符）与 pie_sum（饼图标注占比合计不为 100）两类；双轴、堆叠、缺刻度、遮挡等故障尚未纳入。",
-      "耗时是桌面无头 Chromium 的客户端单例耗时，不等价于中端手机首句时延。",
-    ],
+    knownIssues,
+    command: suite === "degraded" ? "pnpm bench:degraded" : "pnpm bench:real",
   });
 
   if (writeFiles) {
@@ -319,8 +380,11 @@ try {
       join(datasetDir, "cases.json"),
       `${JSON.stringify(
         {
-          name: "chartear-synthetic-300",
-          note: "由 pnpm bench:real 生成的合成集真值/预测快照（预测来自真实管线现场跑分）；可用 pnpm bench --dataset 直接复算指标。",
+          name: suite === "degraded" ? "chartear-degraded-60" : "chartear-synthetic-300",
+          note:
+            suite === "degraded"
+              ? "由 pnpm bench:degraded 生成的降质集真值/预测快照（退化图由浏览器 Canvas 施加，预测来自真实管线）；可用 pnpm bench --dataset 直接复算指标。"
+              : "由 pnpm bench:real 生成的合成集真值/预测快照（预测来自真实管线现场跑分）；可用 pnpm bench --dataset 直接复算指标。",
           cases,
         },
         null,
@@ -334,12 +398,18 @@ try {
     console.log(JSON.stringify(report, null, 2));
   } else {
     const m = report.metrics;
-    console.log(`数据集：${datasetDir}（${report.totalCases} 例，真实管线）`);
+    console.log(
+      `数据集：${datasetDir}（${report.totalCases} 例，${suite === "degraded" ? "降质集" : "合成集"}，真实管线）`,
+    );
     console.log(`分类准确率          ${(m.classificationAccuracy * 100).toFixed(1)}%`);
     console.log(`结构完全匹配率      ${(m.structureExactMatch * 100).toFixed(1)}%`);
     console.log(`数值相对误差中位    ${(m.valueRelativeErrorMedian * 100).toFixed(1)}%`);
     console.log(`数值相对误差 P90    ${(m.valueRelativeErrorP90 * 100).toFixed(1)}%`);
-    console.log(`冲突检出召回        ${(m.conflictRecall * 100).toFixed(1)}%`);
+    console.log(
+      `冲突检出召回        ${
+        report.faultCases === 0 ? "不适用（无注入故障）" : `${(m.conflictRecall * 100).toFixed(1)}%`
+      }`,
+    );
     console.log(`冲突误报率          ${(m.conflictFalsePositiveRate * 100).toFixed(1)}%`);
     console.log(`规则问答准确率      ${(m.qaAccuracy * 100).toFixed(1)}%`);
     console.log(

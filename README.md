@@ -18,7 +18,7 @@
 
 </div>
 
-> **当前状态（2026-12-28）**：三类图 Tier 0 全链路 + 中文 OCR + Tier 1 VLM 接入 + Web 完整功能 + 真实跑分，版本 `1.0.0-alpha.4`。**柱状图、折线图、饼图**都能在浏览器内走完 上传/示例图 → 几何 + 中文 OCR → Chart-IR → 核验 → 语音播报 → 手指/键盘探索 → 规则问答与语音听写提问。**Tier 1** 在支持 WebGPU 的设备上懒加载 `SmolVLM-500M-Instruct`（q4）只补缺，无 WebGPU、失败或单次推理超过 20 秒时静默回退 Tier 0。**300 例合成集真实跑分**（`pnpm bench:real`）：分类 100%、结构 99.0%、数值误差中位 0% / P90 2.3%、冲突召回 98.3%、误报 3.8%、问答 99.0%。**自动部署**已接通：push `main` 触发 GitHub Pages（<https://ntars.github.io/chartear/>）与 EdgeOne Pages（`edgeone.json`）。已知未验证：真实翻拍与手机相机样本、无头环境下的 VLM 生成步骤、读屏软件全流程验收，见第 15 章与 [CHANGELOG.md](./CHANGELOG.md)。
+> **当前状态（2026-12-28）**：三类图 Tier 0 全链路 + 中文 OCR + Tier 1 VLM 接入 + Web 完整功能 + 离线包 + 真实跑分，版本 `1.0.0-alpha.5`。**柱状图、折线图、饼图**都能在浏览器内走完 上传/示例图 → 几何 + 中文 OCR → Chart-IR → 核验 → 语音播报 → 手指/键盘探索 → 规则问答与语音听写提问。**Tier 1** 在支持 WebGPU 的设备上懒加载 `SmolVLM-500M-Instruct`（q4）只补缺，无 WebGPU、失败或单次推理超过 20 秒时静默回退 Tier 0；有头 Chrome（Apple Metal WebGPU）已完成加载（18.45 s）与单次推理（3.25 s），但通用提示词下的输出尚未解析出 JSON。**300 例合成集真实跑分**（`pnpm bench:real`）：分类 100%、结构 99.7%、数值误差中位 0% / P90 0%、冲突召回 100%、误报 0%、问答 99.7%，单例中位 366 ms / P90 412 ms，1 例未通过；**60 例降质集**（`pnpm bench:degraded`，模糊/旋转/JPEG/低清/反光/偏色各 10 张）：分类 100%、结构 98.3%、数值 P90 5.6%、误报 15.0%、问答 98.3%，13 例未通过。**离线包** `pnpm package:offline` 产出 `apps/web/dist-offline/` 与 `dist-offline.zip`（11 个文件 10.31 MB，含 OCR 资源与示例图，断网可用）；浏览器 E2E（`pnpm e2e` / `pnpm e2e:offline`）已纳入 CI。**自动部署**已接通：push `main` 触发 GitHub Pages（<https://ntars.github.io/chartear/>）与 EdgeOne Pages（`edgeone.json`）。已知未验证：真实手机翻拍与相机样本、读屏软件全流程验收；见第 15 章与 [CHANGELOG.md](./CHANGELOG.md)。
 
 ---
 
@@ -31,7 +31,7 @@
 | 项目类型 | 无障碍阅读器（PWA）与可复用内核（npm 包） |
 | 面向谁 | 视障与低视力读者；以及需要让图表可被读屏理解的教师、编辑、数据工作者 |
 | 产出 | Chart-IR 结构化对象、按整体到局部的语音播报、声音与触觉探索索引、带来源与置信度的核验结果 |
-| 当前版本 | `1.0.0-alpha.4`（`package.json`），`1.0.0` 之前不发布 tag |
+| 当前版本 | `1.0.0-alpha.5`（`package.json`），`1.0.0` 之前不发布 tag |
 | 维护状态 | 活跃开发，单人维护（参赛期间为 3–5 人团队），只维护 `main` 单一主干 |
 | 许可证 | MIT（见第 19 章） |
 | 元数据 | 命名、仓库描述与话题见 [docs/naming.md](./docs/naming.md) |
@@ -68,15 +68,16 @@
 | --- | --- | --- |
 | 单一数据契约 | 所有模块只通过 Chart-IR v0.1 交换数据，字段带来源与置信度 | [packages/ir/src/schema.ts](./packages/ir/src/schema.ts)；`packages/ir/test/schema.test.ts` 7 条测试，2026-12-28 通过 |
 | 零服务器静态形态 | 无后端、无账号、无 API Key，部署只需静态托管 | 仓库无服务端代码与后端依赖；`apps/web/dist` 为纯静态产物，`pnpm preview` 本地可访问 |
-| 单文件离线包 | 可拷贝到 U 盘或内网共享，断网可用 | `pnpm build:single` 产出 `apps/web/dist-single/chartear.html`（2026-12-28 实测 216.73 kB，gzip 73.12 kB） |
+| 单文件离线包 | 可拷贝到 U 盘或内网共享，断网可用 | `pnpm build:single` 产出 `apps/web/dist-single/chartear.html`（2026-12-28 实测 222.46 kB，gzip 75.42 kB）；`pnpm package:offline` 另打包完整离线包（`dist-offline/` 与 `dist-offline.zip`，11 个文件 10.31 MB，含 OCR 与示例图） |
+| 降质鲁棒性 | 倾斜、模糊、压缩、低清、反光、偏色六类退化下仍保持主流程可用，失败如实报冲突 | `pnpm bench:degraded`：60 例降质集分类 100%、结构 98.3%、数值 P90 5.6%、问答 98.3%，13 例未通过（均为 OCR 小字误读）；见 `docs/bench-degraded.md` |
 | 分层降级设计 | Tier 0 只靠 OCR、几何与规则即可完整工作，大模型为可选增强 | [ADR-0002](./docs/adr/0002-tier0-without-vlm.md)；`detectTier()` 分档，WebGPU 设备懒加载 `SmolVLM-500M-Instruct`，失败或超时回退 Tier 0 |
 
 **局限**
 
 | 局限 | 影响范围 | 临时规避方式 |
 | --- | --- | --- |
-| 尚未在真实手机翻拍/低质量照片上验证 | 手机拍照场景可能识别失败或数值偏差 | 优先用清晰截图或扫描件；翻拍样本与鲁棒性待补 |
-| 无头环境下 Tier 1 `model.generate` 未完成实测 | 无法在无 GPU 的 CI 中验证 VLM 生成质量 | 生成步骤需在带硬件 WebGPU 的桌面浏览器手测；失败会超时回退 Tier 0 |
+| 尚未在真实手机翻拍/相机照片上验证（已用 60 例合成退化集覆盖模糊/旋转/JPEG/低清/反光/偏色） | 手机拍照场景可能识别失败或数值偏差 | 优先用清晰截图或扫描件；降质集仍有 13/60 例因模糊/低清小字误读未通过 |
+| Tier 1 VLM 输出尚不可用 | 有头 Chrome + 硬件 WebGPU 已能完成加载与单次推理（3.25 s），但通用提示词下输出未解析出 JSON，返回空读数；无头环境 `model.generate` 仍会卡住 | VLM 仅作可选增强，失败/超时 20 秒自动回退 Tier 0；提示词待按 SmolVLM 模板细化 |
 | 尚无真实视障用户测试记录 | 手势、声音映射与话术均为设计假设 | 计划邀请 2–3 位真实用户远程试用并记录 |
 | 规划只覆盖柱状图、折线图、饼图 | 其他图型不在 1.0 范围 | 无；遇到不支持的图型应明确告知用户（规划行为） |
 | 仅中文界面与中文播报 | 非中文用户不可用 | 无；英文及其他语言不在 1.0 范围 |
@@ -86,17 +87,17 @@
 
 ## 3. 核心功能
 
-当前版本（`1.0.0-alpha.4`）已可用功能（2026-12-28）：
+当前版本（`1.0.0-alpha.5`）已可用功能（2026-12-28）：
 
 - 上传或选择示例图并播报整体：上传 PNG/JPG/SVG 或点柱状图 / 折线图 / 饼图示例，播报图型、点数、最高/最低、趋势或占比与中文标题。状态：已实现（柱状图、折线图、饼图；Tier 0 几何 + 中文 OCR）。
 - 手指探索：在图上滑动，音高随数值、声像随横向位置变化；折线经过数据点连续滑音，饼图按扇区探索；停住播报当前点；轻点钉住；方向键 + 空格等价可用；音高范围可在设置中切换。状态：已实现（三类图）。
 - 文字与语音提问：预设问句与输入框，返回带引用点的回答；支持浏览器语音听写（不可用时提示直接输入）。状态：已实现（规则问答 10 类意图）。
 - 自我核验：8 条规则按图型生效（柱 5%、折线 8%、饼 5 个百分点阈值，饼图合计归一项），输出通过/注意、冲突一句话解释与整体置信度。状态：已实现（三类图）。
-- Tier 1 VLM 增强：支持 WebGPU 的设备在后台懒加载 `SmolVLM-500M-Instruct`（q4），只补标题、轴名与缺失点，不覆盖几何/OCR；无 WebGPU、失败或超时 20 秒回退 Tier 0。状态：接入完成；无头环境生成步骤未完成实测。
+- Tier 1 VLM 增强：支持 WebGPU 的设备在后台懒加载 `SmolVLM-500M-Instruct`（q4），只补标题、轴名与缺失点，不覆盖几何/OCR；无 WebGPU、失败或超时 20 秒回退 Tier 0。状态：接入完成；有头 Chrome（Apple Metal WebGPU）实测加载 18.45 s、单次推理 3.25 s，但输出未解析出 JSON（返回空读数）；无头环境生成步骤仍会卡住并超时回退。
 - 核验报告导出：导出 Chart-IR JSON 与单文件可读 HTML（概览、核验、逐点表、规则明细）。状态：已实现。
 - 设置与最近记录：语速（0.8–2.0）、停住朗读延迟（300–800 ms）、探索音高范围、仅基础模式；最近记录存本机 IndexedDB（最多 20 条，可清空）；30 秒上手教程。状态：已实现。
-- 评测脚本：`pnpm bench:real` 用无头 Chromium 驱动真实管线跑 300 例合成集（柱 / 折线 / 饼各 100、故障 60），输出 `docs/bench.md`（含分图型、混淆矩阵、耗时、失败分类）与 `cases.json` 快照；`pnpm bench` 读取快照离线复算。状态：已实现。
-- 单文件离线包构建：`pnpm build:single` 产出单个 HTML（216.73 kB）。状态：构建可用；OCR 资源在 `public/ocr` 外部按需加载，不随单文件内联。
+- 评测脚本：`pnpm bench:real` 用无头 Chromium 驱动真实管线跑 300 例合成集（柱 / 折线 / 饼各 100、故障 60，含 `label_mismatch` / `no_calibration` / `pie_sum` / `pie_transfer` 四类），输出 `docs/bench.md`（含分图型、混淆矩阵、耗时、失败分类）与 `cases.json` 快照；`pnpm bench:degraded` 跑 60 例降质集（模糊/旋转/JPEG/低清/反光/偏色）并写 `docs/bench-degraded.md`；`pnpm bench` 读取快照离线复算。状态：已实现。
+- 单文件与离线包：`pnpm build:single` 产出单个 HTML（222.46 kB，gzip 75.42 kB）；`pnpm package:offline` 打包 `apps/web/dist-offline/` 与 `dist-offline.zip`（11 个文件 10.31 MB，含 `chartear.html`、`ocr/`、`samples/`、`README.txt`），解压后打开 `chartear.html` 即可完整运行（含中文 OCR）。状态：已实现；浏览器 E2E 覆盖 PWA 与离线包两种形态。
 
 ---
 
@@ -116,7 +117,7 @@
 - **价值**：不必运行服务器或申请 API Key，机构可把产物放到任意静态托管、内网目录或 U 盘；没有服务端即没有图片上传与服务器成本，隐私承诺可被审计。
 - **实现方式**：Vite 静态构建；`pnpm build` 生成带 Service Worker 的 PWA（`apps/web/dist`），`pnpm build:single` 通过 `vite-plugin-singlefile` 内联全部脚本与样式，生成单个 `chartear.html`。
 - **差异化**：Seeing AI、Lookout、Be My Eyes 等视觉辅助应用把图片发往云端，离线不可用；本项目把推理放在浏览器内，断网时仍可运行基础档。
-- **证据**：`pnpm build` 2026-12-28 产出 PWA（预缓存 8 项 / 212.01 KiB）；`pnpm build:single` 产出 216.73 kB 单文件；仓库内无服务端代码。
+- **证据**：`pnpm build` 2026-12-28 产出 PWA（首屏 JS 214.98 kB / gzip 73.10 kB，预缓存 8 项 / 217.61 KiB）；`pnpm build:single` 产出 222.46 kB 单文件；`pnpm package:offline` 产出 10.31 MB 离线包（11 个文件）与 10.32 MB zip；仓库内无服务端代码。
 
 ### 4.3 可访问性写入入口页基线
 
@@ -130,7 +131,7 @@
 - **价值**：低端手机与老浏览器不因缺少 WebGPU 被拒之门外；设备有算力时才加载多模态模型，避免把所有用户都绑在大模型上。
 - **实现方式**：`detectTier()` 检测 WebGPU 与内存（≥4 GB）决定 `tier0`/`tier1`；Tier 0 用 OCR、像素几何与规则完成三类图全文流程；Tier 1 在后台懒加载 transformers.js（CDN ESM，不进主包）与 `SmolVLM-500M-Instruct` q4，仅补缺失字段，失败/超时静默回退。
 - **差异化**：浏览器内 VLM 方案（transformers.js 类）通常默认用户有较好显卡与网络；本项目把 VLM 定义为增强层而非必需层，Tier 0 独立可用。
-- **证据**：[packages/extract-vlm/src/index.ts](./packages/extract-vlm/src/index.ts) 与 [ADR-0002](./docs/adr/0002-tier0-without-vlm.md)；无 WebGPU 时 `loadWebGpuVlm()` 返回 `unavailable` 且不加载模型；单次推理超时 20 秒回退（`VLM_RUN_TIMEOUT_MS`）；300 例合成集在不启用 VLM 的 Tier 0 下分类 100%、结构 99.0%。
+- **证据**：[packages/extract-vlm/src/index.ts](./packages/extract-vlm/src/index.ts) 与 [ADR-0002](./docs/adr/0002-tier0-without-vlm.md)；无 WebGPU 时 `loadWebGpuVlm()` 返回 `unavailable` 且不加载模型；单次推理超时 20 秒回退（`VLM_RUN_TIMEOUT_MS`）；300 例合成集在不启用 VLM 的 Tier 0 下分类 100%、结构 99.7%；60 例降质集分类 100%、结构 98.3%。
 
 ---
 
@@ -186,10 +187,10 @@
 | PWA | vite-plugin-pwa | `^2.0.0` | Service Worker 与 manifest |
 | 单文件 | vite-plugin-singlefile | `^2.3.4` | 离线单 HTML |
 | 数据校验 | zod | `^4.6.7` | Chart-IR schema |
-| OCR | tesseract.js `^7.0.0`（本地资源，`eng 4.0.0_fast` + `chi_sim 4.0.0_best`） | 按 `apps/web/package.json` | 浏览器内 OCR |
+| OCR | tesseract.js `^7.0.0`（本地资源，`eng 4.0.0_fast` + `chi_sim 4.0.0_fast`；`CHARTEAR_CHI_SIM_MODEL=best` 可切回 `4.0.0_best`） | 按 `apps/web/package.json` | 浏览器内 OCR |
 | VLM（可选） | `@huggingface/transformers@3.8.1`（CDN 运行时加载）+ `SmolVLM-500M-Instruct` q4 | 不随包分发 | Tier 1 懒加载增强 |
-| 评测驱动 | playwright-core | `^1.66.1`（devDependency） | `pnpm bench:real` 无头 Chromium |
-| 测试 | Vitest | `^5.1.2` | 单元测试（18 文件 87 测试） |
+| 评测与 E2E 驱动 | playwright-core | `^1.66.1`（devDependency） | `pnpm bench:real`、`pnpm bench:degraded` 与 `pnpm e2e` / `pnpm e2e:offline` 的无头 Chromium |
+| 测试 | Vitest | `^5.1.2` | 单元测试（20 文件 94 测试） |
 | 静态检查 | ESLint `^10.17.0`、typescript-eslint `^8.77.0`、Prettier `^3.10.3` | 按根 `package.json` | lint 与格式 |
 | 脚本执行 | tsx | `^4.23.16` | 运行 `scripts/*.ts` |
 | 类型定义 | @types/node | `^26.6.12` | Node API 类型 |
@@ -216,8 +217,8 @@ pnpm test
 预期输出（2026-12-28 实测）：
 
 ```text
- Test Files  18 passed (18)
-      Tests  87 passed (87)
+ Test Files  20 passed (20)
+      Tests  94 passed (94)
 ```
 
 升级：`git pull && pnpm install`。卸载：删除本仓库目录（本项目不做全局安装）。
@@ -232,9 +233,9 @@ pnpm test
 - **GitHub Pages 首次启用**：仓库 Settings → Pages → Source 选 `GitHub Actions`（工作流里的 `configure-pages` 也会尝试自动开启）；之后每次 push `main` 自动构建发布，无需再操作。
 - **EdgeOne Pages 首次启用**：控制台创建项目 → 导入 Git 仓库 → 选 `ntars/chartear`、生产分支 `main`；安装/构建/输出目录由 `edgeone.json` 覆盖（Node `22.21.1`、全局安装 pnpm `12.31.0`、`pnpm fetch:ocr && VITE_BASE=/ pnpm build`、输出 `apps/web/dist`），无需在控制台另填。之后 push `main` 自动触发。
 - **基路径**：根域名部署用 `VITE_BASE=/` 构建，`index.html` 资源引用、Service Worker 作用域、manifest `start_url` 与 OCR 资源路径都跟随 base；项目页部署默认 `/chartear/`，无需设置。
-- **OCR 资源准备**：`pnpm fetch:ocr` 把 `tesseract.js` 的 worker 与 wasm 核心从本地 `node_modules` 复制到 `apps/web/public/ocr`（离线、可复现），联网下载 `eng 4.0.0_fast` 与 `chi_sim 4.0.0_best` 两个语言包（3 个镜像回退 + gzip 校验，重复运行跳过有效文件）；共 5 个文件约 19.9 MB。OCR 资源不入库、不进 Service Worker 预缓存，随 `dist/ocr/` 一起发布。
+- **OCR 资源准备**：`pnpm fetch:ocr` 把 `tesseract.js` 的 worker 与 wasm 核心从本地 `node_modules` 复制到 `apps/web/public/ocr`（离线、可复现），联网下载 `eng 4.0.0_fast` 与 `chi_sim` 两个语言包（3 个镜像回退 + gzip 校验，重复运行跳过有效文件）；默认 `chi_sim 4.0.0_fast`（1.73 MB），共 5 个文件约 9.7 MB；`CHARTEAR_CHI_SIM_MODEL=best pnpm fetch:ocr` 可切回 `4.0.0_best`（11.43 MB，按 `tessdata/.chi_sim-model` 戳自动重下）。OCR 资源不入库、不进 Service Worker 预缓存，随 `dist/ocr/` 一起发布。
 - **本地验证**：`pnpm build && pnpm preview` 后访问 `http://localhost:4173/chartear/`；`VITE_BASE=/ pnpm build && VITE_BASE=/ pnpm preview` 模拟根路径部署。
-- **离线分发**：`pnpm build:single` 产出 `apps/web/dist-single/chartear.html`，可直接拷贝或在任意静态目录打开（不含 OCR 资源）。两种分发方式都不需要容器或后端。
+- **离线分发**：`pnpm build:single` 产出 `apps/web/dist-single/chartear.html`（不含 OCR 资源）；`pnpm package:offline` 产出 `apps/web/dist-offline/` 目录与 `apps/web/dist-offline.zip`（11 个文件 10.31 MB，含 `chartear.html`、`ocr/`、`samples/` 与 `README.txt`），解压后打开 `chartear.html` 即完整可用。两种分发方式都不需要容器或后端。
 
 ---
 
@@ -244,7 +245,7 @@ pnpm test
 
 启动开发服务器，打开页面后可见标题「听图 ChartEar」、上传/示例图入口、设置面板（语速、停住延迟、仅基础模式）与隐私说明。
 
-首次运行前先下载本地 OCR 资源（worker、WASM 核心、`eng` 与 `chi_sim` 语言包，约 19.9 MB，共 5 个文件，已 gitignore）：
+首次运行前先下载本地 OCR 资源（worker、WASM 核心、`eng` 与 `chi_sim` 语言包，约 9.7 MB，共 5 个文件，已 gitignore）：
 
 ```bash
 pnpm fetch:ocr
@@ -298,22 +299,42 @@ pnpm bench --dataset packages/bench/datasets/synthetic-300 --no-write
 
 不带 `--dataset` 时读 6 例骨架样例集（`packages/bench/datasets/skeleton`），用于验证「数据集 → 指标 → 报告」链路；`--out <文件>` 可改输出路径（默认 `docs/bench.md`）。合成集是程序生成的干净 SVG，不代表真实翻拍照片的准确率。
 
+60 例降质集（模糊/旋转/JPEG/低清/反光/偏色各 10 张，三种图型各 20 张且均覆盖六种退化）：
+
+```bash
+pnpm bench:degraded
+```
+
+同一驱动在无头 Chromium 中现场对合成图施加退化并跑真实管线，写 `docs/bench-degraded.md` 与 `packages/bench/datasets/degraded-60/cases.json`；支持 `--limit <n>`、`--no-write`、`--concurrency <n>`、`--only <id,...>`。降质集无注入故障，报告与 CLI 的「冲突检出召回」显示「不适用（无注入故障）」；离线复算用 `pnpm bench --dataset packages/bench/datasets/degraded-60 --no-write`。
+
+### 8.4 离线包与浏览器端到端
+
+```bash
+pnpm package:offline   # build:single + 打包 dist-offline/ 与 dist-offline.zip
+pnpm e2e               # 无头 Chromium 打开 PWA 构建（PWA 模式）
+pnpm e2e:offline       # 无头 Chromium 打开离线包
+```
+
+`pnpm package:offline` 先执行 `pnpm build:single`，再把 `dist-single/` 的 `chartear.html`、`ocr/`、`samples/` 复制到 `apps/web/dist-offline/`，写入 `README.txt`，并用纯 JS 存储型 zip（`scripts/lib/zip.ts`）生成 `apps/web/dist-offline.zip`。`pnpm e2e` 与 `pnpm e2e:offline` 各自启动内置静态服务器，分别映射 `apps/web/dist`（base `/chartear/`）与 `apps/web/dist-offline`（入口 `/chartear.html`），依次验证三张示例图概览、规则问答与核验面板，并拦截外网请求：可选 Tier 1 的 jsDelivr / HF 域只记数，其他外网请求即失败。两条 E2E 都已纳入 `.github/workflows/ci.yml`。
+
 ---
 
 ## 9. 配置说明
 
-构建期只有两个环境变量；其余行为由构建命令与 `apps/web/vite.config.ts` 决定。
+构建期有两个环境变量，另有一个仅用于 `pnpm fetch:ocr` 的 OCR 资源变量；其余行为由构建命令与 `apps/web/vite.config.ts` 决定。
 
 | 环境变量 | 默认值 | 作用 | 示例 |
 | --- | --- | --- | --- |
 | `VITE_BASE` | 构建/预览 `/chartear/`；开发 `/`；单文件 `./` | 站点部署基路径，决定资源引用、Service Worker 作用域、manifest `start_url` 与 OCR 资源路径 | `VITE_BASE=/ pnpm build`（根域名部署，如 EdgeOne Pages） |
 | `VITE_VLM_HOST` | 空（使用 `https://hf-mirror.com/`） | Tier 1 模型权重下载源；设置后覆盖默认镜像与 `localStorage["chartear.vlmHost"]` | `VITE_VLM_HOST=https://huggingface.co/ pnpm build` |
+| `CHARTEAR_CHI_SIM_MODEL` | 空（`chi_sim 4.0.0_fast`，1.73 MB） | 仅 `pnpm fetch:ocr` 使用；设为 `best` 切换为 `4.0.0_best`（11.43 MB），并按 `tessdata/.chi_sim-model` 戳自动重下 | `CHARTEAR_CHI_SIM_MODEL=best pnpm fetch:ocr` |
 
 | 构建模式 | 命令 | 产物 | 路径基准 |
 | --- | --- | --- | --- |
 | PWA（项目页） | `pnpm build` | `apps/web/dist/` | `/chartear/` |
 | PWA（根路径） | `VITE_BASE=/ pnpm build` | `apps/web/dist/` | `/` |
 | 单文件 | `pnpm build:single` | `apps/web/dist-single/chartear.html` | `./` |
+| 离线包 | `pnpm package:offline` | `apps/web/dist-offline/` 与 `apps/web/dist-offline.zip` | `./` |
 | 开发 | `pnpm dev` | 内存服务 | `/` |
 
 配置优先级：`VITE_BASE` 环境变量 > 构建模式默认值。热更新：不支持；后续引入配置项（如核验阈值、模型清单）时在此登记键名、默认值与优先级。
@@ -368,7 +389,7 @@ console.log(ir.chartType, checkInvariants(ir).length); // bar 0
 
 完整可运行版本见 [scripts/demo-ir.ts](./scripts/demo-ir.ts)（`pnpm demo:ir`）。限流与配额：无（本地纯函数库）。
 
-各模块状态（2026-12-28，`1.0.0-alpha.4`）：`@chartear/ir`、`@chartear/verify`、`@chartear/narrate`、`@chartear/extract-geo`、`@chartear/extract-ocr`、`@chartear/media` 已具备柱状图、折线图、饼图三类图的真实实现（中文 OCR、按图型核验阈值、折线滑音与饼图扇区探索）；`@chartear/extract-vlm` 具备 `loadWebGpuVlm` 真实模型懒加载（CDN ESM + `SmolVLM-500M-Instruct` q4，单次推理 20 秒超时，失败静默回退）与可插拔后端契约；`@chartear/bench` 具备 300 例合成集生成器、真实管线报告指标（分图型、混淆矩阵、失败分类、耗时）与离线快照复算。接口签名以各包 `src/index.ts` 为准，完整规划见 [开发手册 §11–§14](./docs/handbook.md)。
+各模块状态（2026-12-28，`1.0.0-alpha.5`）：`@chartear/ir`、`@chartear/verify`、`@chartear/narrate`、`@chartear/extract-geo`、`@chartear/extract-ocr`、`@chartear/media` 已具备柱状图、折线图、饼图三类图的真实实现（中文 OCR、按图型核验阈值、折线滑音与饼图扇区探索；本轮另有倾斜纠偏、刻度一致集重拟合、圆点抗糊与 OCR 模糊图条件反锐化）；`@chartear/extract-vlm` 具备 `loadWebGpuVlm` 真实模型懒加载（CDN ESM + `SmolVLM-500M-Instruct` q4，单次推理 20 秒超时，失败静默回退）与可插拔后端契约；`@chartear/bench` 具备 300 例合成集（四类故障）、60 例降质集、真实管线报告指标（分图型、混淆矩阵、失败分类、耗时）与离线快照复算。接口签名以各包 `src/index.ts` 为准，完整规划见 [开发手册 §11–§14](./docs/handbook.md)。
 
 ---
 
@@ -379,6 +400,7 @@ chartear/
 ├── apps/web/                    # PWA（Vite + Preact）：上传、四模式、探索、问答、核验、设置、导出、最近记录
 │   ├── bench.html               # 评测夹具页（仅 vite dev 用，不进产品构建）
 │   ├── public/samples/          # 自制示例图 bar.svg / line.svg / pie.svg（MIT）
+│   ├── src/deskew.ts            # 倾斜估计（剪切投影方差）与纠偏位图
 │   └── src/{ui,explore,qa,verify,settings,export}/  # 界面组件、设置与导出
 ├── packages/
 │   ├── ir/                      # Chart-IR v0.1 schema + 不变量 + fuse（三类图）+ 单测
@@ -391,10 +413,11 @@ chartear/
 │   └── bench/                   # 合成集生成 / 指标 / 真实管线报告 / 离线快照 / CLI + 样例集 + 单测
 ├── docs/
 │   ├── handbook.md              # 开发手册（唯一总纲）
-│   ├── bench.md                 # 评测报告（pnpm bench:real 生成，真实管线 300 例）
+│   ├── bench.md                 # 合成集评测报告（pnpm bench:real 生成，真实管线 300 例）
+│   ├── bench-degraded.md        # 降质集评测报告（pnpm bench:degraded 生成，真实管线 60 例）
 │   ├── naming.md                # 命名、仓库描述与话题口径
-│   └── adr/                     # 架构决策记录（0001–0003）
-├── scripts/                     # demo-ir.ts、bench-real.ts、fetch-ocr-assets.mjs 与脚本说明
+│   └── adr/                     # 架构决策记录（0001–0004）
+├── scripts/                     # demo-ir.ts、bench-real.ts、e2e.ts、package-offline.ts、fetch-ocr-assets.mjs、lib/ 与脚本说明
 ├── .github/                     # Issue 模板与 CI / Deploy Pages 工作流
 ├── CHANGELOG.md / THIRD-PARTY.md / SECURITY.md / CODE_OF_CONDUCT.md
 ├── CONTRIBUTING.md
@@ -409,19 +432,24 @@ chartear/
 
 测试环境：Apple M5 Max、macOS（darwin）、Node.js v22.23.4、pnpm 12.31.0；日期 2026-12-28。
 
-测试方法：`pnpm test`、`pnpm build`、`pnpm build:single`、`pnpm bench:real`、`pnpm bench --no-write`，读取 Vite 输出、报告与快照。
+测试方法：`pnpm test`、`pnpm build`、`pnpm build:single`、`pnpm package:offline`、`pnpm e2e`、`pnpm e2e:offline`、`pnpm bench:real`、`pnpm bench:degraded`、`pnpm bench --no-write`，读取 Vite 输出、报告与快照。
 
 | 指标 | 数值 | 对比基线 |
 | --- | --- | --- |
-| 单元测试 | 18 个文件 / 87 条测试全部通过 | 无 |
-| 单文件离线包 | `chartear.html` 216.73 kB（gzip 73.12 kB） | 无 |
-| PWA 预缓存 | 8 项 / 212.01 KiB（OCR 资源不入预缓存） | 无 |
-| 单文件构建耗时 | 74 ms（Vite 输出）；PWA 构建 91 ms | 无 |
-| 单例端到端（合成集，客户端） | 中位 343 ms，P90 458 ms（几何 + OCR + 融合 + 核验 + 问答；无头 Chromium，含 OCR Worker 复用） | 首句 ≤ 3s 目标 |
-| 300 例真实跑分 | 分类 100.0%、结构 99.0%、数值误差中位 0.0% / P90 2.3%、冲突召回 98.3%、误报 3.8%、问答 99.0%；总耗时 36.3 s | 手册 §20.2 初赛目标全部达标 |
-| 评测离线复算 | `pnpm bench --dataset packages/bench/datasets/synthetic-300 --no-write` 复现以上指标 | 无 |
+| 单元测试 | 20 个文件 / 94 条测试全部通过 | 无 |
+| PWA 首屏资源 | JS 214.98 kB（gzip 73.10 kB）、CSS 6.92 kB（gzip 1.98 kB） | 首屏 JS ≤ 500 kB |
+| 单文件离线包 | `chartear.html` 222.46 kB（gzip 75.42 kB） | 无 |
+| 完整离线包 | `dist-offline/` 11 个文件 10.31 MB；`dist-offline.zip` 10.32 MB（含 OCR 资源与示例图） | 无 |
+| OCR 资源 | 5 个文件约 9.7 MB（`chi_sim 4.0.0_fast` 1.73 MB）；手动切 `best` 时约 19.9 MB | 手册 §21「OCR 模型 ≤ 15 MB」 |
+| PWA 预缓存 | 8 项 / 217.61 KiB（OCR 资源不入预缓存） | 无 |
+| 构建耗时 | 单文件 75 ms；PWA 93 ms（Vite 输出） | 无 |
+| 单例端到端（合成集，客户端） | 中位 366 ms，P90 412 ms（几何 + OCR + 融合 + 核验 + 问答；无头 Chromium，含 OCR Worker 复用） | 首句 ≤ 3s 目标 |
+| 300 例合成集真实跑分 | 分类 100.0%、结构 99.7%、数值误差中位 0.0% / P90 0.0%、冲突召回 100.0%、误报 0.0%、问答 99.7%；总耗时 37.2 s；1 例未通过（`pie-025` 标签「市场」读成「市」） | 手册 §20.2 初赛目标全部达标 |
+| 60 例降质集真实跑分 | 分类 100.0%、结构 98.3%、数值误差中位 0.0% / P90 5.6%、召回不适用（无注入故障）、误报 15.0%、问答 98.3%；中位 456 ms / P90 624 ms；13 例未通过 | 数值 P90 ≤ 8%、结构 ≥ 85%、问答 ≥ 90% 达标；误报 15.0% 未达 ≤ 10% |
+| 浏览器 E2E | `pnpm e2e` 与 `pnpm e2e:offline` 均通过：三张示例图、规则问答、核验；非预期外网请求 0、页面异常 0 | 已纳入 CI |
+| 评测离线复算 | `pnpm bench --dataset packages/bench/datasets/synthetic-300 --no-write` 与 `--dataset packages/bench/datasets/degraded-60 --no-write` 复现以上指标 | 无 |
 
-瓶颈分析：单文件产物 216.73 kB 仍远低于 500 kB 的首屏 JS 预算；主要运行时开销是 OCR 首次加载 Worker、WASM 与两个语言包（约 19.9 MB，之后由浏览器缓存复用）。调优建议：按 [开发手册 §21](./docs/handbook.md) 的包体预算跟踪中文语言包与模型加载对首屏的影响。
+瓶颈分析：单文件产物 222.46 kB、PWA 首屏 JS 214.98 kB 均远低于 500 kB 首屏预算；主要运行时开销是 OCR 首次加载 Worker、WASM 与两个语言包（约 9.7 MB，之后由浏览器缓存复用）。降质集的 13 例未通过集中在模糊/低清小字的 OCR 误读（如柱标 25 读成 2、刻度 18 读成 1）与 15.0% 的正常图误报，后续方向是刻度/标签定向复核与更强预处理；包体与模型加载预算按 [开发手册 §21](./docs/handbook.md) 跟踪。
 
 ---
 
@@ -454,9 +482,9 @@ chartear/
 | 操作系统（开发与构建） | macOS、Linux、Windows | macOS 已验证（2026-12-28）；Linux、Windows 未验证 |
 | Node.js | `>=22` | v22.23.4 已验证；其他 22.x 未验证 |
 | 包管理 | pnpm `12.31.0` | 已验证 |
-| 浏览器（构建产物） | 支持 ES2022 的现代浏览器（近两年的 Chrome、Edge、Safari、Firefox） | 仅无头 Chrome（桌面）验证；Safari/Firefox 与移动端未验证，W3 建立三设备 E2E 矩阵 |
+| 浏览器（构建产物） | 支持 ES2022 的现代浏览器（近两年的 Chrome、Edge、Safari、Firefox） | 无头 Chromium 桌面验证（PWA 与离线包 E2E），以及有头 Chrome（macOS）硬件 WebGPU 验证；Safari/Firefox 与移动端未验证 |
 | 语音听写 | 实现 Web Speech API 的浏览器（Chrome、Edge 等） | 不支持时界面提示直接输入；未做跨浏览器验证 |
-| Tier 1 VLM（可选） | 支持 WebGPU 的桌面 Chrome / Edge 等 | 无头 Chromium 实测：库与模型加载、处理器输入管线通过；生成步骤 3 分 40 秒未返回，未完成实测；不支持时自动回退 Tier 0 |
+| Tier 1 VLM（可选） | 支持 WebGPU 的桌面 Chrome / Edge 等 | 有头 Chrome（macOS，Apple Metal-3）实测：加载 18.45 s、单次推理 3.25 s 完成，但通用提示词下输出未解析出 JSON（返回空读数）；无头 Chromium 下生成步骤仍会卡住（20 秒超时回退 Tier 0）；不支持时自动回退 Tier 0 |
 | 读屏软件 | VoiceOver（iOS、macOS）、TalkBack（Android） | 未验证；验收清单见开发手册 §19 |
 | 数据库 | 不适用 | 无服务端与数据库；本机使用 `localStorage` 与 IndexedDB |
 
@@ -470,12 +498,12 @@ chartear/
 
 | 问题描述 | 影响范围 | 临时规避方案 | 跟踪链接 |
 | --- | --- | --- | --- |
-| 真实手机翻拍/低质量照片未验证；合成集是干净 SVG | 拍照识别可能偏差或失败 | 优先用清晰截图/扫描件；合成集指标不代表翻拍表现 | [issues](https://github.com/ntars/chartear/issues) |
-| 中文 OCR 依赖 `chi_sim 4.0.0_best`（11.43 MB），首次识别需下载/加载，且仍有少量图例名识别错（如 `Ht`、「市」） | 首次时延与个别标签 | 首次后由浏览器缓存；标签缺失时核验会提示需确认 | [issues](https://github.com/ntars/chartear/issues) |
-| 单文件 `chartear.html` 不含 OCR 资源，单独拷走时只能降级为几何（无数值） | 离线分发 | 连同 `ocr/` 目录一起拷贝；或部署完整 `dist/` | [issues](https://github.com/ntars/chartear/issues) |
-| Tier 1 VLM 无头环境 `model.generate` 未完成实测（加载与输入管线已通，生成卡住超时） | 无硬件 WebGPU 的验证环境 | 带硬件 WebGPU 的桌面浏览器手测；失败/超时 20 秒自动回退 Tier 0 | [issues](https://github.com/ntars/chartear/issues) |
-| 300 例合成集故障仅覆盖 `label_mismatch` 与 `pie_sum` 两类，正常图仍有 9 例误报（多为 OCR 把标签数字读错） | 评测覆盖 | 手工构造更多故障样张；误报属保守报警 | [issues](https://github.com/ntars/chartear/issues) |
-| 无浏览器端到端测试纳入 CI；CI 只做静态门禁（类型、lint、格式、单测、构建、bench 离线复算） | 回归验证 | 本地运行 `pnpm test`、`pnpm typecheck`、`pnpm lint`、`pnpm format:check`、`pnpm build`、`pnpm bench:real` | [issues](https://github.com/ntars/chartear/issues) |
+| 真实手机翻拍/相机照片未验证；现有样本是合成图与 60 例合成退化集 | 真实拍照可能出现构图裁切、透视、强反光等问题 | 优先用清晰截图/扫描件；降质集指标不代表真实翻拍表现 | [issues](https://github.com/ntars/chartear/issues) |
+| 降质集 13/60 例未通过、正常图误报 15.0%：模糊/低清小字（柱标、刻度）被 OCR 误读 | 模糊、低清照片的读数与误报 | 核验会如实提示冲突；后续做刻度/标签定向复核与更强预处理 | [issues](https://github.com/ntars/chartear/issues) |
+| 中文 OCR 默认 `chi_sim 4.0.0_fast`（1.73 MB，5 个 OCR 文件约 9.7 MB），仍有少量标签识别错（如 `pie-025` 的「市场」读成「市」） | 个别标签 | 首次后由浏览器缓存；可用 `CHARTEAR_CHI_SIM_MODEL=best pnpm fetch:ocr` 切高精度包；标签缺失时核验会提示需确认 | [issues](https://github.com/ntars/chartear/issues) |
+| 单文件 `chartear.html` 不含 OCR 资源，单独拷走时只能降级为几何（无数值） | 离线分发 | 用 `pnpm package:offline` 取完整离线包（`dist-offline/` 或 `dist-offline.zip`，含 `ocr/`） | [issues](https://github.com/ntars/chartear/issues) |
+| Tier 1 VLM 输出尚不可用：有头 Chrome 硬件 WebGPU 能完成加载与推理，但输出未解析出 JSON；无头环境 `model.generate` 仍卡住 | VLM 增强质量 | 提示词按 SmolVLM 模板细化；失败/超时 20 秒自动回退 Tier 0 | [issues](https://github.com/ntars/chartear/issues) |
+| 300 例合成集故障覆盖 `label_mismatch` / `no_calibration` / `pie_sum` / `pie_transfer` 四类，仍有 1 例标签误读（`pie-025`） | 评测覆盖 | 手工构造更多故障样张（双轴、堆叠、遮挡等） | [issues](https://github.com/ntars/chartear/issues) |
 | 语音听写依赖浏览器 `SpeechRecognition`（部分实现会把录音发往厂商服务） | 隐私与可用性 | 不点语音提问即不申请麦克风；可改为键盘或系统输入法语音输入 | [issues](https://github.com/ntars/chartear/issues) |
 
 **当前限制**
@@ -486,11 +514,11 @@ chartear/
 
 | 功能 | 状态说明 | 计划状态 |
 | --- | --- | --- |
-| 手机翻拍鲁棒性（倾斜/反光/低清） | 未实现；合成集只是干净 SVG | 已排期（W3） |
-| Tier 1 生成步骤在硬件 WebGPU 上的实测与提示词调优 | 已接入并可加载，生成步骤无头环境卡住（已加 20 秒超时）；提示词未按模型微调 | 已排期（W3） |
+| 真实手机翻拍（相机实拍）与透视/裁切鲁棒性 | 未实现；已有 60 例合成退化集（模糊/旋转/JPEG/低清/反光/偏色），尚缺真实照片样本 | 未排期 |
+| Tier 1 提示词调优（按 SmolVLM 模板约束 JSON 输出） | 硬件 WebGPU 加载与推理已通（18.45 s / 3.25 s），输出未解析出 JSON；无头环境仍卡住（20 秒超时回退） | 未排期 |
 | 读屏软件全流程验收（VoiceOver / TalkBack） | 未做 | 已排期（W4） |
-| 浏览器端到端测试纳入 CI | 本地有 Playwright 脚本；CI 未跑浏览器 E2E | 已排期（W4） |
-| 更多故障类型（双轴、堆叠、缺刻度、遮挡） | 合成集仅两类故障 | 未排期 |
+| 三设备 E2E（Safari/Firefox/移动端） | 目前仅无头 Chromium 的 PWA 与离线包 E2E，已纳入 CI | 未排期 |
+| 更多故障类型（双轴、堆叠、遮挡）与降质集误报收敛 | 合成集已覆盖四类注入故障；降质集误报 15.0%、13/60 未通过 | 未排期 |
 
 ---
 
@@ -511,8 +539,8 @@ chartear/
 | 骨架补齐：VLM 后端接口、bench 脚本、设置、JSON/HTML 导出、CI 工作流 | 已完成 | 1.0.0-alpha.2 |
 | 自动部署：GitHub Pages 工作流、EdgeOne `edgeone.json`、`VITE_BASE` 可配置基路径、可复现 OCR 资源准备 | 已完成 | 1.0.0-alpha.3 |
 | 折线图与饼图全链路、中文 OCR（chi_sim 高精度包 + 双遍漂白）、Tier 1 VLM 懒加载接入、Web 完整功能（四模式 / 教程 / 取消 / 历史 / 导出 / 语音听写）、300 例合成集真实跑分 | 已完成 | 1.0.0-alpha.4 |
-| 手机翻拍鲁棒性、VLM 生成步骤硬件 WebGPU 实测与提示词调优、核验规则细化 | 未开始 | 1.0.0-alpha.5 |
-| 单文件离线包完整功能、三设备 E2E、读屏全流程验收 | 未开始 | 1.0.0-alpha.6 |
+| 降质鲁棒性（倾斜纠偏、刻度一致集、圆点抗糊、模糊图条件反锐化）、四类故障、60 例降质集跑分、OCR 资源瘦身至 9.7 MB、完整离线包、浏览器 E2E 入 CI、有头硬件 WebGPU VLM 实测 | 已完成 | 1.0.0-alpha.5 |
+| 真实手机翻拍样本与透视鲁棒性、Tier 1 提示词调优、读屏全流程验收（VoiceOver / TalkBack）、三设备 E2E | 未开始 | 1.0.0-alpha.6 |
 | 3 类图完整、核验与问答、读屏验收通过、公开部署 | 未开始 | 1.0.0 |
 
 ---
@@ -546,6 +574,6 @@ Copyright © 2026 ChartEar contributors. Licensed under MIT.
 
 - [开发手册 `docs/handbook.md`](./docs/handbook.md) —— 产品定义、交互规范、Chart-IR、三路提取、核验规则、评测体系、排期与分工（唯一总纲）
 - [命名与元数据 `docs/naming.md`](./docs/naming.md) —— 仓库名、仓库描述、话题与版本口径
-- [架构决策记录](./docs/adr/) —— ADR-0001 纯浏览器零服务器、ADR-0002 Tier 0 不依赖大模型、ADR-0003 monorepo 骨架
+- [架构决策记录](./docs/adr/) —— ADR-0001 纯浏览器零服务器、ADR-0002 Tier 0 不依赖大模型、ADR-0003 monorepo 骨架、ADR-0004 降质鲁棒性与离线包修订
 - [贡献指南](./CONTRIBUTING.md) · [变更日志](./CHANGELOG.md) · [安全政策](./SECURITY.md) · [行为准则](./CODE_OF_CONDUCT.md) · [第三方声明](./THIRD-PARTY.md)
 - 其他语言版本：[English](./README.en.md)

@@ -31,6 +31,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Prepare OCR assets
+        run: pnpm fetch:ocr
+
       - name: Typecheck
         run: pnpm typecheck
 
@@ -49,5 +52,26 @@ jobs:
       - name: Build single file
         run: pnpm build:single
 
-      - name: Benchmark recompute (no report write)
-        run: pnpm bench --no-write
+      - name: Package offline bundle
+        run: pnpm package:offline
+
+      - name: Install Chromium for browser E2E
+        run: pnpm exec playwright-core install chromium-headless-shell
+
+      - name: Browser E2E (PWA, offline network)
+        run: pnpm e2e
+
+      - name: Browser E2E (offline bundle)
+        run: pnpm e2e:offline
+
+      - name: Real pipeline smoke (3 cases)
+        run: pnpm bench:real --limit 3 --no-write
+
+      - name: Degraded pipeline smoke (3 cases)
+        run: pnpm bench:degraded --limit 3 --no-write
+
+      - name: Benchmark recompute (synthetic 300 snapshot, no report write)
+        run: pnpm bench --dataset packages/bench/datasets/synthetic-300 --no-write
+
+      - name: Benchmark recompute (degraded 60 snapshot, no report write)
+        run: pnpm bench --dataset packages/bench/datasets/degraded-60 --no-write

@@ -7,6 +7,7 @@ export default defineConfig({
       "packages/*/test/**/*.test.ts",
       "apps/web/src/**/*.test.ts",
       "apps/web/src/**/*.test.tsx",
+      "scripts/**/*.test.ts",
     ],
     passWithNoTests: false,
   },

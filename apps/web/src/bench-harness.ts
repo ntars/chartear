@@ -14,6 +14,12 @@ export interface BenchPredictionDto {
   conflictReported: boolean;
 }
 
+export interface BenchConflictDto {
+  kind: string;
+  pointIndex?: number;
+  message: string;
+}
+
 export interface BenchCaseRunResult {
   ok: boolean;
   ms: number;
@@ -21,6 +27,8 @@ export interface BenchCaseRunResult {
   answered: string | null;
   /** 核验状态：pass / warn / fail；未产出 IR 时为 null。 */
   verification: string | null;
+  /** 核验冲突明细（调试与 --verbose 用）。 */
+  conflicts?: BenchConflictDto[];
   /** 失败阶段或原因（ok=false 时）。 */
   error?: string;
 }
@@ -28,8 +36,71 @@ export interface BenchCaseRunResult {
 declare global {
   interface Window {
     __benchReady?: boolean;
-    __benchRun?: (svg: string, question: string) => Promise<BenchCaseRunResult>;
+    __benchRun?: (
+      svg: string,
+      question: string,
+      degradation?: string,
+    ) => Promise<BenchCaseRunResult>;
   }
+}
+
+/** 评测夹具专用：对栅格图施加手机翻拍常见退化（模糊/旋转/JPEG/低清/反光/偏色）。 */
+async function applyDegradation(bitmap: ImageBitmap, kind: string): Promise<ImageBitmap> {
+  const canvas = document.createElement("canvas");
+  canvas.width = bitmap.width;
+  canvas.height = bitmap.height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("无法创建 Canvas 2D 上下文");
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (kind === "blur") {
+    ctx.filter = "blur(1.2px)";
+    ctx.drawImage(bitmap, 0, 0);
+    ctx.filter = "none";
+  } else if (kind === "rotate") {
+    // 顺时针 3° 并放大 6% 避免四角露出白边
+    ctx.translate(canvas.width / 2, canvas.height / 2);
+    ctx.rotate((3 * Math.PI) / 180);
+    ctx.scale(1.06, 1.06);
+    ctx.translate(-canvas.width / 2, -canvas.height / 2);
+    ctx.drawImage(bitmap, 0, 0);
+  } else if (kind === "lowres") {
+    const small = document.createElement("canvas");
+    small.width = Math.round(canvas.width * 0.55);
+    small.height = Math.round(canvas.height * 0.55);
+    const sctx = small.getContext("2d");
+    if (!sctx) throw new Error("无法创建 Canvas 2D 上下文");
+    sctx.imageSmoothingEnabled = true;
+    sctx.fillStyle = "#ffffff";
+    sctx.fillRect(0, 0, small.width, small.height);
+    sctx.drawImage(bitmap, 0, 0, small.width, small.height);
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(small, 0, 0, canvas.width, canvas.height);
+  } else if (kind === "jpeg") {
+    ctx.drawImage(bitmap, 0, 0);
+    const url = canvas.toDataURL("image/jpeg", 0.42);
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0);
+  } else if (kind === "glare") {
+    ctx.drawImage(bitmap, 0, 0);
+    const g = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
+    g.addColorStop(0, "rgba(255,255,255,0)");
+    g.addColorStop(0.45, "rgba(255,255,255,0.38)");
+    g.addColorStop(0.6, "rgba(255,255,255,0.05)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  } else if (kind === "tint") {
+    ctx.drawImage(bitmap, 0, 0);
+    ctx.fillStyle = "rgba(214,176,120,0.28)";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  } else {
+    ctx.drawImage(bitmap, 0, 0);
+  }
+  return createImageBitmap(canvas);
 }
 
 async function rasterizeSvg(svg: string): Promise<ImageBitmap> {
@@ -54,10 +125,19 @@ async function rasterizeSvg(svg: string): Promise<ImageBitmap> {
   }
 }
 
-async function runCase(svg: string, question: string): Promise<BenchCaseRunResult> {
+async function runCase(
+  svg: string,
+  question: string,
+  degradation?: string,
+): Promise<BenchCaseRunResult> {
   const t0 = performance.now();
   try {
-    const bitmap = await rasterizeSvg(svg);
+    let bitmap = await rasterizeSvg(svg);
+    if (degradation) {
+      const degraded = await applyDegradation(bitmap, degradation);
+      bitmap.close();
+      bitmap = degraded;
+    }
     const { ir } = await analyzeChart(bitmap, { assetBase: "/ocr" });
     bitmap.close();
     const points = (ir.series[0]?.points ?? []).map((p) => ({
@@ -69,6 +149,13 @@ async function runCase(svg: string, question: string): Promise<BenchCaseRunResul
       ok: true,
       ms,
       verification: ir.verification.status,
+      conflicts: ir.verification.conflicts.map((conflict) => ({
+        kind: conflict.kind,
+        ...(conflict.target.pointIndex !== undefined
+          ? { pointIndex: conflict.target.pointIndex }
+          : {}),
+        message: conflict.messageToUser,
+      })),
       prediction: {
         chartType: ir.chartType,
         points,

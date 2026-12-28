@@ -1,0 +1,246 @@
+/**
+ * 浏览器端到端冒烟：用无头 Chromium 打开构建产物，走真实页面流程（教程关闭 → 三张示例图识别 →
+ * 概览/提问/核验页签），全程拦截外网请求，验证零服务器与离线可用。
+ *
+ * 用法：
+ *   pnpm e2e              测 PWA 构建（apps/web/dist，base=/chartear/）
+ *   pnpm e2e --offline    测离线包（apps/web/dist-offline，单文件入口 /chartear.html）
+ * 前置：pnpm fetch:ocr 且 pnpm build（或 pnpm package:offline）。
+ */
+import { createServer, type Server } from "node:http";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { extname, join, normalize, resolve } from "node:path";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { chromium, type Browser } from "playwright-core";
+import { findChromium } from "./lib/chromium";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const { values } = parseArgs({
+  options: {
+    offline: { type: "boolean", default: false },
+  },
+});
+const offline = values.offline === true;
+const distDir = join(ROOT, offline ? "apps/web/dist-offline" : "apps/web/dist");
+const entryPath = offline ? "/chartear.html" : "/chartear/";
+const basePath = offline ? "/" : "/chartear/";
+
+if (!existsSync(offline ? join(distDir, "chartear.html") : join(distDir, "index.html"))) {
+  console.error(
+    `找不到构建产物：${distDir}\n请先运行 ${offline ? "pnpm package:offline" : "pnpm fetch:ocr && pnpm build"}`,
+  );
+  process.exit(1);
+}
+if (!existsSync(join(distDir, "ocr/tessdata/chi_sim.traineddata.gz"))) {
+  console.error(`找不到 ${distDir}/ocr 资源，请先运行 pnpm fetch:ocr 再构建`);
+  process.exit(1);
+}
+
+const MIME: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".webmanifest": "application/manifest+json",
+  ".wasm": "application/wasm",
+  ".gz": "application/gzip",
+  ".txt": "text/plain; charset=utf-8",
+};
+
+const server: Server = createServer((req, res) => {
+  try {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    let pathname = decodeURIComponent(url.pathname);
+    if (!offline && pathname === "/") {
+      res.writeHead(302, { location: basePath });
+      res.end();
+      return;
+    }
+    if (!offline) {
+      if (!pathname.startsWith(basePath)) {
+        res.writeHead(404);
+        res.end("not found");
+        return;
+      }
+      pathname = pathname.slice(basePath.length - 1); // 保留开头的 /
+      if (pathname === "/" || pathname === "") pathname = "/index.html";
+    }
+    const rel = normalize(pathname).replace(/^([/\\])+/, "");
+    const file = join(distDir, rel);
+    if (!file.startsWith(distDir) || !existsSync(file) || !statSync(file).isFile()) {
+      res.writeHead(404);
+      res.end("not found");
+      return;
+    }
+    const data = readFileSync(file);
+    res.writeHead(200, {
+      "content-type": MIME[extname(file)] ?? "application/octet-stream",
+      "cache-control": "no-store",
+    });
+    res.end(data);
+  } catch (error) {
+    res.writeHead(500);
+    res.end(String(error));
+  }
+});
+
+function listen(srv: Server): Promise<number> {
+  return new Promise((resolvePort, reject) => {
+    srv.once("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const address = srv.address();
+      if (address && typeof address === "object") resolvePort(address.port);
+      else reject(new Error("无法获取监听端口"));
+    });
+  });
+}
+
+let browser: Browser | null = null;
+let exitCode = 0;
+try {
+  const executablePath = findChromium();
+  if (!executablePath) {
+    throw new Error(
+      "找不到 Chromium/Chrome。请运行 `pnpm exec playwright-core install chromium-headless-shell`，或设置 CHROME_PATH。",
+    );
+  }
+  const port = await listen(server);
+  const origin = `http://127.0.0.1:${port}`;
+  const baseUrl = `${origin}${entryPath}`;
+  browser = await chromium.launch({
+    executablePath,
+    headless: true,
+    args: ["--no-sandbox", "--disable-dev-shm-usage"],
+  });
+  const context = await browser.newContext({
+    viewport: { width: 1024, height: 800 },
+    locale: "zh-CN",
+  });
+  const page = await context.newPage();
+  const pageErrors: string[] = [];
+  const externalRequests: string[] = [];
+  const optionalTier1Requests: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await page.route("**/*", (route) => {
+    const url = route.request().url();
+    if (url.startsWith(origin) || url.startsWith("data:") || url.startsWith("blob:")) {
+      return route.continue();
+    }
+    // Tier 1（可选 VLM）按设计会在有 WebGPU 时尝试从 CDN / 模型镜像懒加载；断网时静默回退 Tier 0。
+    let host = "";
+    try {
+      host = new URL(url).hostname;
+    } catch {
+      // 非法 URL 按非预期外网请求处理
+    }
+    if (
+      host === "cdn.jsdelivr.net" ||
+      host === "hf-mirror.com" ||
+      host.endsWith(".hf-mirror.com") ||
+      host === "huggingface.co" ||
+      host.endsWith(".huggingface.co")
+    ) {
+      optionalTier1Requests.push(url);
+    } else {
+      externalRequests.push(url);
+    }
+    return route.abort();
+  });
+
+  console.log(`打开 ${baseUrl}`);
+  await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
+  await page.waitForSelector("#app-title", { timeout: 15_000 });
+  const title = (await page.textContent("#app-title")) ?? "";
+  if (!title.includes("听图")) throw new Error(`页面标题异常：${title}`);
+
+  const tutorial = page.locator("#tutorial");
+  if (await tutorial.isVisible().catch(() => false)) {
+    await page.getByRole("button", { name: "知道了" }).click();
+  }
+
+  const samples: { kind: "bar" | "line" | "pie"; label: string; expected: string }[] = [
+    { kind: "bar", label: "示例柱状图", expected: "柱状图" },
+    { kind: "line", label: "示例折线图", expected: "折线图" },
+    { kind: "pie", label: "示例饼图", expected: "饼图" },
+  ];
+  for (const sample of samples) {
+    await page.getByRole("button", { name: sample.label, exact: true }).click();
+    await page.waitForFunction(
+      (expected) => {
+        const el = document.querySelector("#overview-panel .summary");
+        return Boolean(el && (el.textContent ?? "").includes(expected));
+      },
+      sample.expected,
+      { timeout: 30_000 },
+    );
+    const summary = (await page.textContent("#overview-panel .summary"))?.trim() ?? "";
+    if (!/共\s*\d+\s*(根|个点|块)/.test(summary)) {
+      throw new Error(`${sample.label} 概览异常：${summary}`);
+    }
+    console.log(`  ✓ ${sample.label}：${summary.slice(0, 46)}…`);
+
+    if (sample.kind === "bar") {
+      await page.getByRole("tab", { name: "提问" }).click();
+      const answer = page.locator("#ask-panel p.answer");
+      await page.locator("#ask-panel .presets .chip").first().click();
+      await page.waitForFunction(
+        () => {
+          const el = document.querySelector("#ask-panel p.answer");
+          return Boolean(el && (el.textContent ?? "").trim().length > 0);
+        },
+        undefined,
+        { timeout: 10_000 },
+      );
+      const presetAnswer = (await answer.textContent())?.trim() ?? "";
+      await page.locator("#ask-panel .text-input").fill("最低的是哪一项");
+      await page.locator("#ask-panel button[type=submit]").click();
+      await page.waitForFunction(
+        (prev) => {
+          const el = document.querySelector("#ask-panel p.answer");
+          const text = (el?.textContent ?? "").trim();
+          return text.length > 0 && text !== prev;
+        },
+        presetAnswer,
+        { timeout: 10_000 },
+      );
+      console.log(`  ✓ 规则问答：${(await answer.textContent())?.trim().slice(0, 40)}…`);
+
+      await page.getByRole("tab", { name: "核验" }).click();
+      await page.waitForSelector("#verify-panel", { state: "visible", timeout: 10_000 });
+      const verifyText = (await page.textContent("#verify-panel")) ?? "";
+      if (!verifyText.includes("核验") && !verifyText.includes("规则")) {
+        throw new Error("核验面板未渲染预期内容");
+      }
+      console.log("  ✓ 核验面板可见");
+    }
+  }
+
+  const errorBox = page.locator(".error-box");
+  if (await errorBox.isVisible().catch(() => false)) {
+    throw new Error(`页面出现错误提示：${(await errorBox.textContent())?.trim()}`);
+  }
+  if (pageErrors.length > 0) throw new Error(`页面未捕获异常：${pageErrors.join(" | ")}`);
+  if (externalRequests.length > 0) {
+    throw new Error(`页面发起了外网请求：${externalRequests.slice(0, 5).join(", ")}`);
+  }
+  if (optionalTier1Requests.length > 0) {
+    console.log(
+      `  · 已拦截可选 Tier 1 外网请求 ${optionalTier1Requests.length} 条（不影响 Tier 0 离线流程）`,
+    );
+  }
+  console.log(
+    `E2E 通过（${offline ? "离线包" : "PWA"}）：三张示例图、概览、规则问答、核验；非预期外网请求 0，页面异常 0。`,
+  );
+} catch (error) {
+  exitCode = 1;
+  console.error(`E2E 失败：${error instanceof Error ? error.message : String(error)}`);
+} finally {
+  await browser?.close().catch(() => undefined);
+  await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+}
+process.exit(exitCode);

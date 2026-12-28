@@ -1,6 +1,6 @@
 {
   "name": "@chartear/verify",
-  "version": "1.0.0-alpha.4",
+  "version": "1.0.0-alpha.5",
   "description": "ChartEar verification engine: 8 consistency rules, confidence and conflicts (handbook §14)",
   "license": "MIT",
   "type": "module",

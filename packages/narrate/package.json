@@ -1,6 +1,6 @@
 {
   "name": "@chartear/narrate",
-  "version": "1.0.0-alpha.4",
+  "version": "1.0.0-alpha.5",
   "description": "ChartEar Chinese template NLG: overview, point details, answers (handbook §10)",
   "license": "MIT",
   "type": "module",

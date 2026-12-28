@@ -4,11 +4,13 @@
 
 | 脚本 | 用途 | 状态 |
 |---|---|---|
-| `demo-ir.ts` | 构造最小 Chart-IR 并做 schema 与不变量检查（`pnpm demo:ir`） | 已可用 |
-| `fetch-ocr-assets.mjs` | 准备 `apps/web/public/ocr`：从本地 `node_modules` 复制 Tesseract worker 与 wasm 核心，联网下载 `eng 4.0.0_fast` 与 `chi_sim 4.0.0_best` 语言包（`pnpm fetch:ocr`） | 已可用 |
-| `bench-real.ts` | 拉起 Vite dev 与无头 Chromium，对 300 例合成集跑真实管线并写 `docs/bench.md` 与 `cases.json` 快照（`pnpm bench:real`） | 已可用 |
-| `release.ts` | 打包 Release 资产（单文件 HTML、示例集、校验和） | W4 |
-| `check-licenses.ts` | 校验依赖与模型许可，对照手册附录 C | W3 |
-| `model-manifest.ts` | 生成/校验模型清单（名称、大小、sha256、许可） | W3 |
+| `demo-ir.ts` | 构造最小 Chart-IR 并做 schema 与不变量检查（`pnpm demo:ir`） | 可用 |
+| `fetch-ocr-assets.mjs` | 准备 `apps/web/public/ocr`：从本地 `node_modules` 复制 Tesseract worker 与 wasm 核心，联网下载 `eng 4.0.0_fast` 与 `chi_sim` 语言包（`pnpm fetch:ocr`）；`chi_sim` 默认 `4.0.0_fast`（约 1.73 MB），`CHARTEAR_CHI_SIM_MODEL=best` 切换为 `4.0.0_best`（按 `tessdata/.chi_sim-model` 戳自动重下） | 可用 |
+| `bench-real.ts` | 拉起 Vite dev 与无头 Chromium 跑真实管线：默认 300 例合成集（写 `docs/bench.md` 与 `packages/bench/datasets/synthetic-300`），`--suite degraded` 跑 60 例降质集（写 `docs/bench-degraded.md` 与 `packages/bench/datasets/degraded-60`）；支持 `--limit`、`--only`、`--concurrency`、`--no-write`、`--verbose`（`pnpm bench:real` / `pnpm bench:degraded`） | 可用 |
+| `package-offline.ts` | 打包完整离线包：`pnpm build:single` 后复制 `chartear.html`、`ocr/`、`samples/` 到 `apps/web/dist-offline/`，写 `README.txt`，用 `lib/zip.ts` 生成 `apps/web/dist-offline.zip`（`pnpm package:offline`） | 可用 |
+| `e2e.ts` | 无头 Chromium 端到端测试：`pnpm e2e` 打开 PWA 构建（base `/chartear/`），`pnpm e2e:offline` 打开离线包（入口 `/chartear.html`）；验证三张示例图概览、规则问答与核验，拦截外网请求（可选 Tier 1 域只记数） | 可用 |
+| `lib/chromium.ts` | 共享 Chromium 定位：`CHROME_PATH` → playwright-core 自带 → ms-playwright 缓存 → 系统 Chrome | 可用 |
+| `lib/zip.ts` | 纯 JS 存储型 ZIP 写入（`crc32`、`buildZip`，固定 DOS 时间与 UTF-8 文件名位），无第三方压缩依赖 | 可用 |
+| `lib/zip.test.ts` | `crc32` 标准向量与 zip 结构解析单测 | 可用 |
 
-约定：脚本用 `tsx` 或纯 Node ESM 运行，不引入额外服务。
+约定：脚本用 `tsx` 或纯 Node ESM 运行，不引入额外服务。规划中的 `release.ts`（Release 资产打包）、`check-licenses.ts`（许可校验）与 `model-manifest.ts`（模型清单）尚未实现，本表不再列占位行；实现后再登记。

@@ -11,7 +11,7 @@ export interface SyntheticSpec {
   values: number[];
   /** 图上文字标注的读数（故障时故意与 values 不一致）。 */
   shownValues: number[];
-  fault?: "label_mismatch" | "pie_sum";
+  fault?: "label_mismatch" | "no_calibration" | "pie_sum" | "pie_transfer";
   gold: BenchChart;
   qa: { question: string; expected: string };
 }
@@ -80,12 +80,16 @@ function makeBar(rng: () => number, index: number, fault: boolean): SyntheticSpe
   const shownValues = [...values];
   let faultKind: SyntheticSpec["fault"];
   if (fault) {
-    faultKind = "label_mismatch";
+    // 柱图两种故障交替：错标（标签与柱高不符）与缺刻度（纵轴刻度数字不可读，仍可从柱标读值）
+    faultKind = index % 2 === 0 ? "label_mismatch" : "no_calibration";
+    // 无论哪种故障都消耗一次随机数，保持后续样例的随机序列不变（数据集可复现、可对比）
     const at = randInt(rng, 0, n - 1);
-    shownValues[at] = Math.round(
-      (values[at] as number) * ((values[at] as number) > 50 ? 0.5 : 1.55),
-    );
-    if (shownValues[at] === values[at]) shownValues[at] = (values[at] as number) + 15;
+    if (faultKind === "label_mismatch") {
+      shownValues[at] = Math.round(
+        (values[at] as number) * ((values[at] as number) > 50 ? 0.5 : 1.55),
+      );
+      if (shownValues[at] === values[at]) shownValues[at] = (values[at] as number) + 15;
+    }
   }
   const subject = pick(rng, SUBJECTS);
   const unit = pick(rng, UNITS);
@@ -157,10 +161,19 @@ function makePie(rng: () => number, index: number, fault: boolean): SyntheticSpe
   const shownValues = [...values];
   let faultKind: SyntheticSpec["fault"];
   if (fault) {
-    faultKind = "pie_sum";
+    // 饼图两种故障交替：占比合计不为 100（pie_sum）与两块之间转移占比（合计仍 100，但各块与角度不符）
+    faultKind = index % 2 === 0 ? "pie_sum" : "pie_transfer";
     const at = randInt(rng, 0, n - 1);
-    const delta = (values[at] as number) > 14 ? 12 : 8;
-    shownValues[at] = (values[at] as number) + delta;
+    if (faultKind === "pie_sum") {
+      const delta = (values[at] as number) > 14 ? 12 : 8;
+      shownValues[at] = (values[at] as number) + delta;
+    } else {
+      const a = at;
+      const b = (at + 1 + (index % (n - 1))) % n;
+      const move = Math.min(8, (values[b] as number) - 2);
+      shownValues[a] = (values[a] as number) + move;
+      shownValues[b] = (values[b] as number) - move;
+    }
   }
   const year = randInt(rng, 2020, 2026);
   const subject = pick(rng, SUBJECTS);
@@ -227,9 +240,11 @@ function barSvg(spec: SyntheticSpec): string {
     parts.push(
       `<line x1="${x0}" y1="${y.toFixed(1)}" x2="${x1}" y2="${y.toFixed(1)}" stroke="#e5e7eb" stroke-width="1"/>`,
     );
-    parts.push(
-      `<text x="${x0 - 10}" y="${(y + 5).toFixed(1)}" text-anchor="end" font-family="sans-serif" font-size="14" fill="#374151">${Math.round(value)}</text>`,
-    );
+    if (spec.fault !== "no_calibration") {
+      parts.push(
+        `<text x="${x0 - 10}" y="${(y + 5).toFixed(1)}" text-anchor="end" font-family="sans-serif" font-size="14" fill="#374151">${Math.round(value)}</text>`,
+      );
+    }
   }
   parts.push(
     `<line x1="${x0}" y1="${y0}" x2="${x0}" y2="${y1}" stroke="#374151" stroke-width="1.5"/>`,

@@ -25,6 +25,8 @@ export type BenchPipeline = "skeleton" | "real";
 /** 单一图型的细分指标（真实跑分报告中按图型列出）。 */
 export interface BenchTypeBreakdown {
   total: number;
+  /** 注入故障图例数（为 0 时召回率不适用）。 */
+  faultCases?: number;
   classificationAccuracy: number;
   structureExactMatch: number;
   valueRelativeErrorMedian: number;
@@ -59,6 +61,10 @@ export interface BenchReport {
   timingP90Ms?: number;
   /** 已知缺陷/局限（真实跑分由 runner 传入）。 */
   knownIssues?: string[];
+  /** 注入故障图例数（为 0 时冲突检出召回不适用）。 */
+  faultCases?: number;
+  /** 复现命令（报告头部展示，缺省按管线类型推断）。 */
+  command?: string;
 }
 
 export interface BenchOptions {
@@ -211,7 +217,7 @@ function metricsFromTally(t: Tally): BenchMetrics {
 
 function typeBreakdown(t: Tally): BenchTypeBreakdown {
   const m = metricsFromTally(t);
-  return { total: t.total, ...m };
+  return { total: t.total, faultCases: t.faultTotal, ...m };
 }
 
 function hasCategory(reasons: string[], category: string): boolean {
@@ -226,6 +232,7 @@ export function computeBenchReport(
     note?: string;
     pipeline?: BenchPipeline;
     knownIssues?: string[];
+    command?: string;
   },
 ): BenchReport {
   const total = cases.length;
@@ -347,6 +354,7 @@ export function computeBenchReport(
   const report: BenchReport = {
     generatedAt: new Date().toISOString(),
     totalCases: total,
+    faultCases: overall.faultTotal,
     metrics: metricsFromTally(overall),
     failures,
     failingCases: ranked.length,
@@ -359,6 +367,7 @@ export function computeBenchReport(
   if (meta?.note) report.note = meta.note;
   if (meta?.pipeline) report.pipeline = meta.pipeline;
   if (meta?.knownIssues?.length) report.knownIssues = meta.knownIssues;
+  if (meta?.command) report.command = meta.command;
   if (byTypeTally.size > 0) {
     const byChartType: Partial<Record<ChartType, BenchTypeBreakdown>> = {};
     for (const [type, tally] of byTypeTally) byChartType[type] = typeBreakdown(tally);
@@ -485,7 +494,7 @@ export function renderBenchMarkdown(report: BenchReport): string {
     `# 评测报告（${isReal ? "真实管线" : "骨架基线"}）`,
     "",
     `> 数据来源：\`${dataset}\`（共 ${report.totalCases} 例）。`,
-    `> 生成时间：${report.generatedAt}；复现命令：\`${isReal ? "pnpm bench:real" : "pnpm bench"}\`。`,
+    `> 生成时间：${report.generatedAt}；复现命令：\`${report.command ?? (isReal ? "pnpm bench:real" : "pnpm bench")}\`。`,
   ];
   if (report.note) lines.push(`> 说明：${report.note}`);
   lines.push(
@@ -510,7 +519,7 @@ export function renderBenchMarkdown(report: BenchReport): string {
     `| 结构完全匹配率 | ${percent(m.structureExactMatch)} | ≥ 85% |`,
     `| 数值相对误差（中位） | ${percent(m.valueRelativeErrorMedian)} | ≤ 3% |`,
     `| 数值相对误差（P90） | ${percent(m.valueRelativeErrorP90)} | ≤ 8% |`,
-    `| 冲突检出召回 | ${percent(m.conflictRecall)} | ≥ 80% |`,
+    `| 冲突检出召回 | ${report.faultCases === 0 ? "不适用（无注入故障）" : percent(m.conflictRecall)} | ≥ 80% |`,
     `| 冲突误报率 | ${percent(m.conflictFalsePositiveRate)} | ≤ 10% |`,
     `| 规则问答准确率 | ${percent(m.qaAccuracy)} | ≥ 90% |`,
     "",
@@ -531,7 +540,7 @@ export function renderBenchMarkdown(report: BenchReport): string {
       );
       for (const { type, item } of rows) {
         lines.push(
-          `| ${chartTypeName(type)} | ${item.total} | ${percent(item.classificationAccuracy)} | ${percent(item.structureExactMatch)} | ${percent(item.valueRelativeErrorMedian)} | ${percent(item.valueRelativeErrorP90)} | ${percent(item.conflictRecall)} | ${percent(item.conflictFalsePositiveRate)} | ${percent(item.qaAccuracy)} |`,
+          `| ${chartTypeName(type)} | ${item.total} | ${percent(item.classificationAccuracy)} | ${percent(item.structureExactMatch)} | ${percent(item.valueRelativeErrorMedian)} | ${percent(item.valueRelativeErrorP90)} | ${item.faultCases === 0 ? "—" : percent(item.conflictRecall)} | ${percent(item.conflictFalsePositiveRate)} | ${percent(item.qaAccuracy)} |`,
         );
       }
       lines.push("");
@@ -618,6 +627,7 @@ export async function runBench(options: Partial<BenchOptions> = {}): Promise<Ben
   const cases = limit !== undefined ? dataset.cases.slice(0, limit) : dataset.cases;
   const report = computeBenchReport(cases, {
     dataset: relativeForDisplay(paths.datasetDir),
+    command: options.pipeline === "real" ? "pnpm bench:real" : "pnpm bench",
     note: dataset.note ?? (dataset.name ? `数据集：${dataset.name}` : undefined),
     pipeline: options.pipeline ?? "skeleton",
   });
@@ -629,3 +639,4 @@ export async function runBench(options: Partial<BenchOptions> = {}): Promise<Ben
 }
 
 export * from "./synthetic";
+export * from "./degraded";

@@ -1,6 +1,6 @@
 {
   "name": "chartear",
-  "version": "1.0.0-alpha.4",
+  "version": "1.0.0-alpha.5",
   "private": true,
   "type": "module",
   "description": "听图 ChartEar — 纯浏览器图表阅读器：面向视障用户的图表转译与自我验证系统",
@@ -13,6 +13,9 @@
     "dev": "pnpm --filter @chartear/web dev",
     "build": "pnpm --filter @chartear/web build",
     "build:single": "pnpm --filter @chartear/web build:single",
+    "package:offline": "pnpm build:single && tsx scripts/package-offline.ts",
+    "e2e": "tsx scripts/e2e.ts",
+    "e2e:offline": "tsx scripts/e2e.ts --offline",
     "preview": "pnpm --filter @chartear/web preview",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -23,7 +26,8 @@
     "demo:ir": "tsx scripts/demo-ir.ts",
     "bench": "pnpm --filter @chartear/bench bench",
     "bench:real": "tsx scripts/bench-real.ts",
-    "fetch:ocr": "node scripts/fetch-ocr-assets.mjs"
+    "fetch:ocr": "node scripts/fetch-ocr-assets.mjs",
+    "bench:degraded": "tsx scripts/bench-real.ts --suite degraded"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

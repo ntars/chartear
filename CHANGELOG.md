@@ -8,6 +8,47 @@
 
 - 暂无。
 
+## [1.0.0-alpha.5] - 2026-12-28
+
+降质鲁棒性、四类故障与 60 例降质集、OCR 资源回到 15 MB 预算、完整离线包、浏览器 E2E 入 CI、有头硬件 WebGPU VLM 实测。
+
+### Added
+
+- **降质集与报告**：`packages/bench/src/degraded.ts` 生成 60 例降质任务（柱/折线/饼各 20，`blur(1.2px)` / `rotate(3°)` / `jpeg(0.42)` / `lowres(55%)` / `glare` / `tint` 六种退化各 10 张，且每种图型都覆盖六种退化）；`pnpm bench:degraded`（`scripts/bench-real.ts --suite degraded`）在无头 Chromium 中现场施加退化并跑真实管线，写 `docs/bench-degraded.md` 与 `packages/bench/datasets/degraded-60/cases.json`（含 `--limit` / `--only` / `--no-write` / `--json`）。
+- **合成集故障扩展**：`packages/bench/src/synthetic.ts` 故障图从两类扩为四类——`label_mismatch`、`no_calibration`（缺刻度/刻度不可用）、`pie_sum`（占比合计不为 100）、`pie_transfer`（两块间转移占比，合计仍 100 但与角度不符）；快照 `packages/bench/datasets/synthetic-300/cases.json` 重新生成。
+- **降质鲁棒性**：`apps/web/src/deskew.ts` 倾斜估计与纠偏（只取中性深色墨迹 `chroma < 50 && lum < 185` 做剪切投影方差评分，±6°、粗 0.25°/细 0.05°，最佳分需 ≥ 0° 分 × 1.15 且 |角度| ≥ 0.3° 才旋转；`analyzeChart` 入口先纠偏再走原管线，并释放纠偏位图）；`packages/ir/src/fuse.ts` 的 `calibrateY` 增加两两刻度假设一致集（像素残差 ≤ 2.5 px 内点最多者重拟合）；`packages/extract-geo/src/index.ts` 的 `pickLinePoints` 增加每列厚度局部中位数 `thickBase`，要求 `vThick ≥ 5 && vThick ≥ thickBase + 3` 以抵抗模糊/JPEG 导致的点数膨胀；`fusePieChart` 名称匹配（`|label − geo| ≤ 2`）时 `value` 取标签百分比而非几何小数；`packages/extract-ocr/src/index.ts` 新增 `measureSharpness`（拉普拉斯能量均值）与 `isBlurry`（阈值 5.5），仅对模糊图在放大后附加条件反锐化 `unsharpCanvas(amount = 0.55)`（干净图不触发）。
+- **完整离线包**：`scripts/package-offline.ts`（`pnpm package:offline` = `pnpm build:single` + 复制 `chartear.html` / `ocr/` / `samples/` 到 `apps/web/dist-offline/` + 写 `README.txt` + 生成 `apps/web/dist-offline.zip`）与 `scripts/lib/zip.ts`（纯 JS 存储型 ZIP：`crc32`、`buildZip`，固定 DOS 时间 1980-01-01、UTF-8 文件名位 0x0800，无新依赖）；`scripts/lib/zip.test.ts` 2 条单测；`.gitignore`、`.prettierignore`、`eslint.config.js` 忽略 `dist-offline/`。
+- **浏览器 E2E**：`scripts/e2e.ts`（`pnpm e2e` / `pnpm e2e:offline`）与 `scripts/lib/chromium.ts`（`findChromium` 共享定位，`bench-real.ts` 同步复用）；内置 `node:http` 静态服务器，PWA 模式映射 `apps/web/dist`（base `/chartear/`），离线模式映射 `apps/web/dist-offline`（入口 `/chartear.html`）；依次验证三张示例图概览、规则问答与核验面板，拦截外网请求（可选 Tier 1 的 jsDelivr / HF 域只记数，其余外网请求或页面异常即失败）。
+- **CI 扩展**：`.github/workflows/ci.yml` 新增 `pnpm fetch:ocr`、`pnpm package:offline`、安装 `chromium-headless-shell`、`pnpm e2e`、`pnpm e2e:offline`、`pnpm bench:real --limit 3 --no-write`、`pnpm bench:degraded --limit 3 --no-write`，以及 `synthetic-300` 与 `degraded-60` 两份快照的离线复算。
+- **测试**：`apps/web/src/deskew.test.ts` 3 条（0°、3°、−2° 估计误差 ≤ 0.25°）；合成集故障四类与降质集分配（每种图型覆盖全部六种退化）断言；`vitest.config.ts` 纳入 `scripts/**/*.test.ts`。
+
+### Changed
+
+- 版本号 `1.0.0-alpha.4` → `1.0.0-alpha.5`（根、`apps/web` 与 8 个包）。
+- **OCR 语言包默认 `chi_sim 4.0.0_fast`**：`scripts/fetch-ocr-assets.mjs` 默认下载 `4.0.0_fast`（1.73 MB），5 个 OCR 文件合计约 9.7 MB，回到手册 §21「OCR 模型 ≤ 15 MB」预算；`CHARTEAR_CHI_SIM_MODEL=best pnpm fetch:ocr` 可切回 `4.0.0_best`（11.43 MB），按 `tessdata/.chi_sim-model` 戳自动重下。
+- 评测报告：`BenchReport` / `BenchTypeBreakdown` 增加 `faultCases`，`runBench` 增加 `command`；无注入故障时报告与 CLI 的「冲突检出召回」显示「不适用（无注入故障）」，图型细分列显示「—」；CLI 摘要使用「未通过案例」计数（`failingCases`）；`docs/bench.md` 与 `docs/bench-degraded.md` 均按最终代码重新生成。
+- `scripts/bench-real.ts` 的 `knownIssues` 更新为降质集四条（含 OCR 模糊/低清小字误读与召回不适用说明）；`README.md`、`README.en.md`、`docs/handbook.md`、`THIRD-PARTY.md`、`scripts/README.md` 同步 alpha.5 数据，新增 `docs/adr/0004-degraded-robustness-offline-bundle-e2e.md`。
+- 测试由 18 个文件 87 条扩展到 20 个文件 94 条。
+
+### Fixed
+
+- 模糊/JPEG 降质图把整条折线误当圆点导致点数膨胀（如 `line-015@rotate` 15→27 点）：圆点检测加局部厚度约束后修正。
+- 降质图刻度标定被单个读错的刻度拉偏：`calibrateY` 加两两假设一致集重拟合。
+- 降质饼图几何小数（如 24.6）触发核验误报：名称匹配时改取标签百分比。
+- 干净图被误判倾斜导致 `pie-055` / `pie-042` / `pie-054` 回归：`readInk` 只取中性深色墨迹，并加增益 1.15 与 0.3° 门槛。
+- 反锐化 `amount = 1.0` 过锐吃掉刻度：回退到 0.55 且仅对 `isBlurry` 图启用。
+- 离线包 zip 中文文件名在 macOS `unzip` 下乱码：说明文件改用 ASCII 名 `README.txt`。
+
+### Verified
+
+- **300 例合成集真实跑分**（`pnpm bench:real`，`chi_sim fast`，总耗时 37.2 s）：分类 100.0%、结构 99.7%、数值误差中位 0.0% / P90 0.0%、冲突召回 100.0%、误报 0.0%、问答 99.7%；单例中位 366 ms / P90 412 ms；1 例未通过（`pie-025` 标签「市场」读成「市」）。
+- **60 例降质集真实跑分**（`pnpm bench:degraded`，总耗时 9.8 s）：分类 100.0%、结构 98.3%、数值误差中位 0.0% / P90 5.6%、冲突召回不适用（无注入故障）、误报 15.0%、问答 98.3%；单例中位 456 ms / P90 624 ms；13 例未通过（正常图误报 9、数值偏差 5、结构不一致 1、问答不一致 1），集中在模糊/低清小字的 OCR 误读；柱 20 例 100%/100%、线 20 例 100%/100%（P90 89.8%）、饼 20 例 100%/95%。
+- **离线包**：`pnpm package:offline` 产出 `apps/web/dist-offline/`（11 个文件 10.31 MB）与 `dist-offline.zip`（10.32 MB）；`pnpm e2e:offline` 通过（三张示例图、规则问答、核验；非预期外网请求 0、页面异常 0）。
+- **PWA E2E**：`pnpm e2e` 通过（映射 `apps/web/dist`，拦截后无外网依赖，页面异常 0）。
+- **构建体积**：PWA 首屏 JS 214.98 kB（gzip 73.10 kB）、CSS 6.92 kB（gzip 1.98 kB）、预缓存 8 项 217.61 KiB；单文件 222.46 kB（gzip 75.42 kB）；OCR 5 个文件约 9.7 MB。
+- **有头硬件 WebGPU VLM 实测**（系统 Google Chrome，有头，Apple M5 Max，Metal-3 适配器）：`loadWebGpuVlm` 18.45 s 加载成功（`ready`，`SmolVLM-500M-Instruct@q4/webgpu`），`describeChart` 单次推理 3253 ms 返回空读数 `{ readings: [] }`（通用提示词下模型输出未解析出 JSON）；无头环境 `model.generate` 仍会卡住并由 20 s 超时回退。
+- **门禁**：`pnpm format:check`、`pnpm lint`、`pnpm typecheck`、`pnpm test`（20 文件 94 条）、`pnpm build`、`pnpm build:single`、`pnpm package:offline`、`pnpm e2e`、`pnpm e2e:offline`、`pnpm bench --no-write`、`pnpm bench:real`、`pnpm bench:degraded` 全部通过。
+
 ## [1.0.0-alpha.4] - 2026-12-28
 
 三类图完整提取、中文 OCR、Tier 1 VLM 接入、Web 完整功能与 300 例合成集真实跑分。

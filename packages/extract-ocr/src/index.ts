@@ -80,8 +80,12 @@ export async function terminateOcr(): Promise<void> {
   }
 }
 
-/** 小字号图表在 640px 宽下 OCR 易错（2/3、6/8），统一放大 2 倍识别；坐标再折回原图。 */
-const OCR_SCALE = 2;
+/**
+ * 小字号图表放大后 OCR 更稳。放大用平滑插值（最近邻放大会把数字切出锯齿）。
+ * 两遍识别：原图 + 彩色漂白（漂白后彩色图例块/柱/扇区变白，中文图例与标签更干净），
+ * 位置重叠的项取置信度更高者。坐标再折回原图。
+ */
+const OCR_SCALE = 3;
 
 function makeCanvas(
   width: number,
@@ -125,6 +129,48 @@ export function bleachSaturatedPixels(data: Uint8ClampedArray): boolean {
     }
   }
   return changed;
+}
+
+/**
+ * 图像清晰度（拉普拉斯能量均值，0..255 量级）：干净渲染图边缘阶跃大，
+ * 模糊/低清/强压缩后会显著下降。用于决定 OCR 前是否值得做反锐化。
+ */
+export function measureSharpness(img: ImageBitmap): number {
+  const scale = Math.min(1, 1024 / Math.max(img.width, img.height));
+  const w = Math.max(4, Math.round(img.width * scale));
+  const h = Math.max(4, Math.round(img.height * scale));
+  const { ctx } = makeCanvas(w, h);
+  ctx.drawImage(img, 0, 0, w, h);
+  const data = ctx.getImageData(0, 0, w, h).data;
+  const gray = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i += 1) {
+    const o = i * 4;
+    gray[i] = 0.299 * data[o]! + 0.587 * data[o + 1]! + 0.114 * data[o + 2]!;
+  }
+  let sum = 0;
+  let count = 0;
+  for (let y = 1; y < h - 1; y += 1) {
+    for (let x = 1; x < w - 1; x += 1) {
+      const i = y * w + x;
+      const lap = 4 * gray[i]! - gray[i - 1]! - gray[i + 1]! - gray[i - w]! - gray[i + w]!;
+      sum += Math.abs(lap);
+      count += 1;
+    }
+  }
+  return count > 0 ? sum / count : 0;
+}
+
+/** 低清晰度阈值：干净渲染图约 6.2+，滑窗模糊/低清约 1.4–2.7，旋转/反光/偏色约 3.9–5.1。 */
+const BLUR_SHARPNESS_THRESHOLD = 5.5;
+const sharpnessCache = new WeakMap<ImageBitmap, number>();
+
+function isBlurry(img: ImageBitmap): boolean {
+  let value = sharpnessCache.get(img);
+  if (value === undefined) {
+    value = measureSharpness(img);
+    sharpnessCache.set(img, value);
+  }
+  return value < BLUR_SHARPNESS_THRESHOLD;
 }
 
 function overlapRatio(a: OcrBox, b: OcrBox): number {
@@ -190,6 +236,39 @@ export function mergeOcrItems(primary: OcrItem[], bleached: OcrItem[]): OcrItem[
   return kept;
 }
 
+/**
+ * 反锐化掩模：模糊/低清图放大会更糊，Tesseract 会把刻度数字读丢或读错（20→1、80→60）。
+ * 放大后做一次轻量 4 邻域反锐化（平坦区域不变），让文字笔画恢复清晰边缘。
+ */
+function unsharpCanvas(
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  width: number,
+  height: number,
+  amount = 0.55,
+): void {
+  if (width < 3 || height < 3) return;
+  const image = ctx.getImageData(0, 0, width, height);
+  const src = new Uint8ClampedArray(image.data);
+  const out = image.data;
+  const center = 1 + 4 * amount;
+  for (let y = 1; y < height - 1; y += 1) {
+    for (let x = 1; x < width - 1; x += 1) {
+      const o = (y * width + x) * 4;
+      const up = o - width * 4;
+      const down = o + width * 4;
+      const left = o - 4;
+      const right = o + 4;
+      for (let c = 0; c < 3; c += 1) {
+        const v =
+          center * src[o + c]! -
+          amount * (src[up + c]! + src[down + c]! + src[left + c]! + src[right + c]!);
+        out[o + c] = v < 0 ? 0 : v > 255 ? 255 : v;
+      }
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+}
+
 function toOcrInputs(img: ImageBitmap): {
   original: Tesseract.ImageLike;
   bleached: Tesseract.ImageLike | null;
@@ -198,13 +277,15 @@ function toOcrInputs(img: ImageBitmap): {
   const width = Math.round(img.width * OCR_SCALE);
   const height = Math.round(img.height * OCR_SCALE);
   const original = makeCanvas(width, height);
-  original.ctx.imageSmoothingEnabled = false;
+  original.ctx.imageSmoothingEnabled = true;
   original.ctx.fillStyle = "#ffffff";
   original.ctx.fillRect(0, 0, width, height);
   original.ctx.drawImage(img, 0, 0, width, height);
+  // 只在确实模糊/低清时反锐化；干净高清图保持原样，避免锐化边缘伪影干扰小字
+  if (isBlurry(img)) unsharpCanvas(original.ctx, width, height);
 
   const bleachedCanvas = makeCanvas(width, height);
-  bleachedCanvas.ctx.imageSmoothingEnabled = false;
+  bleachedCanvas.ctx.imageSmoothingEnabled = true;
   bleachedCanvas.ctx.fillStyle = "#ffffff";
   bleachedCanvas.ctx.fillRect(0, 0, width, height);
   bleachedCanvas.ctx.drawImage(original.canvas, 0, 0);
@@ -264,6 +345,59 @@ export async function runOcr(img: ImageBitmap, options: OcrOptions = {}): Promis
   return { items };
 }
 
+export interface CropOcrResult {
+  text: string;
+  value: number | null;
+  confidence: number;
+}
+
+/**
+ * 局部复核：对单行区域（如数据标签）裁剪、留白、放大后再识别一次。
+ * 仅对核验认为有争议的标签按需调用（每次约 40–80ms），用于纠正整页识别时的偶发误读
+ * （例如整页把 90 读成 390）；真实错标在裁剪图里仍会读出原错值，不会被洗掉。
+ */
+export async function recognizeCrop(
+  img: ImageBitmap,
+  bbox: OcrBox,
+  options: OcrOptions = {},
+): Promise<CropOcrResult | null> {
+  const padX = Math.max(6, Math.ceil(bbox.height * 0.6));
+  const padY = Math.max(6, Math.ceil(bbox.height * 0.6));
+  const x0 = Math.max(0, Math.floor(bbox.x - padX));
+  const y0 = Math.max(0, Math.floor(bbox.y - padY));
+  const x1 = Math.min(img.width, Math.ceil(bbox.x + bbox.width + padX));
+  const y1 = Math.min(img.height, Math.ceil(bbox.y + bbox.height + padY));
+  const cw = x1 - x0;
+  const ch = y1 - y0;
+  if (cw < 4 || ch < 4) return null;
+  const scale = Math.max(4, Math.min(8, Math.round(72 / Math.max(1, ch - 2 * padY))));
+  const { canvas, ctx } = makeCanvas(cw * scale, ch * scale);
+  ctx.imageSmoothingEnabled = true;
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, cw * scale, ch * scale);
+  ctx.drawImage(img, x0, y0, cw, ch, 0, 0, cw * scale, ch * scale);
+  // 模糊/低清图的标签笔画本就发虚，裁剪放大后同样反锐化，否则会继续读成 7/14/2
+  if (isBlurry(img)) unsharpCanvas(ctx, cw * scale, ch * scale);
+  // 彩色标签底/柱边在裁剪图里仍可能干扰：直接漂白高饱和像素（黑字白底最稳）
+  const pixels = ctx.getImageData(0, 0, cw * scale, ch * scale);
+  bleachSaturatedPixels(pixels.data);
+  ctx.putImageData(pixels, 0, 0);
+
+  const worker = await getWorker(options);
+  const result = await worker.recognize(
+    canvas as unknown as Tesseract.ImageLike,
+    {},
+    { blocks: false, text: true },
+  );
+  const text = (result.data.text ?? "").trim().replace(/\s+/g, "");
+  if (!text) return null;
+  return {
+    text,
+    value: parseNumberText(text),
+    confidence: Math.max(0, Math.min(1, (result.data.confidence ?? 0) / 100)),
+  };
+}
+
 const FULLWIDTH_MAP: Record<string, string> = {
   "０": "0",
   "１": "1",
@@ -291,10 +425,6 @@ function normalizeDigits(text: string): string {
     .join("");
 }
 
-/**
- * 数字解析（手册 §13.2）：千分位、小数、负号、括号负数、%、万/亿。
- * 区间（如 30–35）不猜测，返回 null，由调用方保留原文。
- */
 export function parseNumberText(text: string): number | null {
   let s = normalizeDigits(text.trim());
   if (!s) return null;

@@ -269,34 +269,101 @@ function calibrateY(tickItems: FuseOcrItem[], imageHeight: number): Calibration 
   const unique = [...seen.values()].sort((a, b) => (a.value as number) - (b.value as number));
   if (unique.length < 2) return null;
 
+  const pixelOf = (item: FuseOcrItem) => item.bbox.y + item.bbox.height / 2;
+  const valueOf = (item: FuseOcrItem) => item.value as number;
   let fitItems = unique;
-  let reg = fitAxis(
-    fitItems.map((item) => ({
-      pixel: item.bbox.y + item.bbox.height / 2,
-      value: item.value as number,
-    })),
-  );
+  let reg = fitAxis(fitItems.map((item) => ({ pixel: pixelOf(item), value: valueOf(item) })));
   if (!reg) return null;
-  if (fitItems.length > 2) {
-    const values = fitItems.map((item) => item.value as number);
-    const span = Math.max(...values) - Math.min(...values) || 1;
-    // 单个刻度被 OCR 误读（如 20 读成 7）时，其位置换算值会明显偏离读数；剔除后重拟合
-    const kept = fitItems.filter((item) => {
-      const pixel = item.bbox.y + item.bbox.height / 2;
-      return (
-        Math.abs(applyCalibration(reg as Regression, pixel) - (item.value as number)) <= span * 0.15
-      );
-    });
-    if (kept.length >= 2 && kept.length < fitItems.length) {
+
+  // 鲁棒标定：单个刻度被误读（如 20 读成 2、100 读成 10）会把最小二乘整条线拉歪，
+  // 仅靠一次拟合后的残差可能把所有点都判成离群。这里枚举两两刻度生成线性/对数假设，
+  // 按「像素残差 ≤2.5px 的内点数」选最大一致集，再用一致集重拟合。
+  if (fitItems.length >= 3) {
+    interface Hypothesis {
+      slope: number;
+      intercept: number;
+      log: boolean;
+    }
+    const pixelAt = (value: number, log: boolean): number => (log ? Math.log10(value) : value);
+    const pixelResidual = (item: FuseOcrItem, hyp: Hypothesis): number => {
+      if (hyp.slope === 0) return Infinity;
+      const predicted = (pixelAt(valueOf(item), hyp.log) - hyp.intercept) / hyp.slope;
+      return Math.abs(pixelOf(item) - predicted);
+    };
+    let best: { inliers: FuseOcrItem[]; sum: number } | null = null;
+    for (let i = 0; i < fitItems.length; i += 1) {
+      for (let j = i + 1; j < fitItems.length; j += 1) {
+        const a = fitItems[i]!;
+        const b = fitItems[j]!;
+        const dp = pixelOf(b) - pixelOf(a);
+        if (dp === 0) continue;
+        const hypotheses: Hypothesis[] = [
+          {
+            slope: (valueOf(b) - valueOf(a)) / dp,
+            intercept: valueOf(a) - ((valueOf(b) - valueOf(a)) / dp) * pixelOf(a),
+            log: false,
+          },
+        ];
+        if (valueOf(a) > 0 && valueOf(b) > 0) {
+          const ls = (Math.log10(valueOf(b)) - Math.log10(valueOf(a))) / dp;
+          hypotheses.push({
+            slope: ls,
+            intercept: Math.log10(valueOf(a)) - ls * pixelOf(a),
+            log: true,
+          });
+        }
+        for (const hyp of hypotheses) {
+          let sum = 0;
+          const inliers: FuseOcrItem[] = [];
+          for (const item of fitItems) {
+            const r = pixelResidual(item, hyp);
+            if (r <= 2.5) {
+              inliers.push(item);
+              sum += r;
+            }
+          }
+          if (inliers.length < 2) continue;
+          if (
+            !best ||
+            inliers.length > best.inliers.length ||
+            (inliers.length === best.inliers.length && sum < best.sum)
+          ) {
+            best = { inliers, sum };
+          }
+        }
+      }
+    }
+    if (best && best.inliers.length >= 2 && best.inliers.length < fitItems.length) {
       const refit = fitAxis(
-        kept.map((item) => ({
-          pixel: item.bbox.y + item.bbox.height / 2,
+        best.inliers.map((item) => ({ pixel: pixelOf(item), value: valueOf(item) })),
+      );
+      if (refit) {
+        reg = refit;
+        fitItems = best.inliers;
+      }
+    }
+  }
+  // 刻度 OCR 框高度异常（与网格线粘连等）会让框中心偏移 1–3px；按像素残差剔除离群刻度后重拟合
+  if (fitItems.length > 3) {
+    // 由标定直线反解像素：x = (y - intercept) / slope
+    const slope = reg.slope;
+    const intercept = reg.intercept;
+    const isLog = reg.log;
+    const predictedPixel = (value: number) =>
+      ((isLog ? Math.log10(value) : value) - intercept) / slope;
+    const residual = (item: FuseOcrItem) =>
+      Math.abs(pixelOf(item) - predictedPixel(item.value as number));
+    const keptByPixel = fitItems.filter((item) => residual(item) <= 1.5);
+    if (keptByPixel.length >= 2 && keptByPixel.length < fitItems.length) {
+      const refit = fitAxis(
+        keptByPixel.map((item) => ({
+          pixel: pixelOf(item),
           value: item.value as number,
         })),
       );
       if (refit) {
         reg = refit;
-        fitItems = kept;
+        fitItems = keptByPixel;
       }
     }
   }
@@ -1018,7 +1085,7 @@ export function fusePieChart(input: FusePieInput): ChartIR {
     const percentCandidate = percentCandidates[index] ?? null;
 
     let labelText = "";
-    const value: number | null = geoValue;
+    let value: number | null = geoValue;
     let source: PointIR["source"] = "geometry";
     let confidence = 0.85;
     let valueText: string | undefined;
@@ -1028,6 +1095,9 @@ export function fusePieChart(input: FusePieInput): ChartIR {
       labelText = percentCandidate.labelText;
       const diff = Math.abs((percentCandidate.percent as number) - geoValue);
       if (diff <= 2) {
+        // 几何角度有 ±1–2 个百分点抖动（JPEG/偏色让扇区边缘像素漂移），
+        // 标签与几何一致时采用整数标签值，避免 24.6 这类小数累积误差
+        value = percentCandidate.percent;
         source = "fused";
         confidence = Math.min(CONFIDENCE_MAX, 0.85 + 0.1);
       } else if (diff <= 5) {

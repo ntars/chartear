@@ -76,10 +76,14 @@ try {
     console.log(`结构完全匹配率      ${(m.structureExactMatch * 100).toFixed(1)}%`);
     console.log(`数值相对误差中位    ${(m.valueRelativeErrorMedian * 100).toFixed(1)}%`);
     console.log(`数值相对误差 P90    ${(m.valueRelativeErrorP90 * 100).toFixed(1)}%`);
-    console.log(`冲突检出召回        ${(m.conflictRecall * 100).toFixed(1)}%`);
+    console.log(
+      `冲突检出召回        ${
+        report.faultCases === 0 ? "不适用（无注入故障）" : `${(m.conflictRecall * 100).toFixed(1)}%`
+      }`,
+    );
     console.log(`冲突误报率          ${(m.conflictFalsePositiveRate * 100).toFixed(1)}%`);
     console.log(`规则问答准确率      ${(m.qaAccuracy * 100).toFixed(1)}%`);
-    console.log(`失败案例：${report.failures.length} 条`);
+    console.log(`未通过案例：${report.failingCases ?? report.failures.length} 例`);
     if (values["no-write"]) {
       console.log("未写报告（--no-write）");
     } else {

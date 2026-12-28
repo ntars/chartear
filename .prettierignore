@@ -1,6 +1,8 @@
 node_modules
 dist
 dist-single
+dist-offline
+dist-offline.zip
 coverage
 pnpm-lock.yaml
 packages/bench/datasets

@@ -8,8 +8,9 @@ import {
   type TextField,
 } from "@chartear/ir";
 import { extractGeometry } from "@chartear/extract-geo";
-import { parseNumberText, runOcr } from "@chartear/extract-ocr";
+import { parseNumberText, recognizeCrop, runOcr } from "@chartear/extract-ocr";
 import { verify } from "@chartear/verify";
+import { deskewBitmap } from "./deskew";
 import type { VlmResult } from "@chartear/extract-vlm";
 
 export interface AnalyzeTimings {
@@ -55,6 +56,16 @@ export async function analyzeChart(
   bitmap: ImageBitmap,
   options: AnalyzeOptions,
 ): Promise<AnalyzeResult> {
+  const deskewed = await deskewBitmap(bitmap);
+  if (!deskewed) return analyzeBitmap(bitmap, options);
+  try {
+    return await analyzeBitmap(deskewed, options);
+  } finally {
+    deskewed.close();
+  }
+}
+
+async function analyzeBitmap(bitmap: ImageBitmap, options: AnalyzeOptions): Promise<AnalyzeResult> {
   const t0 = performance.now();
   let ocrError: string | undefined;
   throwIfAborted(options.signal);
@@ -92,46 +103,106 @@ export async function analyzeChart(
     confidence: item.confidence,
   }));
 
-  let fused: ChartIR;
-  if (geo.chartType === "pie" && geo.pie) {
-    fused = fusePieChart({
-      imageHash,
-      geo: {
-        imageWidth: geo.imageWidth,
-        imageHeight: geo.imageHeight,
-        cx: geo.pie.cx,
-        cy: geo.pie.cy,
-        radius: geo.pie.radius,
-        slices: geo.pie.slices,
-      },
-      ocr: observed,
-    });
-  } else if (geo.chartType === "line") {
-    fused = fuseLineChart({
-      imageHash,
-      geo: {
-        imageWidth: geo.imageWidth,
-        imageHeight: geo.imageHeight,
-        plotBox: geo.plotBox,
-        points: geo.points,
-      },
-      ocr: observed,
-    });
-  } else if (geo.chartType === "bar") {
-    fused = fuseBarChart({
-      imageHash,
-      geo: {
-        imageWidth: geo.imageWidth,
-        imageHeight: geo.imageHeight,
-        bars: geo.bars,
-        plotBox: geo.plotBox,
-      },
-      ocr: observed,
-    });
-  } else {
+  const fuseObserved = (): ChartIR => {
+    if (geo.chartType === "pie" && geo.pie) {
+      return fusePieChart({
+        imageHash,
+        geo: {
+          imageWidth: geo.imageWidth,
+          imageHeight: geo.imageHeight,
+          cx: geo.pie.cx,
+          cy: geo.pie.cy,
+          radius: geo.pie.radius,
+          slices: geo.pie.slices,
+        },
+        ocr: observed,
+      });
+    }
+    if (geo.chartType === "line") {
+      return fuseLineChart({
+        imageHash,
+        geo: {
+          imageWidth: geo.imageWidth,
+          imageHeight: geo.imageHeight,
+          plotBox: geo.plotBox,
+          points: geo.points,
+        },
+        ocr: observed,
+      });
+    }
+    if (geo.chartType === "bar") {
+      return fuseBarChart({
+        imageHash,
+        geo: {
+          imageWidth: geo.imageWidth,
+          imageHeight: geo.imageHeight,
+          bars: geo.bars,
+          plotBox: geo.plotBox,
+        },
+        ocr: observed,
+      });
+    }
     throw new ChartReadError("not-chart", "我在这张图里没找到图表，请换一张或点示例图。");
-  }
+  };
 
+  /**
+   * 有争议标签的局部复核：整页 OCR 偶发把 90 读成 390、45 读成 46 时，
+   * 核验会报标签与几何不一致；此时对争议标签裁剪放大再识别一次。
+   * 复核读数仍与几何不一致（真实错标）时保留冲突，不洗掉故障。
+   */
+  const recheckDisputedLabels = async (ir: ChartIR): Promise<boolean> => {
+    const disputed = (ir.series[0]?.points ?? []).filter(
+      (point) =>
+        point.valueText &&
+        point.value !== null &&
+        (point.flags ?? []).some((flag) => flag === "label_mismatch" || flag === "label_soft"),
+    );
+    if (disputed.length === 0) return false;
+    let changed = false;
+    for (const point of disputed) {
+      const text = point.valueText;
+      if (!text) continue;
+      const px = (point.pixel?.x ?? 0) * geo.imageWidth;
+      const py = (point.pixel?.y ?? 0) * geo.imageHeight;
+      let bestIndex = -1;
+      let bestDist = Infinity;
+      observed.forEach((item, index) => {
+        if (item.text !== text) return;
+        const cx = item.bbox.x + item.bbox.width / 2;
+        const cy = item.bbox.y + item.bbox.height / 2;
+        const dist = Math.abs(cx - px) + Math.abs(cy - py);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIndex = index;
+        }
+      });
+      if (bestIndex < 0 || bestDist > 140) continue;
+      const item = observed[bestIndex];
+      if (!item) continue;
+      let crop;
+      try {
+        crop = await recognizeCrop(bitmap, item.bbox, {
+          assetBase: options.assetBase,
+          ...(options.lang ? { lang: options.lang } : {}),
+        });
+      } catch {
+        continue;
+      }
+      if (!crop || crop.value === null || crop.confidence < 0.35) continue;
+      if (crop.value === item.value) continue;
+      observed[bestIndex] = {
+        ...item,
+        text: crop.text,
+        value: crop.value,
+        confidence: Math.max(item.confidence, crop.confidence),
+      };
+      changed = true;
+    }
+    return changed;
+  };
+
+  let fused = fuseObserved();
+  if (await recheckDisputedLabels(fused)) fused = fuseObserved();
   const report = verify(fused);
   const ir = parseChartIR({ ...fused, verification: report });
   const tEnd = performance.now();

@@ -87,3 +87,47 @@ describe("@chartear/ir fuseBarChart 刻度误读", () => {
     for (let i = 1; i < pixels.length; i += 1) expect(pixels[i]!).toBeLessThan(pixels[i - 1]!);
   });
 });
+
+describe("@chartear/ir fuseBarChart 刻度框高度异常", () => {
+  it("单个刻度框被撑高导致中心偏移时按像素残差剔除，柱值不被拉偏", () => {
+    const ticks: FuseOcrItem[] = [
+      ocrItem("0", 0, 30, 330),
+      ocrItem("10", 10, 30, 280),
+      ocrItem("20", 20, 30, 230),
+      ocrItem("30", 30, 30, 180),
+      ocrItem("40", 40, 30, 130),
+      ocrItem("50", 50, 30, 80),
+    ];
+    // 20 的框与上方网格/杂点粘连：顶边不动、高度翻倍 → 中心下移 8px
+    const inflated: FuseOcrItem = {
+      ...ticks[2]!,
+      bbox: { x: 22, y: 222, width: 16, height: 32 },
+    };
+    const ir = fuseBarChart({
+      imageHash: "sha256:tick-box-outlier",
+      geo: {
+        imageWidth: 400,
+        imageHeight: 400,
+        plotBox: null,
+        bars: [
+          { x0: 120, x1: 170, yTop: 180, yBottom: 330 },
+          { x0: 220, x1: 270, yTop: 130, yBottom: 330 },
+        ],
+      },
+      ocr: [
+        ticks[0]!,
+        ticks[1]!,
+        inflated,
+        ticks[3]!,
+        ticks[4]!,
+        ticks[5]!,
+        ocrItem("2020", 2020, 145, 350),
+        ocrItem("2021", 2021, 245, 350),
+      ],
+    });
+    const points = ir.series[0]!.points;
+    expect(points[0]!.value).toBe(30);
+    expect(points[1]!.value).toBe(40);
+    expect(ir.yAxis?.ticks.map((t) => t.value)).not.toContain(20);
+  });
+});
