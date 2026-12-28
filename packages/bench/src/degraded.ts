@@ -43,3 +43,48 @@ export function generateDegradedTasks(seed?: number): DegradedTask[] {
   }
   return out;
 }
+
+/**
+ * 透视压力集（模拟手机翻拍 / 俯拍造成的梯形透视与单侧斜拍）。
+ * 只做合成压力评估，不等于真实手机照片；独立于 60 例降质集，不混口径。
+ */
+export const PERSPECTIVE_DEGRADATIONS = ["keystone", "oblique"] as const;
+export type PerspectiveKind = (typeof PERSPECTIVE_DEGRADATIONS)[number];
+
+export const PERSPECTIVE_COUNT = 30;
+
+export interface PerspectiveTask {
+  /** 评测 id，形如 `bar-001@keystone`。 */
+  id: string;
+  perspective: PerspectiveKind;
+  /** 原始干净合成图规格（金标明细、SVG 渲染都以它为准）。 */
+  base: SyntheticSpec;
+  gold: BenchChart;
+  qa: { question: string; expected: string };
+}
+
+/**
+ * 确定性挑 30 张干净合成图（每类 10 张），每类均覆盖 keystone / oblique 两种透视各 5 张。
+ * 与降质集一样只选无注入故障的图，衡量「透视变形后还能不能读对」。
+ */
+export function generatePerspectiveTasks(seed?: number): PerspectiveTask[] {
+  const all = generateSyntheticCases(seed);
+  const byType = (type: SyntheticSpec["chartType"]) =>
+    all.filter((spec) => spec.chartType === type && !spec.fault);
+  const groups = [byType("bar"), byType("line"), byType("pie")].map((list) => list.slice(0, 10));
+  const out: PerspectiveTask[] = [];
+  for (let i = 0; i < 10; i += 1) {
+    for (let t = 0; t < groups.length; t += 1) {
+      const base = groups[t]![i]!;
+      const perspective = PERSPECTIVE_DEGRADATIONS[(i + t) % PERSPECTIVE_DEGRADATIONS.length]!;
+      out.push({
+        id: `${base.id}@${perspective}`,
+        perspective,
+        base,
+        gold: base.gold,
+        qa: base.qa,
+      });
+    }
+  }
+  return out;
+}

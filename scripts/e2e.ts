@@ -13,7 +13,7 @@ import { extname, join, normalize, resolve } from "node:path";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { chromium, type Browser } from "playwright-core";
+import { chromium, type Browser, type Page } from "playwright-core";
 import { findChromium } from "./lib/chromium";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -100,6 +100,44 @@ function listen(srv: Server): Promise<number> {
   });
 }
 
+/** 收集当前可见的交互控件里没有可访问名称的项（按 aria-label / aria-labelledby / label / 文本 兜底）。 */
+async function collectUnnamedControls(page: Page): Promise<string[]> {
+  // 注意：evaluate 回调内不要定义具名局部函数（tsx 的 keepNames 会注入 __name，页面侧不存在）。
+  return page.evaluate(() => {
+    const selector =
+      'button, [role="tab"], [role="button"], input:not([type="hidden"]), select, textarea, a[href], canvas[tabindex]';
+    const unnamed: string[] = [];
+    for (const el of Array.from(document.querySelectorAll(selector))) {
+      if (el.closest("[hidden]") || el.closest(".visually-hidden")) continue;
+      let name = (el.getAttribute("aria-label") ?? "").trim();
+      if (!name) {
+        const ids = el.getAttribute("aria-labelledby");
+        if (ids) {
+          name = ids
+            .split(/\s+/)
+            .map((id) =>
+              (document.getElementById(id)?.textContent ?? "").replace(/\s+/g, " ").trim(),
+            )
+            .filter(Boolean)
+            .join(" ");
+        }
+      }
+      if (!name) {
+        const labels = (el as HTMLInputElement).labels;
+        if (labels && labels.length > 0) {
+          name = Array.from(labels)
+            .map((label) => (label.textContent ?? "").replace(/\s+/g, " ").trim())
+            .join(" ");
+        }
+      }
+      if (!name && el.tagName === "INPUT") name = (el.getAttribute("placeholder") ?? "").trim();
+      if (!name) name = (el.textContent ?? "").replace(/\s+/g, " ").trim();
+      if (!name) unnamed.push(el.outerHTML.slice(0, 120));
+    }
+    return unnamed;
+  });
+}
+
 let browser: Browser | null = null;
 let exitCode = 0;
 try {
@@ -163,6 +201,12 @@ try {
     await page.getByRole("button", { name: "知道了" }).click();
   }
 
+  const unnamed = await collectUnnamedControls(page);
+  if (unnamed.length > 0) {
+    throw new Error(`存在没有可访问名称的控件：${unnamed.join(" | ")}`);
+  }
+  console.log("  ✓ 交互控件均有可访问名称");
+
   const samples: { kind: "bar" | "line" | "pie"; label: string; expected: string }[] = [
     { kind: "bar", label: "示例柱状图", expected: "柱状图" },
     { kind: "line", label: "示例折线图", expected: "折线图" },
@@ -218,6 +262,118 @@ try {
       }
       console.log("  ✓ 核验面板可见");
     }
+  }
+
+  // ---- 无障碍与键盘路径自动化检查（读屏软件人工走查清单见 docs/a11y-walkthrough.md）----
+  await page.getByRole("tab", { name: "概览" }).click();
+  await page.getByRole("tab", { name: "概览" }).focus();
+  await page.keyboard.press("ArrowRight");
+  const tabState = await page.evaluate(() => {
+    const active = document.activeElement as HTMLElement | null;
+    return { id: active?.id ?? "", selected: active?.getAttribute("aria-selected") ?? "" };
+  });
+  if (tabState.id !== "mode-explore" || tabState.selected !== "true") {
+    throw new Error(`模式页签方向键切换异常：${JSON.stringify(tabState)}`);
+  }
+  console.log("  ✓ 模式页签：方向键切换并把焦点移到新页签");
+
+  await page.getByRole("tab", { name: "探索" }).click();
+  await page.waitForSelector("#explore-panel canvas.chart-canvas", { state: "visible" });
+  const beforeMove = (await page.textContent("#explore-panel .transcript"))?.trim() ?? "";
+  await page.locator("#explore-panel canvas.chart-canvas").focus();
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(
+    (prev) => {
+      const el = document.querySelector("#explore-panel .transcript");
+      const text = (el?.textContent ?? "").trim();
+      return text.length > 0 && text !== prev;
+    },
+    beforeMove,
+    { timeout: 10_000 },
+  );
+  await page.keyboard.press(" ");
+  await page.waitForFunction(
+    () =>
+      (document.querySelector("#explore-panel .meta-line")?.textContent ?? "").includes("已钉住"),
+    undefined,
+    { timeout: 5_000 },
+  );
+  console.log("  ✓ 探索画布：方向键选中播报、空格钉住");
+
+  // 读屏接管：播报写到 <main> 顶部常驻 aria-live 状态区（不藏在 hidden 页签里）
+  await page.selectOption("#setting-voice", "screen-reader");
+  await page.locator("#explore-panel button", { hasText: "重听概览" }).click();
+  await page.waitForFunction(
+    () => {
+      const live = document.querySelector("main > p.visually-hidden[role='status']");
+      return Boolean(live && (live.textContent ?? "").trim().length > 0);
+    },
+    undefined,
+    { timeout: 10_000 },
+  );
+  const liveText =
+    (await page.textContent("main > p.visually-hidden[role='status']"))?.trim() ?? "";
+  if (!/饼图|折线图|柱状图|共\s*\d+/.test(liveText)) {
+    throw new Error(`读屏状态区内容异常：${liveText.slice(0, 80)}`);
+  }
+  await page.selectOption("#setting-voice", "system-tts");
+  console.log(`  ✓ 读屏接管：常驻 aria-live 状态区可读到播报（${liveText.slice(0, 24)}…）`);
+
+  // 窄屏视口仿真（390×844，非真机）：示例图能识别、无横向溢出、主按钮高度 ≥ 44px
+  const mobile = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    deviceScaleFactor: 2,
+    isMobile: true,
+    hasTouch: true,
+    locale: "zh-CN",
+  });
+  try {
+    const mpage = await mobile.newPage();
+    const mErrors: string[] = [];
+    mpage.on("pageerror", (error) => mErrors.push(error.message));
+    await mpage.route("**/*", (route) => {
+      const url = route.request().url();
+      if (url.startsWith(origin) || url.startsWith("data:") || url.startsWith("blob:")) {
+        return route.continue();
+      }
+      return route.abort();
+    });
+    await mpage.goto(baseUrl, { waitUntil: "domcontentloaded" });
+    await mpage.waitForSelector("#app-title", { timeout: 15_000 });
+    const mtutorial = mpage.locator("#tutorial");
+    if (await mtutorial.isVisible().catch(() => false)) {
+      await mpage.getByRole("button", { name: "知道了" }).click();
+    }
+    await mpage.getByRole("button", { name: "示例柱状图", exact: true }).click();
+    await mpage.waitForFunction(
+      () => {
+        const el = document.querySelector("#overview-panel .summary");
+        return Boolean(el && (el.textContent ?? "").includes("柱状图"));
+      },
+      undefined,
+      { timeout: 30_000 },
+    );
+    const layout = await mpage.evaluate(() => {
+      const heights = Array.from(document.querySelectorAll("button.action"))
+        .filter((el) => !el.closest("[hidden]"))
+        .map((el) => Math.round(el.getBoundingClientRect().height));
+      return {
+        overflow: document.documentElement.scrollWidth - window.innerWidth,
+        minButton: heights.length > 0 ? Math.min(...heights) : 0,
+      };
+    });
+    if (layout.overflow > 2) {
+      throw new Error(`窄屏（390×844 仿真）出现横向溢出 ${layout.overflow}px`);
+    }
+    if (layout.minButton < 44) {
+      throw new Error(`窄屏（390×844 仿真）主按钮高度不足 44px：${layout.minButton}px`);
+    }
+    if (mErrors.length > 0) throw new Error(`窄屏页面异常：${mErrors.join(" | ")}`);
+    console.log(
+      `  ✓ 窄屏视口仿真（390×844，非真机）：示例柱状图可识别，无横向溢出，主按钮最小高度 ${layout.minButton}px`,
+    );
+  } finally {
+    await mobile.close().catch(() => undefined);
   }
 
   const errorBox = page.locator(".error-box");

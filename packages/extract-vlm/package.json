@@ -1,6 +1,6 @@
 {
   "name": "@chartear/extract-vlm",
-  "version": "1.0.0-alpha.7",
+  "version": "1.0.0",
   "description": "ChartEar route C: optional WebGPU VLM enrichment (Tier 1) and tier detection",
   "license": "MIT",
   "type": "module",

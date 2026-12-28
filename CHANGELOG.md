@@ -8,6 +8,44 @@
 
 - 暂无（见下一版本）。
 
+## [1.0.0] - 2026-12-28
+
+收尾版本：**Tier 1 提示词与输出解析加固 + 读屏接管常驻状态区与自动化无障碍检查 + 合成透视压力集基线 + 评测归档 `docs/bench/v1.0.0.md`**。版本号固定为 `1.0.0`，此后不再递增版本号；300 例合成集与 60 例降质集保持 0 例未通过，新增 30 例合成透视压力集基线如实记录 20/30 未通过（透视校正未实现）。
+
+### Added
+
+- **Tier 1 提示词与解析器重写**（`packages/extract-vlm/src/index.ts`）：
+  - `VLM_PROMPT` 改为 SmolVLM 友好的单行 JSON 示例（「one JSON object only. No markdown, no explanation」，字段顺序 `chartType` → `title` → `axisSemantics` → `readings`，`readings` 左到右、可省 `index`，置信度 0.1–0.6）；提示词内的示例本身可被 `parseVlmOutput` 解析回（单测防漂移）。
+  - `parseVlmOutput` 容错分层：`foldFullWidth` 折全角 ASCII/空格/中文引号；`nonEmptyString` 去空白并把 `n/a / none / null / nil / unknown / - / —` 视为缺失；`parseValueNumber` 接受数字、数字字符串、千分位/空格、货币符号 `¥￥$€£`、`%`、全角数字与科学计数法；`parseConfidence` 缺失/非法取 0.5 并 clamp 到 [0, 0.6]；`normalizeReading` 支持纯数字/字符串数组、别名键 `value|val|number`、`index|idx|i`、`confidence|conf|certainty`、`label|name|x`，省 `index` 按出现顺序补位，显式非法 `index`（负数/非整数）丢弃；`normalizeVlmResult` 支持 `chartType|chart_type|type`（去尾部 chart/graph 后缀并小写）、`title|chartTitle|chart_title`、`axisSemantics|axis_semantics|axis`、`readings|values|data|points`，显式 index 去重并与位置读数合并排序。
+  - `parseVlmOutput` 预处理：去 ``` 代码块与 `<|...|>` 特殊 token、全角折叠；外层 `{...}` 从最长切片起逐步收缩、失败换下一个 `{`（应对正文夹带多余花括号）；`tryParseObject` 依次试原文、`repairJsonText`（尾逗号/无引号键/成对单引号/Python `True/False/None`）、`closeTruncatedJson`（括号栈与字符串转义状态补未闭合引号与括号并去尾逗号）及两者组合；无花括号但含结果字段名时补 `{}` 再试；`looksLikeResult` 要求含结果键才接受；全失败返回 `{readings: []}` 不猜散文。
+  - 新增 `packages/extract-vlm/test/parse.test.ts` 11 条测试；包内 3 文件 21 条通过（既有 smoke/vlm-backend 断言保持）。
+- **读屏接管常驻状态区**（`apps/web/src/app.tsx`）：新增 `liveText` 状态，`speak()` 在读屏接管模式（`voiceChannel !== "system-tts"`）写入常驻 `visually-hidden` 状态区且不调用系统 TTS，系统 TTS 模式清空；`announce()` 与取消分析同步写入；状态区位于 `<main>` 顶部（`header` 之前）为 `<p class="visually-hidden" role="status" aria-live="polite" aria-atomic="true">`。`ExplorePanel` 的 `.transcript` 与 `AskPanel` 的 `.answer` 去掉重复的 `role="status" aria-live="polite"`，避免读屏双读。
+- **E2E 自动化无障碍与窄屏仿真**（`scripts/e2e.ts`，无头 Chromium）：`collectUnnamedControls` 扫描 `button, [role=tab], [role=button], input:not([type=hidden]), select, textarea, a[href], canvas[tabindex]`（跳过 `[hidden]` 与 `.visually-hidden` 子树），按 aria-label → aria-labelledby → labels → placeholder → 文本兜底，空名即失败；模式页签 ArrowRight 切到 `mode-explore` 且 `aria-selected=true`、焦点跟随；探索画布聚焦后 ArrowRight 使 `.transcript` 变化、空格使 `.meta-line` 含「已钉住」；`#setting-voice=screen-reader` 后点「重听概览」，`main > p.visually-hidden[role='status']` 文本非空且匹配 `/饼图|折线图|柱状图|共\s*\d+/`；另开 `390×844` 视口（`deviceScaleFactor:2, isMobile:true, hasTouch:true, locale:zh-CN`）窄屏仿真（**非真机**）：示例柱状图可识别、`scrollWidth - innerWidth <= 2`、可见 `button.action` 最小高度 ≥ 44px、无页面异常。
+- **读屏人工走查清单**（`docs/a11y-walkthrough.md`）：自动化已覆盖项、走查前置（iPhone VoiceOver / Android TalkBack / 桌面）、13 屏「能进入 / 能操作 / 能退出 / 播报不乱序」表、手势与键盘等价清单、人工走查记录表（待填）；顶部明示「当前状态：未人工走查（2026-12-28，v1.0.0 时点）」。
+- **合成透视压力集**（透视/翻拍开发项）：
+  - `packages/bench/src/degraded.ts` 新增 `PERSPECTIVE_DEGRADATIONS = ["keystone", "oblique"]`、`PERSPECTIVE_COUNT = 30`、`generatePerspectiveTasks()`（每类图 10 张、每类透视各 5 张，只用无注入故障的干净图，id 形如 `bar-002@keystone`）；`packages/bench/test/bench.test.ts` 新增 1 条断言（30 张、每类 10、两种透视各 15 且每类各 5、id 唯一、确定性）。
+  - `apps/web/src/bench-harness.ts` 新增单应求解 `solveHomography`（高斯-约当消元）+ 网格三角形仿射裁剪 `warpToQuad`（12×10 网格、目标三角形外扩 0.4px 避免拼接细缝）；`applyDegradation` 新增 `keystone`（俯拍梯形：上边收窄到约 84%）与 `oblique`（单侧斜拍：左边缘略短并内收，右边缘略长，带轻微倾斜）。
+  - `scripts/bench-real.ts` 新增 `--suite perspective`（`pnpm bench:perspective`），写 `docs/bench-perspective.md` 与 `packages/bench/datasets/perspective-30/cases.json`；`pnpm bench:all` 改为 `bench:real && bench:degraded && bench:perspective && bench:compare --archive`；`scripts/bench-compare.ts` 归档在存在透视报告时合为四部分（第四部分为对照实验），归档 `docs/bench/v1.0.0.md`。
+- `.github/workflows/ci.yml` 增加 `pnpm bench:perspective --limit 3 --no-write` 与 `pnpm bench --dataset packages/bench/datasets/perspective-30 --no-write` 离线复算。
+
+### Changed
+
+- 版本号固定为 `1.0.0`（根、`apps/web` 与 8 个包，共 10 个 `package.json`）；不再递增版本号（此前的 `1.0.0-alpha.7` 归档保留在 `docs/bench/v1.0.0-alpha.7.md`）。`docs/bench/` 新增 `v1.0.0.md`。
+- 文档同步到 `1.0.0` 现状：`README.md`、`README.en.md`、`PROJECT.md`、`docs/handbook.md`、`docs/weekly/2026-12-28.md`、`scripts/README.md`、`docs/a11y-walkthrough.md`；未人工验证的项（读屏人工走查、真实手机翻拍、三设备真机）一律如实写「未完成」。
+- 构建体积（1.0.0 实测）：PWA 首屏 JS 231.06 kB（gzip 78.55 kB）、CSS 6.92 kB（gzip 1.98 kB）、预缓存 8 项 233.32 KiB；单文件 `chartear.html` 238.54 kB（gzip 80.89 kB）；完整离线包 11 文件 10.33 MB（zip 10.33 MB）。
+- 测试 22 文件 133 条通过（新增 `parse.test.ts` 11 条、`bench.test.ts` 透视为 1 条；后续新增合计使总数从 121 → 133）。
+
+### Verified
+
+- **300 例合成集**（`pnpm bench:real`）：分类 100.0%、结构 100.0%、数值误差中位 0.0% / P90 0.0%、冲突召回 100.0%、误报 0.0%、问答 100.0%；单例中位 440 ms / P90 615 ms；0 例未通过。
+- **60 例降质集**（`pnpm bench:degraded`）：分类 100.0%、结构 100.0%、数值误差中位 0.0% / P90 0.0%、误报 0.0%、问答 100.0%；单例中位 803 ms / P90 1838 ms（同轮机器负载偏高；alpha.7 归档 648 / 1285 ms）；0 例未通过。
+- **30 例合成透视压力集**（`pnpm bench:perspective`，基线）：分类 100.0%、结构 96.7%、数值误差中位 3.9% / P90 100.0%、误报 50.0%、问答 96.7%；中位 722 ms / P90 1660 ms；20 例未通过（数值偏差 20、正常图误报 15、结构不一致 1、问答不一致 1）。现有纠偏仅 ±6° 小角度倾斜，**不做透视校正**；本集为合成单应变形，不等同真实手机翻拍。
+- **对照实验**（`pnpm bench:compare`）：有核验层 0 例未通过 vs 无核验层 64 例（合成 61 + 降质 3）；注入故障召回/可解释率 100% vs 0%；干净图误报 0.0%。
+- **E2E**（`pnpm e2e` / `pnpm e2e:offline`）：三张示例图、规则问答、核验；交互控件均有可访问名称；模式页签方向键切换且焦点跟随；探索画布方向键选中播报、空格钉住；读屏接管常驻状态区可读到播报；390×844 窄屏仿真无横向溢出、主按钮最小高度 44px；非预期外网请求 0、页面异常 0。
+- **Tier 1 真实 WebGPU 复测**：本轮**未完成**——`hf-mirror.com` 对模型配置请求返回限流 429 / CORS 拦截（`huggingface.co` 直连超时），未能取得新原始输出；提示词与解析器改进以单测锁定，真实设备输出留待有网络条件时复测。
+- **门禁**：`format:check`、`lint`、`typecheck`、`test`、`build`、`build:single`、`package:offline`、`e2e`、`e2e:offline`、`bench --no-write`（含三份快照离线复算）全部通过。
+- **未验证（需用户配合）**：真实手机翻拍/透视样本采集、iPhone VoiceOver / Android TalkBack 人工走查（按 `docs/a11y-walkthrough.md` 填表）、三设备真机 E2E。
+
 ## [1.0.0-alpha.7] - 2026-12-28
 
 正式开发第二轮：**降质集剩余失败清零 + 双轴/堆叠明示与降权 + 对照实验与版本归档**。降质集未通过 4/60 → 0/60、误报 1.7% → 0.0%、问答 98.3% → 100%；合成集保持 300/300 通过、冲突召回 100%、误报 0%；新增手册 §20.3 对照实验（有核验层 0 例未通过 vs 无核验层 64 例），并建立 `docs/bench/` 版本归档。

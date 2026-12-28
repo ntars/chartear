@@ -314,13 +314,20 @@ async function writeArchive(markdown: string, generatedAt: string): Promise<void
   const stripHeading = (text: string) => text.replace(/^# .*\n+/, "").trim();
   const benchPath = join(REPO_ROOT, "docs/bench.md");
   const degradedPath = join(REPO_ROOT, "docs/bench-degraded.md");
+  const perspectivePath = join(REPO_ROOT, "docs/bench-perspective.md");
   const benchText = existsSync(benchPath) ? await readFile(benchPath, "utf-8") : "";
   const degradedText = existsSync(degradedPath) ? await readFile(degradedPath, "utf-8") : "";
+  const perspectiveText = existsSync(perspectivePath)
+    ? await readFile(perspectivePath, "utf-8")
+    : "";
+  const composition = perspectiveText
+    ? "> 组成：第一部分为合成集 300 例报告（docs/bench.md），第二部分为降质集 60 例报告（docs/bench-degraded.md），第三部分为合成透视压力集 30 例报告（docs/bench-perspective.md），第四部分为对照实验（docs/bench-compare.md）。"
+    : "> 组成：第一部分为合成集 300 例报告（docs/bench.md），第二部分为降质集 60 例报告（docs/bench-degraded.md），第三部分为对照实验（docs/bench-compare.md）。";
   const archive = [
     `# 评测归档 v${version}`,
     "",
     `> 归档时间：${generatedAt}；由 \`pnpm bench:compare --archive\`（或 \`pnpm bench:all\`）生成（手册 §20.4：每次发版前重跑并归档）。`,
-    "> 组成：第一部分为合成集 300 例报告（docs/bench.md），第二部分为降质集 60 例报告（docs/bench-degraded.md），第三部分为对照实验（docs/bench-compare.md）。",
+    composition,
     "",
     "---",
     "",
@@ -335,11 +342,20 @@ async function writeArchive(markdown: string, generatedAt: string): Promise<void
     stripHeading(degradedText),
     "",
     "---",
-    "",
-    "## 第三部分：对照实验（docs/bench-compare.md）",
-    "",
-    stripHeading(markdown),
-    "",
+    ...(perspectiveText
+      ? [
+          "## 第三部分：合成透视压力集 30 例（docs/bench-perspective.md）",
+          "",
+          stripHeading(perspectiveText),
+          "",
+          "---",
+          "",
+          "## 第四部分：对照实验（docs/bench-compare.md）",
+          "",
+          stripHeading(markdown),
+          "",
+        ]
+      : ["## 第三部分：对照实验（docs/bench-compare.md）", "", stripHeading(markdown), ""]),
   ].join("\n");
   const archivePath = join(REPO_ROOT, "docs/bench", `v${version}.md`);
   await mkdir(dirname(archivePath), { recursive: true });

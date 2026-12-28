@@ -142,11 +142,8 @@ export function AskPanel({ ir, pinnedIndex, onSpeak }: AskPanelProps) {
           {voiceError}
         </p>
       )}
-      {qaAnswer && (
-        <p class="answer" role="status" aria-live="polite">
-          {qaAnswer}
-        </p>
-      )}
+      {/* 读屏播报走 app.tsx 顶部常驻 aria-live 状态区（onSpeak 已传入），这里只显示不重复朗读 */}
+      {qaAnswer && <p class="answer">{qaAnswer}</p>}
       {!voiceAvailable && (
         <p class="note">此浏览器不支持系统语音听写，可用系统输入法的语音输入或直接打字。</p>
       )}

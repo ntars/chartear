@@ -47,7 +47,127 @@ declare global {
   }
 }
 
-/** 评测夹具专用：对栅格图施加手机翻拍常见退化（模糊/旋转/JPEG/低清/反光/偏色）。 */
+type Point2 = [number, number];
+
+/** 求解 4 点对应（src→dst）的单应矩阵：dst = H·src（齐次坐标），返回 8 个系数。 */
+function solveHomography(src: readonly Point2[], dst: readonly Point2[]): number[] | null {
+  // 方程：[x y 1 0 0 0 -u·x -u·y] · h = u ；[0 0 0 x y 1 -v·x -v·y] · h = v
+  const a: number[][] = [];
+  for (let i = 0; i < 4; i += 1) {
+    const [x, y] = src[i]!;
+    const [u, v] = dst[i]!;
+    a.push([x, y, 1, 0, 0, 0, -u * x, -u * y, u]);
+    a.push([0, 0, 0, x, y, 1, -v * x, -v * y, v]);
+  }
+  // 高斯-约当消元（部分主元）
+  for (let col = 0; col < 8; col += 1) {
+    let pivot = col;
+    for (let r = col + 1; r < 8; r += 1) {
+      if (Math.abs(a[r]![col]!) > Math.abs(a[pivot]![col]!)) pivot = r;
+    }
+    if (Math.abs(a[pivot]![col]!) < 1e-12) return null;
+    if (pivot !== col) {
+      const tmp = a[col]!;
+      a[col] = a[pivot]!;
+      a[pivot] = tmp;
+    }
+    const p = a[col]![col]!;
+    for (let k = col; k <= 8; k += 1) a[col]![k] = a[col]![k]! / p;
+    for (let r = 0; r < 8; r += 1) {
+      if (r === col) continue;
+      const f = a[r]![col]!;
+      if (f === 0) continue;
+      for (let k = col; k <= 8; k += 1) a[r]![k] = a[r]![k]! - f * a[col]![k]!;
+    }
+  }
+  return a.map((row) => row[8]!);
+}
+
+/**
+ * 透视变换：把整张位图按单应矩阵映射到一个目标四边形（网格三角形 + 仿射裁剪绘制）。
+ * 用网格逼近真实相机翻拍的梯形/斜拍透视，供透视压力集使用。
+ */
+function warpToQuad(ctx: CanvasRenderingContext2D, bitmap: ImageBitmap, quad: Point2[]): void {
+  const w = bitmap.width;
+  const h = bitmap.height;
+  const srcQuad: Point2[] = [
+    [0, 0],
+    [w, 0],
+    [w, h],
+    [0, h],
+  ];
+  const hm = solveHomography(srcQuad, quad);
+  if (!hm) {
+    ctx.drawImage(bitmap, 0, 0);
+    return;
+  }
+  const project = (x: number, y: number): Point2 => {
+    const den = hm[6]! * x + hm[7]! * y + 1;
+    return [(hm[0]! * x + hm[1]! * y + hm[2]!) / den, (hm[3]! * x + hm[4]! * y + hm[5]!) / den];
+  };
+  const NX = 12;
+  const NY = 10;
+  const grid: Point2[][] = [];
+  for (let j = 0; j <= NY; j += 1) {
+    const row: Point2[] = [];
+    for (let i = 0; i <= NX; i += 1) {
+      const sx = (w * i) / NX;
+      const sy = (h * j) / NY;
+      row.push(project(sx, sy));
+    }
+    grid.push(row);
+  }
+  const drawTri = (s: Point2[], d: Point2[]) => {
+    const [s0, s1, s2] = s as [Point2, Point2, Point2];
+    const [d0, d1, d2] = d as [Point2, Point2, Point2];
+    const det = (s1[0] - s0[0]) * (s2[1] - s0[1]) - (s2[0] - s0[0]) * (s1[1] - s0[1]);
+    if (Math.abs(det) < 1e-9) return;
+    const a = ((d1[0] - d0[0]) * (s2[1] - s0[1]) - (d2[0] - d0[0]) * (s1[1] - s0[1])) / det;
+    const b = ((s1[0] - s0[0]) * (d2[0] - d0[0]) - (s2[0] - s0[0]) * (d1[0] - d0[0])) / det;
+    const c = d0[0] - a * s0[0] - b * s0[1];
+    const dy1 = ((d1[1] - d0[1]) * (s2[1] - s0[1]) - (d2[1] - d0[1]) * (s1[1] - s0[1])) / det;
+    const dy2 = ((s1[0] - s0[0]) * (d2[1] - d0[1]) - (s2[0] - s0[0]) * (d1[1] - d0[1])) / det;
+    const f = d0[1] - dy1 * s0[0] - dy2 * s0[1];
+    // 目标三角形向外扩 0.4px，避免网格拼接出现细缝
+    const cx = (d0[0] + d1[0] + d2[0]) / 3;
+    const cy = (d0[1] + d1[1] + d2[1]) / 3;
+    const expand = (p: Point2): Point2 => {
+      const dx = p[0] - cx;
+      const dy = p[1] - cy;
+      const len = Math.hypot(dx, dy) || 1;
+      return [p[0] + (dx / len) * 0.4, p[1] + (dy / len) * 0.4];
+    };
+    const e0 = expand(d0);
+    const e1 = expand(d1);
+    const e2 = expand(d2);
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(e0[0], e0[1]);
+    ctx.lineTo(e1[0], e1[1]);
+    ctx.lineTo(e2[0], e2[1]);
+    ctx.closePath();
+    ctx.clip();
+    ctx.setTransform(a, dy1, b, dy2, c, f);
+    ctx.drawImage(bitmap, 0, 0);
+    ctx.restore();
+  };
+  for (let j = 0; j < NY; j += 1) {
+    for (let i = 0; i < NX; i += 1) {
+      const s00: Point2 = [(w * i) / NX, (h * j) / NY];
+      const s10: Point2 = [(w * (i + 1)) / NX, (h * j) / NY];
+      const s11: Point2 = [(w * (i + 1)) / NX, (h * (j + 1)) / NY];
+      const s01: Point2 = [(w * i) / NX, (h * (j + 1)) / NY];
+      const d00 = grid[j]![i]!;
+      const d10 = grid[j]![i + 1]!;
+      const d11 = grid[j + 1]![i + 1]!;
+      const d01 = grid[j + 1]![i]!;
+      drawTri([s00, s10, s11], [d00, d10, d11]);
+      drawTri([s00, s11, s01], [d00, d11, d01]);
+    }
+  }
+}
+
+/** 评测夹具专用：对栅格图施加手机翻拍常见退化（模糊/旋转/JPEG/低清/反光/偏色/透视）。 */
 async function applyDegradation(bitmap: ImageBitmap, kind: string): Promise<ImageBitmap> {
   const canvas = document.createElement("canvas");
   canvas.width = bitmap.width;
@@ -100,6 +220,24 @@ async function applyDegradation(bitmap: ImageBitmap, kind: string): Promise<Imag
     ctx.drawImage(bitmap, 0, 0);
     ctx.fillStyle = "rgba(214,176,120,0.28)";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
+  } else if (kind === "keystone") {
+    // 俯拍梯形透视：上边收窄到约 84%，下边接近满幅
+    const { width: w, height: h } = canvas;
+    warpToQuad(ctx, bitmap, [
+      [w * 0.08, h * 0.04],
+      [w * 0.92, h * 0.04],
+      [w * 0.99, h * 0.97],
+      [w * 0.01, h * 0.97],
+    ]);
+  } else if (kind === "oblique") {
+    // 单侧斜拍：左边缘略短并内收，右边缘略长，带轻微倾斜
+    const { width: w, height: h } = canvas;
+    warpToQuad(ctx, bitmap, [
+      [w * 0.09, h * 0.12],
+      [w * 0.96, h * 0.02],
+      [w * 0.99, h * 0.96],
+      [w * 0.05, h * 0.87],
+    ]);
   } else {
     ctx.drawImage(bitmap, 0, 0);
   }

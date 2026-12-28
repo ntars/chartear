@@ -70,8 +70,14 @@ jobs:
       - name: Degraded pipeline smoke (3 cases)
         run: pnpm bench:degraded --limit 3 --no-write
 
+      - name: Perspective stress smoke (3 cases)
+        run: pnpm bench:perspective --limit 3 --no-write
+
       - name: Benchmark recompute (synthetic 300 snapshot, no report write)
         run: pnpm bench --dataset packages/bench/datasets/synthetic-300 --no-write
 
       - name: Benchmark recompute (degraded 60 snapshot, no report write)
         run: pnpm bench --dataset packages/bench/datasets/degraded-60 --no-write
+
+      - name: Benchmark recompute (perspective 30 snapshot, no report write)
+        run: pnpm bench --dataset packages/bench/datasets/perspective-30 --no-write

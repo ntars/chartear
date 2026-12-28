@@ -65,6 +65,8 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [chart, setChart] = useState<ChartState | null>(null);
   const [transcript, setTranscript] = useState("");
+  /** 读屏接管模式的播报文字：写在 <main> 顶部常驻的 visually-hidden 状态区里（不依赖隐藏页签内的节点）。 */
+  const [liveText, setLiveText] = useState("");
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   const [pinnedIndex, setPinnedIndex] = useState<number | null>(null);
   const [mode, setMode] = useState<ReadingMode>("overview");
@@ -108,7 +110,11 @@ export function App() {
       setTranscript(text);
       const current = settingsRef.current;
       // 读屏接管模式：只写进 aria-live 状态区，由读屏朗读，不再叠系统 TTS
-      if (current.voiceChannel !== "system-tts") return;
+      if (current.voiceChannel !== "system-tts") {
+        setLiveText(text);
+        return;
+      }
+      setLiveText("");
       if (
         typeof speechSynthesis === "undefined" ||
         typeof SpeechSynthesisUtterance === "undefined"
@@ -129,6 +135,7 @@ export function App() {
 
   const announce = useCallback((text: string) => {
     setTranscript(text);
+    setLiveText(text);
   }, []);
 
   const refreshRecent = useCallback(async () => {
@@ -285,6 +292,7 @@ export function App() {
     setProgress("");
     setError(null);
     setTranscript("已取消");
+    setLiveText("已取消");
   }, [stopSpeaking]);
 
   const dismissTutorial = useCallback(() => {
@@ -480,6 +488,10 @@ export function App() {
       onTouchStart={onTouchStart}
       onTouchEnd={onTouchEnd}
     >
+      {/* 读屏状态区常驻 DOM（不藏在 hidden 页签里），VoiceOver / TalkBack 在任意模式都能读到 */}
+      <p class="visually-hidden" role="status" aria-live="polite" aria-atomic="true">
+        {liveText}
+      </p>
       <header class="hero">
         <h1 id="app-title">
           听图 <span lang="en">ChartEar</span>

@@ -1,6 +1,6 @@
 {
   "name": "@chartear/extract-ocr",
-  "version": "1.0.0-alpha.7",
+  "version": "1.0.0",
   "description": "ChartEar route B: OCR extraction (worker, RapidOCR onnx / Tesseract.js fallback)",
   "license": "MIT",
   "type": "module",

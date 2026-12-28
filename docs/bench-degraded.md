@@ -1,11 +1,11 @@
 # 评测报告（真实管线）
 
 > 数据来源：`packages/bench/datasets/degraded-60`（共 60 例）。
-> 生成时间：2026-12-28T13:30:59.114Z；复现命令：`pnpm bench:degraded`。
-> 说明：降质集 60 张（柱 20 / 折线 20 / 饼 20；blur/rotate/jpeg/lowres/glare/tint 各 10 张），由 scripts/bench-real.ts 在无头 Chromium 中现场施加退化并跑真实管线（总耗时 16.4s）。
+> 生成时间：2026-12-28T14:09:11.279Z；复现命令：`pnpm bench:degraded`。
+> 说明：降质集 60 张（柱 20 / 折线 20 / 饼 20；blur/rotate/jpeg/lowres/glare/tint 各 10 张），由 scripts/bench-real.ts 在无头 Chromium 中现场施加退化并跑真实管线（总耗时 20s）。
 > 口径：每张合成图在无头 Chromium 中栅格化后走真实管线（几何 + Tesseract OCR → 融合 → 核验 → 规则问答），预测现场产出；不启用 Tier 1 VLM，也不含真实翻拍样本。
 
-> 单例耗时（客户端，含几何 + OCR + 融合 + 核验 + 问答）：中位 648 ms，P90 1285 ms。
+> 单例耗时（客户端，含几何 + OCR + 融合 + 核验 + 问答）：中位 803 ms，P90 1838 ms。
 
 ## 指标
 

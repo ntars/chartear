@@ -117,9 +117,8 @@ export function ExplorePanel(props: ExplorePanelProps) {
           导出 HTML 报告
         </button>
       </div>
-      <p class="transcript" role="status" aria-live="polite">
-        {transcript || "（还没有播报）"}
-      </p>
+      {/* 可见的文字记录；读屏播报由 app.tsx 顶部常驻 aria-live 状态区负责，避免重复朗读 */}
+      <p class="transcript">{transcript || "（还没有播报）"}</p>
       <p class="meta-line">
         {chart.fromHistory || chart.timings.totalMs === 0
           ? "从本机历史记录打开"

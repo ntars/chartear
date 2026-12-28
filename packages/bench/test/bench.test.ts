@@ -6,10 +6,13 @@ import { describe, expect, it } from "vitest";
 import {
   DEGRADATIONS,
   DEGRADED_COUNT,
+  PERSPECTIVE_COUNT,
+  PERSPECTIVE_DEGRADATIONS,
   SYNTHETIC_COUNT,
   SYNTHETIC_FAULTS,
   computeBenchReport,
   generateDegradedTasks,
+  generatePerspectiveTasks,
   generateSyntheticCases,
   loadDataset,
   parseDataset,
@@ -333,5 +336,24 @@ describe("@chartear/bench 降质集", () => {
     expect(new Set(tasks.map((t) => t.id)).size).toBe(60);
     expect(tasks.every((t) => t.gold === t.base.gold)).toBe(true);
     expect(generateDegradedTasks()).toEqual(tasks);
+  });
+});
+
+describe("@chartear/bench 透视压力集", () => {
+  it("确定性生成 30 张：每类 10、两种透视各 15 且每类各 5、只用干净图、id 唯一", () => {
+    const tasks = generatePerspectiveTasks();
+    expect(tasks).toHaveLength(PERSPECTIVE_COUNT);
+    for (const type of ["bar", "line", "pie"] as const) {
+      const subset = tasks.filter((t) => t.base.chartType === type);
+      expect(subset).toHaveLength(10);
+      for (const kind of PERSPECTIVE_DEGRADATIONS) {
+        expect(subset.filter((t) => t.perspective === kind)).toHaveLength(5);
+      }
+    }
+    expect(tasks.every((t) => !t.base.fault)).toBe(true);
+    expect(new Set(tasks.map((t) => t.id)).size).toBe(30);
+    expect(tasks.every((t) => t.id.endsWith("@" + t.perspective))).toBe(true);
+    expect(tasks.every((t) => t.gold === t.base.gold)).toBe(true);
+    expect(generatePerspectiveTasks()).toEqual(tasks);
   });
 });

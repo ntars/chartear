@@ -5,12 +5,19 @@ export const VLM_CONFIDENCE_MAX = 0.6;
 
 const CHART_TYPES: readonly ChartType[] = ["bar", "line", "pie", "unknown"];
 
-/** 骨架阶段固定的提示词；W3 接入真实模型时再按模型模板细化。 */
+/**
+ * SmolVLM-500M-Instruct 友好的提示词：英文短句 + 明确禁止解释 + 单行 JSON 例子。
+ * 小模型不擅长照抄复杂 schema，因此字段顺序固定、只要求左到右的值与 0.1–0.6 的置信度，
+ * 输出解析由 parseVlmOutput 容错（代码块、截断、尾逗号、位置读数等都能救回）。
+ */
 export const VLM_PROMPT =
-  "Read the chart image. Reply with JSON only: " +
-  '{"chartType":"bar|line|pie|unknown","title":"...","axisSemantics":{"x":"...","y":"..."},' +
-  '"readings":[{"index":0,"label":"...","value":0,"confidence":0.5}]}. ' +
-  "Only estimate readings that are missing; confidence must be <= 0.6.";
+  "Read the chart image. Reply with one JSON object only. No markdown, no explanation. " +
+  'Keys: "chartType" (bar, line, pie or unknown), "title" (string or empty), ' +
+  '"axisSemantics" ({"x":"...","y":"..."}), "readings" (array of ' +
+  '{"label":"...","value":0,"confidence":0.5} in left-to-right order, or []). ' +
+  "Use numbers only for values you can see; confidence from 0.1 to 0.6. " +
+  'Example: {"chartType":"bar","title":"Monthly sales","axisSemantics":{"x":"Month","y":"Sales"},' +
+  '"readings":[{"label":"Jan","value":12,"confidence":0.5}]}';
 
 /**
  * 可插拔推理后端（手册 §13.3）。
@@ -60,42 +67,102 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function nonEmptyString(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const text = value.trim();
-  return text.length > 0 ? text : undefined;
+/** 全角 ASCII 与中文引号折成半角，便于 JSON 解析；汉字本身不受影响。 */
+function foldFullWidth(text: string): string {
+  let out = "";
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code >= 0xff01 && code <= 0xff5e) out += String.fromCharCode(code - 0xfee0);
+    else if (code === 0x3000) out += " ";
+    else if (ch === "“" || ch === "”") out += '"';
+    else if (ch === "‘" || ch === "’") out += "'";
+    else out += ch;
+  }
+  return out;
 }
 
+function nonEmptyString(value: unknown): string | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  if (typeof value !== "string") return undefined;
+  const text = foldFullWidth(value).trim();
+  if (text.length === 0) return undefined;
+  // 小模型常把「没有」写成占位词，按缺失处理
+  if (/^(?:n\/?a|none|null|nil|unknown|undefined|-|—)$/i.test(text)) return undefined;
+  return text;
+}
+
+/** 数值容错：数字字符串、千分位、货币/百分号、全角数字都接受；其余返回 null（不猜）。 */
+function parseValueNumber(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value !== "string") return null;
+  const cleaned = foldFullWidth(value)
+    .trim()
+    .replace(/[\s,]/g, "")
+    .replace(/[¥￥$€£%]/g, "");
+  if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(cleaned)) return null;
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** 置信度缺失时取 0.5（模型给出了读数即视为中等可信），并封顶 0.6。 */
+function parseConfidence(raw: unknown): number {
+  const n = typeof raw === "number" ? raw : typeof raw === "string" ? parseValueNumber(raw) : null;
+  if (n === null || !Number.isFinite(n)) return 0.5;
+  return Math.min(VLM_CONFIDENCE_MAX, Math.max(0, n));
+}
+
+/**
+ * 单条读数归一化：也接受纯数字条目（`readings:[12,18]`）与数字字符串；
+ * 没写 index 的条目返回 index = -1，由 normalizeVlmResult 按出现顺序补位。
+ */
 function normalizeReading(raw: unknown): VlmPointReading | null {
+  if (typeof raw === "number" || typeof raw === "string") {
+    const value = parseValueNumber(raw);
+    if (value === null) return null;
+    return { index: -1, value, confidence: 0.5 };
+  }
   if (!isRecord(raw)) return null;
-  const index = raw.index;
-  if (typeof index !== "number" || !Number.isInteger(index) || index < 0) return null;
-  const value = raw.value;
-  if (typeof value !== "number" || !Number.isFinite(value)) return null;
-  const rawConfidence = typeof raw.confidence === "number" ? raw.confidence : 0;
-  const confidence = Number.isFinite(rawConfidence)
-    ? Math.min(VLM_CONFIDENCE_MAX, Math.max(0, rawConfidence))
-    : 0;
-  const label = nonEmptyString(raw.label);
+  const value = parseValueNumber(raw.value ?? raw.val ?? raw.number);
+  if (value === null) return null;
+  // 省略 index → 位置补位（-1）；显式写了但非法（负数/非整数）→ 丢弃该条
+  const rawIndex = raw.index ?? raw.idx ?? raw.i;
+  let index = -1;
+  if (rawIndex !== undefined && rawIndex !== null) {
+    if (typeof rawIndex === "number" && Number.isInteger(rawIndex) && rawIndex >= 0) {
+      index = rawIndex;
+    } else if (typeof rawIndex === "string" && /^\d+$/.test(rawIndex.trim())) {
+      index = Number(rawIndex.trim());
+    } else {
+      return null;
+    }
+  }
+  const confidence = parseConfidence(raw.confidence ?? raw.conf ?? raw.certainty);
+  const label = nonEmptyString(raw.label ?? raw.name ?? raw.x);
   const reading: VlmPointReading = { index, value, confidence };
   if (label) reading.label = label;
   return reading;
 }
 
-/** 把后端原始输出归一化为 VlmResult：丢弃非法项、置信度封顶 0.6。 */
+/** 把后端原始输出归一化为 VlmResult：丢弃非法项、置信度封顶 0.6、兼容别名键与位置读数。 */
 export function normalizeVlmResult(raw: unknown): VlmResult {
   if (!isRecord(raw)) return { ...EMPTY_RESULT };
   const result: VlmResult = { readings: [] };
 
-  if (typeof raw.chartType === "string" && CHART_TYPES.includes(raw.chartType as ChartType)) {
-    result.chartType = raw.chartType as ChartType;
+  const rawType = raw.chartType ?? raw.chart_type ?? raw.type;
+  if (typeof rawType === "string") {
+    const type = rawType
+      .trim()
+      .toLowerCase()
+      .replace(/[\s_-]*(?:chart|graph)$/, "");
+    if (CHART_TYPES.includes(type as ChartType)) result.chartType = type as ChartType;
   }
-  const title = nonEmptyString(raw.title);
+  const title = nonEmptyString(raw.title ?? raw.chartTitle ?? raw.chart_title);
   if (title) result.title = title;
 
-  if (isRecord(raw.axisSemantics)) {
-    const x = nonEmptyString(raw.axisSemantics.x);
-    const y = nonEmptyString(raw.axisSemantics.y);
+  const rawAxes = raw.axisSemantics ?? raw.axis_semantics ?? raw.axis;
+  if (isRecord(rawAxes)) {
+    const x = nonEmptyString(rawAxes.x ?? rawAxes.xAxis ?? rawAxes.x_axis);
+    const y = nonEmptyString(rawAxes.y ?? rawAxes.yAxis ?? rawAxes.y_axis);
     if (x || y) {
       result.axisSemantics = {};
       if (x) result.axisSemantics.x = x;
@@ -103,14 +170,29 @@ export function normalizeVlmResult(raw: unknown): VlmResult {
     }
   }
 
-  if (Array.isArray(raw.readings)) {
+  const rawReadings = raw.readings ?? raw.values ?? raw.data ?? raw.points;
+  if (Array.isArray(rawReadings)) {
     const seen = new Set<number>();
-    raw.readings.forEach((item) => {
+    const positional: VlmPointReading[] = [];
+    rawReadings.forEach((item) => {
       const reading = normalizeReading(item);
-      if (!reading || seen.has(reading.index)) return;
-      seen.add(reading.index);
-      result.readings.push(reading);
+      if (!reading) return;
+      if (reading.index >= 0) {
+        if (seen.has(reading.index)) return;
+        seen.add(reading.index);
+        result.readings.push(reading);
+      } else {
+        positional.push(reading);
+      }
     });
+    // 没写 index 的读数按出现顺序补位（左到右），跳过已被显式 index 占用的位置
+    let cursor = 0;
+    for (const reading of positional) {
+      while (seen.has(cursor)) cursor += 1;
+      seen.add(cursor);
+      result.readings.push({ ...reading, index: cursor });
+      cursor += 1;
+    }
     result.readings.sort((a, b) => a.index - b.index);
   }
 
@@ -231,20 +313,106 @@ function imageToCanvas(image: ImageBitmap): OffscreenCanvas | HTMLCanvasElement 
   return canvas;
 }
 
+const RESULT_KEYS = [
+  "chartType",
+  "chart_type",
+  "title",
+  "axisSemantics",
+  "axis_semantics",
+  "readings",
+  "values",
+  "data",
+  "points",
+];
+
+function looksLikeResult(value: unknown): value is Record<string, unknown> {
+  return isRecord(value) && RESULT_KEYS.some((key) => key in value);
+}
+
+/** 常见 JSON 毛病修补：尾逗号、无引号键、单引号 JSON、Python 布尔/空值。 */
+function repairJsonText(src: string): string {
+  let s = src.trim().replace(/,\s*([}\]])/g, "$1");
+  s = s.replace(/([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:/g, '$1"$2":');
+  // 单引号字符串 → 双引号（只替换成对的；双引号文本里的撇号不成对，不受影响）
+  s = s.replace(/'([^'\n]*)'/g, '"$1"');
+  s = s.replace(
+    /:\s*(True|False|None)\b/g,
+    (_m, word: string) => `:${word === "True" ? "true" : word === "False" ? "false" : "null"}`,
+  );
+  return s;
+}
+
+/** 截断补全：从首个 `{` 起扫描括号栈与字符串状态，补齐未闭合的引号/方括号/花括号。 */
+function closeTruncatedJson(src: string): string | null {
+  const start = src.indexOf("{");
+  if (start < 0) return null;
+  const stack: string[] = [];
+  let inString: string | null = null;
+  let escaped = false;
+  for (let i = start; i < src.length; i += 1) {
+    const ch = src[i]!;
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === inString) inString = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") inString = ch;
+    else if (ch === "{") stack.push("}");
+    else if (ch === "[") stack.push("]");
+    else if (ch === "}" || ch === "]") stack.pop();
+  }
+  let out = src.slice(start);
+  if (stack.length === 0 && !inString) return out;
+  if (inString) out += inString;
+  out = out.replace(/,\s*$/, "");
+  while (stack.length > 0) out += stack.pop();
+  return out;
+}
+
+function tryParseObject(src: string): Record<string, unknown> | null {
+  const closed = closeTruncatedJson(src);
+  const attempts = [src, repairJsonText(src)];
+  if (closed) attempts.push(closed, repairJsonText(closed));
+  for (const candidate of attempts) {
+    try {
+      const parsed: unknown = JSON.parse(candidate);
+      if (looksLikeResult(parsed)) return parsed;
+    } catch {
+      // 试下一种修法
+    }
+  }
+  return null;
+}
+
 /** 从模型自由文本里抽出 JSON 对象；无法解析时返回空结果（不抢答）。 */
 export function parseVlmOutput(text: string): VlmResult {
-  const cleaned = text
-    .replace(/```(?:json)?/gi, "")
-    .replace(/<\|.*?\|>/g, "")
+  const cleaned = foldFullWidth(text)
+    .replace(/```(?:json)?/gi, " ")
+    .replace(/<\|[^|]*\|>/g, " ")
     .trim();
-  const start = cleaned.indexOf("{");
-  const end = cleaned.lastIndexOf("}");
-  if (start >= 0 && end > start) {
-    try {
-      const parsed: unknown = JSON.parse(cleaned.slice(start, end + 1));
-      return normalizeVlmResult(parsed);
-    } catch {
-      // 落到空结果
+  if (!cleaned) return { readings: [] };
+
+  const starts: number[] = [];
+  for (let i = 0; i < cleaned.length; i += 1) if (cleaned[i] === "{") starts.push(i);
+
+  if (starts.length === 0) {
+    // 无花括号但带了字段名（如 `chartType: bar, title: ...`）时补一层括号再试
+    if (/"?chartType"?|"?chart_type"?|"?readings"?/i.test(cleaned)) {
+      const wrapped = tryParseObject(`{${cleaned}}`);
+      if (wrapped) return normalizeVlmResult(wrapped);
+    }
+    return { readings: [] };
+  }
+
+  // 先试「最外层」最长切片，再逐步收缩右边界，最后换下一个 `{`；
+  // 这样正文里夹带多余花括号时仍能定位到真正的 JSON 对象。
+  for (const start of starts) {
+    let end = cleaned.lastIndexOf("}");
+    while (end > start) {
+      const parsed = tryParseObject(cleaned.slice(start, end + 1));
+      if (parsed) return normalizeVlmResult(parsed);
+      end = cleaned.lastIndexOf("}", end - 1);
     }
   }
   return { readings: [] };
