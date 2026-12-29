@@ -4,6 +4,27 @@
 
 ## [Unreleased]
 
+### 1.0.0 外部真实照片几何层修正（2026-12-29，版本仍固定 `1.0.0`）
+
+### Changed
+
+- **几何层三处通用改动**（`packages/extract-geo/src/index.ts`）：
+  - `pickBars` 增加簇级高度校验 `isBarCluster`：簇内最高块需 ≥ `max(24, 0.12×图高)` 且中位高 ≥ `max(18, 0.08×图高)`，不再把折线圆点/方块标记、图例色块这类同底线的小实心块簇当作柱（ChartArena 中 4 例 line 被误判 bar 均修复）。
+  - 深色掩膜自适应：统计亮度直方图与 `darkCount`，当 `darkCount > 0.35×总像素`（昏暗/灰底照片）时用 Otsu 阈值（上限 170，前景判定 `lum <= 阈值`）重建 `darkMask`，正常白底图阈值保持 170 不变，避免整图塌陷成单个连通域。
+  - `detectPie` 拆出 `tryPieFromSeed`，按面积从大到小最多试 6 个种子，取第一个通过圆度/整圈覆盖校验的候选；最大饱和连通域是整条彩色标题横幅时仍能选中真饼（`pie-扫描印刷-077942e4` 由误判 line 恢复为 pie、14 个扇区）。
+- **新增 3 条几何回归单测**（`packages/extract-geo/test/geo-shapes.test.ts`）：图例色块/小方块标记不当作柱、顶部整条彩色标题横幅不影响饼图检出、昏暗灰底用 Otsu 分离深色柱。
+- 文档同步：`docs/bench-chartarena.md`（重跑刷新）、`README.md`、`README.en.md`、`PROJECT.md`、`docs/handbook.md`（v0.14：§1.2、§13.1、§17、§20、附录 D）、`docs/one-pager.md`、`docs/weekly/2026-12-28.md`。
+
+### Verified
+
+- **ChartArena 72 张复跑**（`pnpm bench:chartarena`）：管线成功产出 IR 73.6%（前 75.0%）、图型分类准确率 58.3%（前 54.2%）、核验 pass 12 / warn 27 / fail 14 / 无 19（前 9 / 32 / 13 / 18）、宽松数值召回 micro 11.9% / macro 14.3%（前 9.6% / 13.3%）、带金标数值的 pass 例 7/12 预测值全部命中（前 5/9）、中位 1276 ms / P90 3947 ms；混淆矩阵 line 15/24（前 10）、pie 12/24（前 11）、bar 15/24（前 18：3 例手绘细柱由「碰巧判 bar」变为 line，其余 4 例 line→bar 误判修复，净增 +3 例分类正确）。
+- **不回归**：合成 300 例分类/结构/冲突召回/问答 100%、误报 0%、0 例未通过；降质 60 例与透视 30 例均 100%、0 例未通过（`--no-write` 对照）。
+- 门禁：`format:check`、`lint`、`typecheck`、`test`（24 文件 144 条）、`build` 通过。
+
+### Known limitations
+
+- 灰阶/铅笔手绘饼图（`satMask` 为空）与黑网格+黑细线折线仍多为未识别或误判（饼图检测目前只看饱和掩膜）；横置条形图（水平柱）尚未支持；外部集核验 `pass` 仍偏宽松。
+
 ### 1.0.0 `<chart-reader>` Web Component 嵌入（2026-12-29，版本仍固定 `1.0.0`）
 
 ### Added

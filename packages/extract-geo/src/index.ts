@@ -146,8 +146,20 @@ function pickBars(
   }
   // 同成员数时取底边最靠下的一组：堆叠柱各段成簇数量相同，真正的基线簇在下方
   const meanBottom = (list: Component[]) => list.reduce((s, m) => s + m.y1, 0) / list.length;
+  // 小方块不是柱：折线图的圆点/方块数据标记、图例色块、加粗文字字形都会满足「实心块」条件，
+  // 它们共享同一基线时成簇，但整簇高度相对图高很小（标记与字形 ~15–35px，真柱通常占图高 20%+）。
+  // 逐簇检查，跳过这种伪柱簇，取下一个候选。
+  const isBarCluster = (list: Component[]): boolean => {
+    if (list.length < 2) return false;
+    const hs = list.map((c) => c.y1 - c.y0 + 1).sort((a, b) => a - b);
+    const medianH = hs[Math.floor(hs.length / 2)] ?? 0;
+    const maxH = hs[hs.length - 1] ?? 0;
+    return maxH >= Math.max(24, height * 0.12) && medianH >= Math.max(18, height * 0.08);
+  };
   const best =
-    clusters.sort((a, b) => b.length - a.length || meanBottom(b) - meanBottom(a))[0] ?? [];
+    clusters
+      .sort((a, b) => b.length - a.length || meanBottom(b) - meanBottom(a))
+      .find(isBarCluster) ?? [];
   if (best.length < 2) return { bars: [], stacked: false };
   // 堆叠柱：底段同底线成柱簇，上方各段与底段同 x 范围、紧贴在底段顶边之上（是另一个实心块）
   const bestIds = new Set(best.map((c) => c.id));
@@ -639,10 +651,26 @@ function detectPie(
   });
   if (pieces.length === 0) return null;
   pieces.sort((a, b) => b.area - a.area);
+  // 最大色块不一定是扇区：整条彩色标题横幅、页边装饰条也会是最大饱和连通域。
+  // 按面积从大到小试多个种子，取第一个能通过圆度/整圈覆盖校验的候选（最多试 6 个，控制耗时）。
+  for (let seed = 0; seed < Math.min(pieces.length, 6); seed += 1) {
+    const candidate = tryPieFromSeed(pieces, seed, data, width, height);
+    if (candidate) return candidate;
+  }
+  return null;
+}
 
-  // 从最大块开始，把与其并集包围盒重叠（中心在盒内）的块合并进来
-  let box = { x0: pieces[0]!.x0, y0: pieces[0]!.y0, x1: pieces[0]!.x1, y1: pieces[0]!.y1 };
-  const used = new Set<number>([pieces[0]!.id]);
+function tryPieFromSeed(
+  pieces: Component[],
+  seed: number,
+  data: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+): PieCandidate | null {
+  // 从种子块开始，把与其并集包围盒重叠（中心在盒内）的块合并进来
+  const seedPiece = pieces[seed]!;
+  let box = { x0: seedPiece.x0, y0: seedPiece.y0, x1: seedPiece.x1, y1: seedPiece.y1 };
+  const used = new Set<number>([seedPiece.id]);
   let changed = true;
   while (changed) {
     changed = false;
@@ -855,6 +883,8 @@ export function analyzePixels(
 
   const satMask = new Uint8Array(width * height);
   const darkMask = new Uint8Array(width * height);
+  const hist = new Float64Array(256);
+  let darkCount = 0;
   for (let i = 0; i < width * height; i += 1) {
     const o = i * 4;
     const r = data[o]!;
@@ -867,7 +897,50 @@ export function analyzePixels(
     const chroma = max - min;
     if (chroma >= 40) satMask[i] = 1;
     const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-    if (chroma < 40 && lum < 170) darkMask[i] = 1;
+    hist[Math.round(lum)]! += 1;
+    if (chroma < 40 && lum < 170) {
+      darkMask[i] = 1;
+      darkCount += 1;
+    }
+  }
+  // 昏暗/灰底照片（泛黄纸面、阴影）里固定阈值 lum<170 会把整张图染成「深色」，深色分割退化成一个大连通域。
+  // 深色占比超过 35% 时改用 Otsu 自适应阈值（上限 170），把纸面与墨迹分开；正常白底图阈值不变。
+  const total = width * height;
+  if (darkCount > total * 0.35) {
+    let sumAll = 0;
+    for (let t = 0; t < 256; t += 1) sumAll += t * hist[t]!;
+    let sumB = 0;
+    let wB = 0;
+    let maxVar = -1;
+    let otsu = 170;
+    for (let t = 0; t < 256; t += 1) {
+      wB += hist[t]!;
+      if (wB === 0) continue;
+      const wF = total - wB;
+      if (wF <= 0) break;
+      sumB += t * hist[t]!;
+      const mB = sumB / wB;
+      const mF = (sumAll - sumB) / wF;
+      const v = wB * wF * (mB - mF) * (mB - mF);
+      if (v > maxVar) {
+        maxVar = v;
+        otsu = t;
+      }
+    }
+    const darkT = Math.min(170, otsu);
+    if (darkT < 170) {
+      darkMask.fill(0);
+      for (let i = 0; i < total; i += 1) {
+        const o = i * 4;
+        if (data[o + 3]! < 16) continue;
+        const r = data[o]!;
+        const g = data[o + 1]!;
+        const b = data[o + 2]!;
+        if (Math.max(r, g, b) - Math.min(r, g, b) >= 40) continue;
+        // Otsu 阈值语义：前景（墨迹）为亮度 <= 阈值的一类；用 < 会在双峰直方图上把墨迹峰值整类排除
+        if (0.299 * r + 0.587 * g + 0.114 * b <= darkT) darkMask[i] = 1;
+      }
+    }
   }
 
   const satLabeled = labelComponents(satMask, width, height);

@@ -237,3 +237,65 @@ describe("extract-geo 饼图", () => {
     expect(geo.chartType).toBe("bar");
   });
 });
+
+describe("extract-geo 评测回归（ChartArena 真实照片暴露的误判）", () => {
+  it("图例色块 / 小方块标记不当作柱，折线仍判为折线", () => {
+    const w = 400;
+    const h = 300;
+    const data = blank(w, h);
+    const color: [number, number, number] = [220, 38, 38];
+    drawLine(data, w, { x: 60, y: 180 }, { x: 340, y: 100 }, 2.5, color);
+    // 底部三个 20×20 图例色块：满足旧「实心块」条件（高 ≥15、填充率高、同底线成簇），
+    // 但整簇高度仅占图高 6.7%，不是柱
+    for (let i = 0; i < 3; i += 1) {
+      for (let y = 250; y < 270; y += 1)
+        for (let x = 60 + i * 50; x < 80 + i * 50; x += 1) setPx(data, w, x, y, color);
+    }
+    const geo = analyzePixels(data, w, h);
+    expect(geo.chartType).toBe("line");
+    expect(geo.bars).toHaveLength(0);
+    expect(geo.points.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("顶部整条彩色标题横幅不影响饼图检出", () => {
+    const w = 480;
+    const h = 360;
+    const data = blank(w, h);
+    // 最大饱和连通域是标题横幅（480×45，长宽比 > 10），旧逻辑取最大块直接放弃
+    for (let y = 0; y < 45; y += 1)
+      for (let x = 0; x < w; x += 1) setPx(data, w, x, y, [37, 99, 235]);
+    drawPie(data, w, h, 240, 210, 95, [
+      { sweep: 144, color: [37, 99, 235] },
+      { sweep: 90, color: [22, 163, 74] },
+      { sweep: 72, color: [245, 158, 11] },
+      { sweep: 54, color: [124, 58, 237] },
+    ]);
+    const geo = analyzePixels(data, w, h);
+    expect(geo.chartType).toBe("pie");
+    expect(geo.slices).toHaveLength(4);
+    expect(Math.abs((geo.pie?.cx ?? 0) - 240)).toBeLessThanOrEqual(3);
+    expect(Math.abs((geo.pie?.cy ?? 0) - 210)).toBeLessThanOrEqual(3);
+  });
+
+  it("昏暗灰底照片用 Otsu 阈值分离深色柱，不因掩膜整图塌陷而漏检", () => {
+    const w = 400;
+    const h = 300;
+    const data = blank(w, h);
+    const bg: [number, number, number] = [130, 130, 130];
+    const ink: [number, number, number] = [35, 35, 35];
+    for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) setPx(data, w, x, y, bg);
+    const bars: [number, number][] = [
+      [50, 150],
+      [140, 110],
+      [230, 180],
+    ];
+    for (const [x0, yTop] of bars) {
+      for (let y = yTop; y < 250; y += 1)
+        for (let x = x0; x < x0 + 50; x += 1) setPx(data, w, x, y, ink);
+    }
+    const geo = analyzePixels(data, w, h);
+    expect(geo.chartType).toBe("bar");
+    expect(geo.bars).toHaveLength(3);
+    expect(geo.bars[1]!.yTop).toBeCloseTo(110, -1);
+  });
+});
