@@ -119,70 +119,86 @@ function pickBars(
   width: number,
   height: number,
 ): { bars: GeoBar[]; stacked: boolean } {
-  // 实心块：填充率高、宽高达到最小柱尺寸、不贴边
-  const solids = comps.filter((c) => {
-    const cw = c.x1 - c.x0 + 1;
-    const ch = c.y1 - c.y0 + 1;
-    if (cw < 10 || ch < 15 || c.area < 150) return false;
-    if (c.area / (cw * ch) < 0.72) return false;
-    if (c.x0 <= 0 || c.y0 <= 0 || c.x1 >= width - 1 || c.y1 >= height - 1) return false;
-    return ch >= cw * 0.5;
-  });
-  if (solids.length < 2) return { bars: [], stacked: false };
-
-  // 按底边分组（容差 5px），取成员最多的一组为同一系列柱
-  const sorted = [...solids].sort((a, b) => a.y1 - b.y1);
-  const clusters: Component[][] = [];
-  for (const c of sorted) {
-    const last = clusters[clusters.length - 1];
-    if (last) {
-      const mean = last.reduce((s, m) => s + m.y1, 0) / last.length;
-      if (Math.abs(c.y1 - mean) <= 5) {
-        last.push(c);
-        continue;
-      }
-    }
-    clusters.push([c]);
-  }
-  // 同成员数时取底边最靠下的一组：堆叠柱各段成簇数量相同，真正的基线簇在下方
-  const meanBottom = (list: Component[]) => list.reduce((s, m) => s + m.y1, 0) / list.length;
-  // 小方块不是柱：折线图的圆点/方块数据标记、图例色块、加粗文字字形都会满足「实心块」条件，
-  // 它们共享同一基线时成簇，但整簇高度相对图高很小（标记与字形 ~15–35px，真柱通常占图高 20%+）。
-  // 逐簇检查，跳过这种伪柱簇，取下一个候选。
-  const isBarCluster = (list: Component[]): boolean => {
-    if (list.length < 2) return false;
-    const hs = list.map((c) => c.y1 - c.y0 + 1).sort((a, b) => a - b);
-    const medianH = hs[Math.floor(hs.length / 2)] ?? 0;
-    const maxH = hs[hs.length - 1] ?? 0;
-    return maxH >= Math.max(24, height * 0.12) && medianH >= Math.max(18, height * 0.08);
-  };
-  const best =
-    clusters
-      .sort((a, b) => b.length - a.length || meanBottom(b) - meanBottom(a))
-      .find(isBarCluster) ?? [];
-  if (best.length < 2) return { bars: [], stacked: false };
-  // 堆叠柱：底段同底线成柱簇，上方各段与底段同 x 范围、紧贴在底段顶边之上（是另一个实心块）
-  const bestIds = new Set(best.map((c) => c.id));
-  let stackedCount = 0;
-  for (const c of best) {
-    const cw = c.x1 - c.x0 + 1;
-    const hasUpper = solids.some((s) => {
-      if (s.id === c.id || bestIds.has(s.id)) return false;
-      const overlap = Math.min(c.x1, s.x1) - Math.max(c.x0, s.x0) + 1;
-      if (overlap < cw * 0.65) return false;
-      // 上方段的底边 s.y1 应紧贴底段顶边 c.y0（允许 0–8px 缝隙/描边）
-      const gap = c.y0 - s.y1;
-      return gap >= -2 && gap <= 8;
+  // 先按实心（填充率 ≥0.72）找；找不到再放宽到彩铅/斜线填充手绘柱（填充率常 0.55–0.7），
+  // 放宽轮额外要求同簇柱宽一致且互不重叠，避免把大号文字/装饰碎块当柱。
+  for (const minFill of [0.72, 0.55]) {
+    const relaxed = minFill < 0.72;
+    const solids = comps.filter((c) => {
+      const cw = c.x1 - c.x0 + 1;
+      const ch = c.y1 - c.y0 + 1;
+      if (cw < 10 || ch < 15 || c.area < 150) return false;
+      if (c.area / (cw * ch) < minFill) return false;
+      if (c.x0 <= 0 || c.y0 <= 0 || c.x1 >= width - 1 || c.y1 >= height - 1) return false;
+      return ch >= cw * 0.5;
     });
-    if (hasUpper) stackedCount += 1;
+    if (solids.length < 2) continue;
+
+    // 按底边分组（容差 5px），取成员最多的一组为同一系列柱
+    const sorted = [...solids].sort((a, b) => a.y1 - b.y1);
+    const clusters: Component[][] = [];
+    for (const c of sorted) {
+      const last = clusters[clusters.length - 1];
+      if (last) {
+        const mean = last.reduce((s, m) => s + m.y1, 0) / last.length;
+        if (Math.abs(c.y1 - mean) <= 5) {
+          last.push(c);
+          continue;
+        }
+      }
+      clusters.push([c]);
+    }
+    // 同成员数时取底边最靠下的一组：堆叠柱各段成簇数量相同，真正的基线簇在下方
+    const meanBottom = (list: Component[]) => list.reduce((s, m) => s + m.y1, 0) / list.length;
+    // 小方块不是柱：折线图的圆点/方块数据标记、图例色块、加粗文字字形都会满足「实心块」条件，
+    // 它们共享同一基线时成簇，但整簇高度相对图高很小（标记与字形 ~15–35px，真柱通常占图高 20%+）。
+    // 逐簇检查，跳过这种伪柱簇，取下一个候选。
+    const isBarCluster = (list: Component[]): boolean => {
+      if (list.length < 2) return false;
+      const hs = list.map((c) => c.y1 - c.y0 + 1).sort((a, b) => a - b);
+      const medianH = hs[Math.floor(hs.length / 2)] ?? 0;
+      const maxH = hs[hs.length - 1] ?? 0;
+      if (maxH < Math.max(24, height * 0.12) || medianH < Math.max(18, height * 0.08)) {
+        return false;
+      }
+      if (relaxed) {
+        const ws = list.map((c) => c.x1 - c.x0 + 1);
+        if (Math.max(...ws) / Math.min(...ws) > 1.6) return false;
+        const xs = [...list].sort((a, b) => a.x0 - b.x0);
+        for (let i = 1; i < xs.length; i += 1) {
+          if (xs[i]!.x0 <= xs[i - 1]!.x1) return false;
+        }
+      }
+      return true;
+    };
+    const best =
+      clusters
+        .sort((a, b) => b.length - a.length || meanBottom(b) - meanBottom(a))
+        .find(isBarCluster) ?? [];
+    if (best.length < 2) continue;
+    // 堆叠柱：底段同底线成柱簇，上方各段与底段同 x 范围、紧贴在底段顶边之上（是另一个实心块）
+    const bestIds = new Set(best.map((c) => c.id));
+    let stackedCount = 0;
+    for (const c of best) {
+      const cw = c.x1 - c.x0 + 1;
+      const hasUpper = solids.some((s) => {
+        if (s.id === c.id || bestIds.has(s.id)) return false;
+        const overlap = Math.min(c.x1, s.x1) - Math.max(c.x0, s.x0) + 1;
+        if (overlap < cw * 0.65) return false;
+        // 上方段的底边 s.y1 应紧贴底段顶边 c.y0（允许 0–8px 缝隙/描边）
+        const gap = c.y0 - s.y1;
+        return gap >= -2 && gap <= 8;
+      });
+      if (hasUpper) stackedCount += 1;
+    }
+    const stacked = stackedCount >= Math.max(2, Math.ceil(best.length * 0.5));
+    return {
+      bars: best
+        .map((c) => ({ x0: c.x0, x1: c.x1 + 1, yTop: c.y0, yBottom: c.y1 + 1 }))
+        .sort((a, b) => a.x0 - b.x0),
+      stacked,
+    };
   }
-  const stacked = stackedCount >= Math.max(2, Math.ceil(best.length * 0.5));
-  return {
-    bars: best
-      .map((c) => ({ x0: c.x0, x1: c.x1 + 1, yTop: c.y0, yBottom: c.y1 + 1 }))
-      .sort((a, b) => a.x0 - b.x0),
-    stacked,
-  };
+  return { bars: [], stacked: false };
 }
 
 /**
@@ -647,6 +663,9 @@ function detectPie(
     if (cw < 18 || ch < 14) return false;
     // 图例色块：小方块、填充接近满
     if (cw <= 32 && ch <= 32 && c.area / (cw * ch) > 0.72) return false;
+    // 贴画面边缘的细长色条（桌面/书页边、装饰边）：并进饼图包围盒会把长宽比拉坏
+    const touchesEdge = c.x0 <= 1 || c.y0 <= 1 || c.x1 >= width - 2 || c.y1 >= height - 2;
+    if (touchesEdge && (cw < width * 0.06 || ch < height * 0.06)) return false;
     return true;
   });
   if (pieces.length === 0) return null;
@@ -769,26 +788,129 @@ function tryPieFromSeed(
     }
   }
 
-  // 采样一圈（沿椭圆参数角）
+  // 采样一圈（沿椭圆参数角）。两段式：
+  // 1) 先走高饱和路径（0.78/0.68/0.86 上首个 chroma ≥40 的点），印刷/合成饼图沿用原口径；
+  // 2) 高饱和点不足一半（彩铅/淡彩扇区 chroma 常 18–40）才改走低饱和路径：在 5 个半径上取
+  //    chroma ≥12 的颜色中值（个别半径可能压到文字/白色描边的抗锯齿过渡色，中值剔除离群值）。
   const BINS = 720;
-  const colors: (readonly [number, number, number, number] | null)[] = [];
+  const angOf = (i: number): number => ((i + 0.5) / BINS) * Math.PI * 2;
+  const sampleAt = (
+    ang: number,
+    frac: number,
+  ): readonly [number, number, number, number] | null => {
+    const ux = Math.sin(ang) * frac;
+    const uy = -Math.cos(ang) * frac;
+    const px = cx + m00 * ux + m01 * uy;
+    const py = cy + m01 * ux + m11 * uy;
+    const c = colorAt(data, width, height, px, py);
+    return c && c[3] >= 16 ? c : null;
+  };
+  const high: (readonly [number, number, number, number] | null)[] = [];
+  let highCount = 0;
   for (let i = 0; i < BINS; i += 1) {
-    const ang = ((i + 0.5) / BINS) * Math.PI * 2;
+    const ang = angOf(i);
     let found: readonly [number, number, number, number] | null = null;
     for (const frac of [0.78, 0.68, 0.86]) {
-      const ux = Math.sin(ang) * frac;
-      const uy = -Math.cos(ang) * frac;
-      const px = cx + m00 * ux + m01 * uy;
-      const py = cy + m01 * ux + m11 * uy;
-      const c = colorAt(data, width, height, px, py);
-      if (!c || c[3] < 16) continue;
-      const chroma = Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2]);
-      if (chroma >= 40) {
+      const c = sampleAt(ang, frac);
+      if (!c) continue;
+      if (Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2]) >= 40) {
         found = c;
         break;
       }
     }
-    colors.push(found);
+    if (found) highCount += 1;
+    high.push(found);
+  }
+  const relaxed = highCount < BINS * 0.8;
+  const colors: (readonly [number, number, number, number] | null)[] = relaxed ? [] : high;
+  let coloredBins = highCount;
+  if (relaxed) {
+    coloredBins = 0;
+    for (let i = 0; i < BINS; i += 1) {
+      const ang = angOf(i);
+      const rs: number[] = [];
+      const gs: number[] = [];
+      const bs: number[] = [];
+      for (const frac of [0.78, 0.72, 0.84, 0.68, 0.88]) {
+        const c = sampleAt(ang, frac);
+        if (!c) continue;
+        if (Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2]) < 12) continue;
+        rs.push(c[0]);
+        gs.push(c[1]);
+        bs.push(c[2]);
+      }
+      if (rs.length > 0) {
+        rs.sort((p, q) => p - q);
+        gs.sort((p, q) => p - q);
+        bs.sort((p, q) => p - q);
+        const mid = Math.floor(rs.length / 2);
+        colors.push([rs[mid]!, gs[mid]!, bs[mid]!, 255]);
+        coloredBins += 1;
+      } else {
+        colors.push(null);
+      }
+    }
+  }
+  // 整圈几乎都要有彩色：饼图在 0.68–0.9R 处是连续填满的圆盘；
+  // 一排柱子里取到的「方盒」只有柱子落在圆周上、柱间空白占多数；空心边框/稀疏图形同理。
+  if (coloredBins < BINS * 0.8) return null;
+  // 径向一致性：真饼图在任一角度的 0.3–0.9R 上都是同一扇区的同一种颜色（中心到边缘连续填充）。
+  // 一排柱子拼出的「方盒」、空心边框、稀疏图形沿半径会穿过空白或不同色块，过不了这一关。
+  {
+    const RAD = 360;
+    const FRACS = [0.3, 0.45, 0.6, 0.75];
+    let good = 0;
+    for (let i = 0; i < RAD; i += 1) {
+      const ang = ((i + 0.5) / RAD) * Math.PI * 2;
+      const cs: (readonly [number, number, number, number])[] = [];
+      for (const frac of FRACS) {
+        const ux = Math.sin(ang) * frac;
+        const uy = -Math.cos(ang) * frac;
+        const px = cx + m00 * ux + m01 * uy;
+        const py = cy + m01 * ux + m11 * uy;
+        const c = colorAt(data, width, height, px, py);
+        if (!c || c[3] < 16) break;
+        if (Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2]) < 12) break;
+        cs.push(c);
+      }
+      if (cs.length < FRACS.length) continue;
+      let ok = true;
+      for (let a = 0; a < cs.length && ok; a += 1) {
+        for (let b = a + 1; b < cs.length; b += 1) {
+          // 彩铅/水彩扇区内有明暗纹理，容差放宽到 150；跨扇区/跨柱间的色差通常更大
+          if (colorDist(cs[a]!, cs[b]!) > 150) {
+            ok = false;
+            break;
+          }
+        }
+      }
+      if (ok) good += 1;
+    }
+    if (good < RAD * 0.75) return null;
+  }
+  // 彩铅笔触噪声：沿角度方向做 ±2 格中值滤波（中值保留扇区边界的阶跃，均值会把边界糊掉）。
+  // 只在低饱和路径生效；高饱和印刷/合成图沿用原始采样与阈值，避免边界角度被平滑挪动。
+  const smoothed: (readonly [number, number, number, number] | null)[] = [];
+  for (let i = 0; i < BINS && relaxed; i += 1) {
+    const rs: number[] = [];
+    const gs: number[] = [];
+    const bs: number[] = [];
+    for (let k = -2; k <= 2; k += 1) {
+      const c = colors[(((i + k) % BINS) + BINS) % BINS];
+      if (!c) continue;
+      rs.push(c[0]);
+      gs.push(c[1]);
+      bs.push(c[2]);
+    }
+    if (rs.length === 0) {
+      smoothed.push(null);
+      continue;
+    }
+    rs.sort((p, q) => p - q);
+    gs.sort((p, q) => p - q);
+    bs.sort((p, q) => p - q);
+    const mid = Math.floor(rs.length / 2);
+    smoothed.push([rs[mid]!, gs[mid]!, bs[mid]!, 255]);
   }
 
   interface Run {
@@ -799,8 +921,12 @@ function tryPieFromSeed(
   const runs: Run[] = [];
   let run: Run | null = null;
   let gap = 0;
+  let runCount = 0;
+  let runR = 0;
+  let runG = 0;
+  let runB = 0;
   for (let i = 0; i < BINS; i += 1) {
-    const c = colors[i] ?? null;
+    const c = (relaxed ? smoothed[i] : colors[i]) ?? null;
     if (!c) {
       if (run) {
         gap += 1;
@@ -819,12 +945,28 @@ function tryPieFromSeed(
     }
     if (!run) {
       run = { start: i, end: i, ref: c };
-    } else if (colorDist(c, run.ref) > 90) {
+      runCount = 1;
+      runR = c[0];
+      runG = c[1];
+      runB = c[2];
+    } else if (colorDist(c, run.ref) > (relaxed ? 55 : 90)) {
       run.end = i;
       runs.push(run);
       run = { start: i, end: i, ref: c };
+      runCount = 1;
+      runR = c[0];
+      runG = c[1];
+      runB = c[2];
     } else {
       run.end = i;
+      if (relaxed) {
+        // 参考色随扇区内渐变缓慢更新（彩铅/渐变填充），突变仍由阈值触发切分
+        runCount += 1;
+        runR += c[0];
+        runG += c[1];
+        runB += c[2];
+        run.ref = [runR / runCount, runG / runCount, runB / runCount, 255];
+      }
     }
   }
   if (run) {
@@ -854,6 +996,290 @@ function tryPieFromSeed(
   const covered = slices.reduce((s, x) => s + (x.endAngle - x.startAngle), 0);
   if (covered < 300) return null;
   return { cx, cy, radius, slices };
+}
+
+/**
+ * 去掉长横/竖直线段（坐标轴、网格线）。深色折线图里网格与折线同色相连会粘成一个大连通域，
+ * 逐列均值失去意义；把长直线段抹掉后折线重新成为独立的细长连通域，缺口由颜色续接跨回。
+ */
+function stripGridLines(mask: Uint8Array, width: number, height: number): Uint8Array {
+  const out = mask.slice();
+  const hMin = Math.max(40, width * 0.3);
+  const vMin = Math.max(40, height * 0.3);
+  for (let y = 0; y < height; y += 1) {
+    let run = 0;
+    for (let x = 0; x <= width; x += 1) {
+      const on = x < width && mask[y * width + x] === 1;
+      if (on) {
+        run += 1;
+      } else {
+        if (run >= hMin) for (let k = x - run; k < x; k += 1) out[y * width + k] = 0;
+        run = 0;
+      }
+    }
+  }
+  for (let x = 0; x < width; x += 1) {
+    let run = 0;
+    for (let y = 0; y <= height; y += 1) {
+      const on = y < height && mask[y * width + x] === 1;
+      if (on) {
+        run += 1;
+      } else {
+        if (run >= vMin) for (let k = y - run; k < y; k += 1) out[k * width + x] = 0;
+        run = 0;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * 灰阶/斜线填充饼图：没有饱和色时，用「局部深色密度」把斜线/点阵填充的扇区闭合成实心椭圆块，
+ * 再按二阶矩拟合椭圆（兼容斜拍透视）、校验圆周墨迹覆盖，最后沿参数角找整条半径都深的径向分界线。
+ */
+function detectPieGrayscale(
+  darkMask: Uint8Array,
+  width: number,
+  height: number,
+): PieCandidate | null {
+  const total = width * height;
+  const integ = new Int32Array((width + 1) * (height + 1));
+  for (let y = 0; y < height; y += 1) {
+    let row = 0;
+    for (let x = 0; x < width; x += 1) {
+      row += darkMask[y * width + x]!;
+      integ[(y + 1) * (width + 1) + x + 1] = integ[y * (width + 1) + x + 1]! + row;
+    }
+  }
+  const boxSum = (x0: number, y0: number, x1: number, y1: number): number => {
+    const a = Math.max(0, x0);
+    const b = Math.max(0, y0);
+    const c = Math.min(width, x1);
+    const d = Math.min(height, y1);
+    return (
+      integ[d * (width + 1) + c]! -
+      integ[b * (width + 1) + c]! -
+      integ[d * (width + 1) + a]! +
+      integ[b * (width + 1) + a]!
+    );
+  };
+  const half = 8;
+  for (const density of [0.2, 0.14]) {
+    const densMask = new Uint8Array(total);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const x0 = Math.max(0, x - half);
+        const x1 = Math.min(width, x + half + 1);
+        const y0 = Math.max(0, y - half);
+        const y1 = Math.min(height, y + half + 1);
+        const area = (x1 - x0) * (y1 - y0);
+        const sum = boxSum(x - half, y - half, x + half + 1, y + half + 1);
+        if (sum / area >= density) densMask[y * width + x] = 1;
+      }
+    }
+    const labeled = labelComponents(densMask, width, height);
+    const blobs = labeled.comps
+      .filter((c) => c.area >= Math.max(1500, total * 0.01))
+      .sort((a, b) => b.area - a.area)
+      .slice(0, 5);
+    for (const blob of blobs) {
+      // 贴住两条以上画面边缘的密度块多半是照片暗角/页面背景/装饰边，不是饼图（真实饼图最多被裁掉一侧）
+      const borders =
+        (blob.x0 <= 1 ? 1 : 0) +
+        (blob.y0 <= 1 ? 1 : 0) +
+        (blob.x1 >= width - 2 ? 1 : 0) +
+        (blob.y1 >= height - 2 ? 1 : 0);
+      if (borders >= 2) continue;
+      const pie = tryGrayscalePieFromBlob(blob, labeled.labels, darkMask, width, height);
+      if (pie) return pie;
+    }
+  }
+  return null;
+}
+
+function tryGrayscalePieFromBlob(
+  blob: Component,
+  labels: Int32Array,
+  darkMask: Uint8Array,
+  width: number,
+  height: number,
+): PieCandidate | null {
+  // 质心与二阶矩（只用密度块内像素）
+  let sx = 0;
+  let sy = 0;
+  let n = 0;
+  for (let y = blob.y0; y <= blob.y1; y += 1) {
+    for (let x = blob.x0; x <= blob.x1; x += 1) {
+      if (labels[y * width + x] !== blob.id) continue;
+      sx += x;
+      sy += y;
+      n += 1;
+    }
+  }
+  if (n < 100) return null;
+  const cx = sx / n;
+  const cy = sy / n;
+  let cxx = 0;
+  let cxy = 0;
+  let cyy = 0;
+  for (let y = blob.y0; y <= blob.y1; y += 1) {
+    for (let x = blob.x0; x <= blob.x1; x += 1) {
+      if (labels[y * width + x] !== blob.id) continue;
+      const dx = x - cx;
+      const dy = y - cy;
+      cxx += dx * dx;
+      cxy += dx * dy;
+      cyy += dy * dy;
+    }
+  }
+  cxx /= n;
+  cxy /= n;
+  cyy /= n;
+  const det = cxx * cyy - cxy * cxy;
+  if (det <= 0) return null;
+  const tr = cxx + cyy;
+  const disc = Math.sqrt(Math.max(0, (tr * tr) / 4 - det));
+  const l1 = tr / 2 + disc;
+  const l2 = tr / 2 - disc;
+  if (l2 <= 0) return null;
+  // 均匀椭圆协方差 = a²/4、b²/4 → 半轴 = 2σ
+  const a = 2 * Math.sqrt(l1);
+  const b = 2 * Math.sqrt(l2);
+  // 饼图主体必须占画面一定比例：标题/文字块/图表局部形成的圆状密度块（半轴 ~60px）不算
+  if (a < Math.max(70, Math.min(width, height) * 0.16) || b < 30 || b / a < 0.5) return null;
+  const theta = 0.5 * Math.atan2(2 * cxy, cxx - cyy);
+  const cosT = Math.cos(theta);
+  const sinT = Math.sin(theta);
+  const toXY = (ux: number, uy: number): [number, number] => [
+    cx + ux * cosT - uy * sinT,
+    cy + ux * sinT + uy * cosT,
+  ];
+  // 形状校验：密度块像素基本都落在椭圆内（矩形网格块的四角在椭圆外，会被拒绝）
+  let inside = 0;
+  for (let y = blob.y0; y <= blob.y1; y += 1) {
+    for (let x = blob.x0; x <= blob.x1; x += 1) {
+      if (labels[y * width + x] !== blob.id) continue;
+      const dx = x - cx;
+      const dy = y - cy;
+      const u = (dx * cosT + dy * sinT) / a;
+      const v = (-dx * sinT + dy * cosT) / b;
+      if (u * u + v * v <= 1.15) inside += 1;
+    }
+  }
+  if (inside / n < 0.9) return null;
+  const fill = n / (Math.PI * a * b);
+  if (fill < 0.72 || fill > 1.3) return null;
+  // 外圈墨迹覆盖：饼图圆周有描边，矩形/文字块不会整圈覆盖
+  const RING = 180;
+  let ringHits = 0;
+  const isDarkNear = (px: number, py: number, r: number): boolean => {
+    const x0 = Math.max(0, Math.round(px) - r);
+    const x1 = Math.min(width - 1, Math.round(px) + r);
+    const y0 = Math.max(0, Math.round(py) - r);
+    const y1 = Math.min(height - 1, Math.round(py) + r);
+    for (let y = y0; y <= y1; y += 1) {
+      for (let x = x0; x <= x1; x += 1) {
+        if (darkMask[y * width + x]) return true;
+      }
+    }
+    return false;
+  };
+  for (let i = 0; i < RING; i += 1) {
+    const ang = (i / RING) * Math.PI * 2;
+    const ux = a * 0.96 * Math.sin(ang);
+    const uy = -b * 0.96 * Math.cos(ang);
+    const [px, py] = toXY(ux, uy);
+    if (isDarkNear(px, py, 2)) ringHits += 1;
+  }
+  // 圆周描边在裁切/透视/浅印时只能覆盖部分弧段，门槛放到 0.35（矩形网格块四角在椭圆外，前面已拒）
+  if (ringHits / RING < 0.35) return null;
+
+  // 径向分界线：每个参数角沿 0.28–0.94 半径采样，分界线在整条半径上都深（斜线填充只散点相交）
+  const BINS = 720;
+  const RAYS = 16;
+  const score = new Float32Array(BINS);
+  for (let i = 0; i < BINS; i += 1) {
+    const ang = ((i + 0.5) / BINS) * Math.PI * 2;
+    let dark = 0;
+    for (let k = 0; k < RAYS; k += 1) {
+      const r = 0.28 + (0.66 * k) / (RAYS - 1);
+      const ux = a * r * Math.sin(ang);
+      const uy = -b * r * Math.cos(ang);
+      const [px, py] = toXY(ux, uy);
+      if (isDarkNear(px, py, 1)) dark += 1;
+    }
+    score[i] = dark / RAYS;
+  }
+  const smooth = new Float32Array(BINS);
+  for (let i = 0; i < BINS; i += 1) {
+    let m = 0;
+    for (let k = -2; k <= 2; k += 1) {
+      const v = score[(((i + k) % BINS) + BINS) % BINS]!;
+      if (v > m) m = v;
+    }
+    smooth[i] = m;
+  }
+  // 从一个非峰值格开始绕一圈做环形聚类，避免分界线跨 0/360 被截断
+  const RAY_THR = 0.7;
+  let startBin = 0;
+  for (let i = 0; i < BINS; i += 1) {
+    if (smooth[i]! < RAY_THR) {
+      startBin = i;
+      break;
+    }
+  }
+  const boundary: number[] = [];
+  let runStart = -1;
+  let runLast = -1;
+  let runSum = 0;
+  let runLen = 0;
+  const flushBoundary = (): void => {
+    if (runLen > 0) {
+      const angle = (((runSum / runLen + 0.5) / BINS) * 360) % 360;
+      boundary.push(angle);
+    }
+    runStart = -1;
+    runLast = -1;
+    runSum = 0;
+    runLen = 0;
+  };
+  for (let step = 0; step < BINS; step += 1) {
+    const i = (startBin + step) % BINS;
+    if (smooth[i]! >= RAY_THR) {
+      if (runStart === -1) {
+        runStart = i;
+        runLast = i;
+        runSum = i;
+        runLen = 1;
+      } else if (i - runLast <= 2) {
+        // 允许 1 格断档
+        runLast = i;
+        runSum += i;
+        runLen += 1;
+      } else {
+        flushBoundary();
+        runStart = i;
+        runLast = i;
+        runSum = i;
+        runLen = 1;
+      }
+    }
+  }
+  flushBoundary();
+  if (boundary.length < 2) return null;
+  boundary.sort((p, q) => p - q);
+  const slices: GeoPieSlice[] = [];
+  for (let k = 0; k < boundary.length; k += 1) {
+    const startAngle = boundary[k]!;
+    const next = k + 1 < boundary.length ? boundary[k + 1]! : boundary[0]! + 360;
+    const sweep = next - startAngle;
+    if (sweep < 6) continue;
+    slices.push({ startAngle, endAngle: startAngle + sweep });
+  }
+  if (slices.length < 2) return null;
+  const covered = slices.reduce((s, x) => s + (x.endAngle - x.startAngle), 0);
+  if (covered < 300) return null;
+  return { cx, cy, radius: (a + b) / 2, slices };
 }
 
 function emptyGeo(width: number, height: number): GeoResult {
@@ -944,10 +1370,16 @@ export function analyzePixels(
   }
 
   const satLabeled = labelComponents(satMask, width, height);
+  let satCount = 0;
+  for (let i = 0; i < total; i += 1) satCount += satMask[i]!;
 
   // 1) 饼图先判：大扇区（>90°）单个连通域的包围盒填充率也能超过 0.72、长宽比也像柱，
-  //    先按「近圆并集 + 整圈有彩色」确认饼图，避免把扇区误当柱
-  const pie = detectPie(satLabeled.comps, data, width, height);
+  //    先按「近圆并集 + 整圈有彩色」确认饼图，避免把扇区误当柱。
+  //    彩色饼图漏检且整图几乎没有饱和色（灰阶印刷/铅笔手绘）时，退回深色密度的灰阶饼图检测。
+  let pie = detectPie(satLabeled.comps, data, width, height);
+  if (!pie && satCount < total * 0.08) {
+    pie = detectPieGrayscale(darkMask, width, height);
+  }
   if (pie) {
     return {
       chartType: "pie",
@@ -997,6 +1429,12 @@ export function analyzePixels(
   if (!linePoints) {
     const darkLabeled = labelComponents(darkMask, width, height);
     linePoints = pickLinePoints(darkLabeled.comps, darkLabeled.labels, width, height, data);
+  }
+  if (!linePoints) {
+    // 深色折线图常带同色网格/坐标轴：抹掉长横竖线段后再找折线，缺口由颜色续接跨回
+    const cleaned = stripGridLines(darkMask, width, height);
+    const cleanedLabeled = labelComponents(cleaned, width, height);
+    linePoints = pickLinePoints(cleanedLabeled.comps, cleanedLabeled.labels, width, height, data);
   }
   if (linePoints && linePoints.length >= 2) {
     const xs = linePoints.map((p) => p.x);

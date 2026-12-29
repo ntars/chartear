@@ -299,3 +299,85 @@ describe("extract-geo 评测回归（ChartArena 真实照片暴露的误判）",
     expect(geo.bars[1]!.yTop).toBeCloseTo(110, -1);
   });
 });
+
+describe("extract-geo 评测回归（ChartArena 第二轮：彩铅/灰阶饼图与深色网格折线）", () => {
+  it("深色网格与同色折线粘连时抹掉长横竖线仍能还原折线", () => {
+    const w = 360;
+    const h = 240;
+    const data = blank(w, h);
+    const grid: [number, number, number] = [100, 100, 100];
+    const ink: [number, number, number] = [30, 30, 30];
+    for (let y = 40; y <= 200; y += 40) drawLine(data, w, { x: 20, y }, { x: 340, y }, 2, grid);
+    for (let x = 40; x <= 320; x += 40) drawLine(data, w, { x, y: 20 }, { x, y: 220 }, 2, grid);
+    const pts: [number, number][] = [
+      [60, 180],
+      [120, 110],
+      [180, 150],
+      [240, 80],
+      [300, 120],
+    ];
+    for (let i = 1; i < pts.length; i += 1) {
+      drawLine(
+        data,
+        w,
+        { x: pts[i - 1]![0], y: pts[i - 1]![1] },
+        { x: pts[i]![0], y: pts[i]![1] },
+        4,
+        ink,
+      );
+    }
+    const geo = analyzePixels(data, w, h);
+    expect(geo.chartType).toBe("line");
+    expect(geo.points.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("无饱和色的灰阶饼图（深灰扇区 + 浅色分界）按深色密度检出", () => {
+    const w = 320;
+    const h = 280;
+    const data = blank(w, h);
+    const cx = 160;
+    const cy = 140;
+    const r = 90;
+    fillCircle(data, w, cx, cy, r, [100, 100, 100]);
+    for (const deg of [0, 120, 240]) {
+      const rad = (deg * Math.PI) / 180;
+      drawLine(
+        data,
+        w,
+        { x: cx, y: cy },
+        { x: cx + Math.sin(rad) * r, y: cy - Math.cos(rad) * r },
+        8,
+        [255, 255, 255],
+      );
+    }
+    const geo = analyzePixels(data, w, h);
+    expect(geo.chartType).toBe("pie");
+    expect(geo.slices.length).toBeGreaterThanOrEqual(2);
+    expect(Math.abs((geo.pie?.cx ?? 0) - cx)).toBeLessThanOrEqual(4);
+    expect(Math.abs((geo.pie?.cy ?? 0) - cy)).toBeLessThanOrEqual(4);
+  });
+
+  it("彩铅低饱和扇区（chroma < 40）仍按颜色中值切出扇区", () => {
+    const w = 320;
+    const h = 300;
+    const data = blank(w, h);
+    const cx = 160;
+    const cy = 150;
+    const r = 90;
+    // 扇区填充 chroma 20–32（达不到高饱和掩膜的 40），外围一圈饱和描边提供连通域种子
+    drawPie(data, w, h, cx, cy, r, [
+      { sweep: 140, color: [90, 70, 70] },
+      { sweep: 110, color: [220, 200, 190] },
+      { sweep: 110, color: [150, 180, 155] },
+    ]);
+    for (let i = 0; i < 720; i += 1) {
+      const rad = (i / 720) * Math.PI * 2;
+      for (let t = 0; t < 4; t += 1) {
+        setPx(data, w, cx + Math.sin(rad) * (r + t), cy - Math.cos(rad) * (r + t), [210, 50, 50]);
+      }
+    }
+    const geo = analyzePixels(data, w, h);
+    expect(geo.chartType).toBe("pie");
+    expect(geo.slices).toHaveLength(3);
+  });
+});
