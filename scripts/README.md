@@ -11,6 +11,11 @@
 | `package-offline.ts` | 打包完整离线包：`pnpm build:single` 后复制 `chartear.html`、`ocr/`、`samples/` 到 `apps/web/dist-offline/`，写 `README.txt`，用 `lib/zip.ts` 生成 `apps/web/dist-offline.zip`（`pnpm package:offline`） | 可用 |
 | `e2e.ts` | 无头 Chromium 端到端测试：`pnpm e2e` 打开 PWA 构建（base `/chartear/`），`pnpm e2e:offline` 打开离线包（入口 `/chartear.html`）；验证三张示例图概览、规则问答与核验；自动化无障碍检查（控件可访问名称 `collectUnnamedControls`、模式页签方向键且焦点跟随、探索画布方向键/空格钉住、读屏接管常驻 `role=status` 状态区非空）与 390×844 窄屏仿真（无横向溢出、可见主按钮 ≥44px，非真机）；拦截外网请求（可选 Tier 1 域只记数） | 可用 |
 | `lib/chromium.ts` | 共享 Chromium 定位：`CHROME_PATH` → playwright-core 自带 → ms-playwright 缓存 → 系统 Chrome | 可用 |
+| `pack-kernel.mjs` | 打包 8 个 `@chartear/*` 包：`tsc` 暂存编 ESM `dist/*.js + *.d.ts`（相对导入补 `.js`、`ir` 优先、`workspace:*` 换 `1.0.0`）→ `npm pack` 到 `dist-npm/chartear-<name>-1.0.0.tgz`；不污染仓库内 `.ts` 入口（`pnpm pack:kernel`；`dist-npm/` 已 gitignore） | 可用 |
+| `check-embed.ts` | 一行 iframe 嵌入冒烟：把 `examples/blank-embed.html`（断言仅一行 `<iframe>`）与 `apps/web/dist-offline/` 复制到临时目录本地托管，无头 Chromium 打开后经 `frameLocator("iframe")` 点示例柱状图，断言概览含「柱状图」「共 5 根」、页面异常 0、非预期外网请求 0（可选 Tier 1 域只记数）；前置 `pnpm package:offline`（`pnpm check:embed`） | 可用 |
+| `perf.ts` | 浏览器内性能打点并写 `docs/perf.md`：离线单文件打开后测三张示例图的首句文本就绪（MutationObserver 观测 `#overview-panel .summary`）与探索按键响应（画布派发 `keydown` 观测 `#explore-panel .transcript`，预热后 ←/→ 各 11 次）；桌面无头口径，不含 TTS 起播与音频起音（`pnpm perf`；前置 `pnpm package:offline`） | 可用 |
+| `capture-assets.ts` | 截 5 张真实界面图到 `docs/assets/`（overview/explore/ask/verify/mobile，viewport 1120×1000 与 390×844）并用 ffmpeg 合成 10 秒 `docs/assets/demo.gif`（840 宽、8 fps、160 色；ffmpeg 缺失或失败时跳过 GIF；为 spawn 提供 `DYLD_LIBRARY_PATH` 兜底 x265 库路径）；前置 `pnpm package:offline`（`pnpm assets`） | 可用 |
+| `record-demo-video.ts` | 录演示视频底稿：无头 Chromium 走真实交互（概览 → 探索方向键 + 空格钉住 → 提问预置/手输 → 上传改标签 26→63 的坏图看核验冲突），CDP `Page.startScreencast` 抓帧，`say -v Tingting -r 190` 合成 7 段中文旁白并经 ffmpeg 转 wav/拼接，输出 `docs/demo/chartear-demo-1.0.0.mp4`（1280×720 H.264+AAC，约 1′37″）与外挂 `.srt`（`pnpm video`；需 macOS `say`、可用 ffmpeg 与前置 `pnpm package:offline`；口径见 `docs/demo/README.md`） | 可用 |
 | `lib/zip.ts` | 纯 JS 存储型 ZIP 写入（`crc32`、`buildZip`，固定 DOS 时间与 UTF-8 文件名位），无第三方压缩依赖 | 可用 |
 | `lib/zip.test.ts` | `crc32` 标准向量与 zip 结构解析单测 | 可用 |
 

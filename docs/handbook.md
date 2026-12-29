@@ -1,6 +1,6 @@
 # 听图 · ChartEar 开发手册
 
-> **版本 v0.8** · 2026-12-28 · 项目代号 `chartear` · 手册负责人：开发队长
+> **版本 v0.9** · 2026-12-29 · 项目代号 `chartear` · 手册负责人：开发队长
 > 参赛：Hackbridge × neXus AI Hackathon 2027 · 赛道 04 语音与多模态
 > 一句话：**把一张图表变成可听、可摸、可问、可核验的结构化对象——纯浏览器运行，无服务器、无安装、无硬件门槛。**
 > 仓库：<https://github.com/ntars/chartear> · 手册同仓：`docs/handbook.md`
@@ -83,6 +83,7 @@
 | v0.6 | 2026-12-28 | 同步 v1.0.0-alpha.6：自检驱动的定向复核（刻度栏区域复核、争议标签多候选裁剪复核、融合标签末位精度采信）、折线标签位置约束、核验规则补强（点数—横轴刻度一致、对数轴判据、堆叠占位明示）；更新 §1.2、§13.4、§14.1、§17、§20、§21 与附录 D |
 | v0.7 | 2026-12-28 | 同步 v1.0.0-alpha.7：降质集 4→0 例与误报 1.7%→0%（纵轴刻度模型重建按步长圆整性重建、饼图图例单汉字截断补全、争议标签复核置信门槛）、双轴/堆叠柱检测与明示降权（0.6 / 0.5，`stacked_sum` 判不通过）、核验层消融对照实验（`pnpm bench:compare`，0 vs 64 例未通过）、`docs/bench/` 版本归档建立（`pnpm bench:all`）；更新 §1.2、§9.5、§13.1–13.2、§14.1–14.2、§17、§20、§21 与附录 D |
 | v0.8 | 2026-12-28 | 同步 v1.0.0（版本固定 `1.0.0`，不再递增版本号）：Tier 1 提示词改为 SmolVLM 友好单行 JSON 示例、解析器容错重写 + 11 条单测（真实 WebGPU 复测受 `hf-mirror.com` 429/CORS 未取到输出）、读屏接管常驻 `aria-live` 状态区 + E2E 自动化无障碍与 390×844 窄屏仿真 + `docs/a11y-walkthrough.md` 人工清单（未人工走查）、30 例合成透视压力集基线 20/30 未通过（不做透视校正）；更新 §1.2、§9.5、§13.1/§13.3、§16–§17、§19、§20.1/§20.4、§21 与附录 D |
+| v0.9 | 2026-12-29 | 1.0.0 补充交付：内核 8 包 tarball 独立安装 demo（`pnpm pack:kernel` + `examples/npm-consumer`，规则 8/8）、空白 HTML 一行 iframe 嵌入冒烟（`pnpm check:embed`）、浏览器性能打点 `docs/perf.md`（桌面无头：首句文本就绪 956.5/434.6/396.7 ms，按键响应中位 0.6 ms）、1 页说明 `docs/one-pager.md`、5 张截图与 `demo.gif`、约 1′37″ 脚本化演示视频底稿 + `.srt`（非真机实拍）、标签 `v1.0.0`；更新 §1.2、§4.2（第 8 条现状）、§9.4、§17、§21、§24.2 与附录 D |
 
 改版本必须同时改本表与页首版本号；手册随代码同仓（`docs/handbook.md`），Downloads 留有同内容副本。
 
@@ -118,7 +119,7 @@
 
 **技术形态**：静态 PWA + 单文件离线 HTML + `<chart-reader>` 嵌入件 + MIT 内核 npm 包；零后端、零账号、零 API Key、零边际成本；图片不出设备。
 
-**现在到哪了**：三类图 Tier 0 全链路 + 中文 OCR + Tier 1 VLM 接入 + Web 完整功能 + 离线包 + 真实跑分（2026-12-28，v1.0.0，版本固定为 `1.0.0` 不再递增）：monorepo（`apps/web` + 8 个包）、Chart-IR v0.1、PWA / 单文件 / 离线包构建可跑；柱状图、折线图、饼图均可完成 上传/示例图 → 几何 + 中文 OCR → 融合 → 核验 → 播报 → 探索 → 规则问答与语音听写提问；Web 含四模式页签、30 秒教程、识别取消、最近记录（IndexedDB 最多 20 条）、设置（语速/停住延迟/音高范围/仅基础模式）、JSON/HTML 导出；Tier 1 用 `loadWebGpuVlm` 懒加载 transformers.js + `SmolVLM-500M-Instruct` q4，单次推理 20 秒超时静默回退，本版把提示词改为 SmolVLM 友好的单行 JSON 示例、解析器补齐全角/截断/单引号/无引号键/别名键/数字数组/正文夹带花括号等容错并加 11 条单测（包内 3 文件 21 条通过）；本轮真实 WebGPU 复测因 `hf-mirror.com` 429 限流 / CORS 拦截未取到新原始输出，上一轮有头 Chrome + Apple Metal-3 实测加载 18.45 s、单次推理 3.25 s 仅作参考；无头环境仍会卡住并超时；读屏接管：播报文字统一写入 `<main>` 顶部常驻 `visually-hidden` `role="status" aria-live="polite" aria-atomic="true"` 状态区，`pnpm e2e` 新增自动化无障碍检查（控件可访问名称、模式页签方向键且焦点跟随、探索画布方向键/空格钉住、读屏状态区非空、390×844 窄屏仿真无横向溢出且主按钮 ≥44 px），人工走查清单 `docs/a11y-walkthrough.md` 已建立但**未人工走查**；降质鲁棒性加入倾斜纠偏、刻度一致集、折线圆点抗糊、模糊图条件反锐化，自检驱动的定向复核把降质集 4 例失败清零；双轴与堆叠柱不做数值解析但已检测并明示降权（`dual_axis` 上限 0.6；`stacked_chart` 上限 0.5、`stacked_sum` 判不通过）；`pnpm bench:real` 跑 300 例合成集（柱/折线/饼各 100，故障 60，四类）：分类 100%、结构 100%、数值误差中位 0% / P90 0%、冲突召回 100%、误报 0%、问答 100%，中位 440 ms / P90 615 ms，0 例未通过；`pnpm bench:degraded` 跑 60 例降质集（六种退化各 10 张）：分类 100%、结构 100%、数值中位 0% / P90 0%、问答 100%、误报 0.0%，0 例未通过（中位 803 ms / P90 1838 ms，同轮机器负载偏高，alpha.7 归档为 648 / 1285）；`pnpm bench:perspective` 跑 30 例合成透视压力集（keystone 俯拍梯形 / oblique 单侧斜拍各 15 张，单应变换由夹具施加，无注入故障）：分类 100%、结构 96.7%、数值误差中位 3.9% / P90 100.0%、误报 50.0%、问答 96.7%，中位 722 ms / P90 1660 ms，**20 例未通过**（数值偏差 20、正常图误报 15、结构不一致 1、问答不一致 1）——现有纠偏只做 ±6° 小角度倾斜、不做透视校正，真实翻拍样本未验证；对照实验（`pnpm bench:compare`）：有核验层 0 例未通过 vs 无核验层 64 例（合成 61 + 降质 3），故障可解释率 100% vs 0%、召回 100% vs 0%；`pnpm bench:all` 一条命令重跑三项基准与对照实验并归档 `docs/bench/v1.0.0.md`（四部分，历史归档 `v1.0.0-alpha.7.md` 保留）；OCR 语言包默认 `chi_sim 4.0.0_fast`，5 个文件约 9.7 MB 回到 15 MB 预算（`CHARTEAR_CHI_SIM_MODEL=best` 可切回高精度包）；`pnpm package:offline` 产出完整离线包（11 个文件 10.33 MB / zip 10.33 MB）；浏览器 E2E（`pnpm e2e` / `pnpm e2e:offline`，含 PWA 与离线包）已纳入 CI；GitHub Pages（`https://ntars.github.io/chartear/`）与 EdgeOne Pages（`edgeone.json`，`VITE_BASE=/`）自动部署已配置；22 个测试文件 133 条测试通过。未验证：真实手机翻拍/相机样本、透视校正、读屏软件人工全流程验收（VoiceOver / TalkBack）、三设备真机、Tier 1 真实 WebGPU 复测。25 天后（2027-01-21 初赛）要交出：3 类图（柱/折线/饼）Tier 0 全链路 + 核验 + 语音问答 + 离线包 + 指标报告 + Demo 视频。
+**现在到哪了**：三类图 Tier 0 全链路 + 中文 OCR + Tier 1 VLM 接入 + Web 完整功能 + 离线包 + 真实跑分（2026-12-28，v1.0.0，版本固定为 `1.0.0` 不再递增）：monorepo（`apps/web` + 8 个包）、Chart-IR v0.1、PWA / 单文件 / 离线包构建可跑；柱状图、折线图、饼图均可完成 上传/示例图 → 几何 + 中文 OCR → 融合 → 核验 → 播报 → 探索 → 规则问答与语音听写提问；Web 含四模式页签、30 秒教程、识别取消、最近记录（IndexedDB 最多 20 条）、设置（语速/停住延迟/音高范围/仅基础模式）、JSON/HTML 导出；Tier 1 用 `loadWebGpuVlm` 懒加载 transformers.js + `SmolVLM-500M-Instruct` q4，单次推理 20 秒超时静默回退，本版把提示词改为 SmolVLM 友好的单行 JSON 示例、解析器补齐全角/截断/单引号/无引号键/别名键/数字数组/正文夹带花括号等容错并加 11 条单测（包内 3 文件 21 条通过）；本轮真实 WebGPU 复测因 `hf-mirror.com` 429 限流 / CORS 拦截未取到新原始输出，上一轮有头 Chrome + Apple Metal-3 实测加载 18.45 s、单次推理 3.25 s 仅作参考；无头环境仍会卡住并超时；读屏接管：播报文字统一写入 `<main>` 顶部常驻 `visually-hidden` `role="status" aria-live="polite" aria-atomic="true"` 状态区，`pnpm e2e` 新增自动化无障碍检查（控件可访问名称、模式页签方向键且焦点跟随、探索画布方向键/空格钉住、读屏状态区非空、390×844 窄屏仿真无横向溢出且主按钮 ≥44 px），人工走查清单 `docs/a11y-walkthrough.md` 已建立但**未人工走查**；降质鲁棒性加入倾斜纠偏、刻度一致集、折线圆点抗糊、模糊图条件反锐化，自检驱动的定向复核把降质集 4 例失败清零；双轴与堆叠柱不做数值解析但已检测并明示降权（`dual_axis` 上限 0.6；`stacked_chart` 上限 0.5、`stacked_sum` 判不通过）；`pnpm bench:real` 跑 300 例合成集（柱/折线/饼各 100，故障 60，四类）：分类 100%、结构 100%、数值误差中位 0% / P90 0%、冲突召回 100%、误报 0%、问答 100%，中位 440 ms / P90 615 ms，0 例未通过；`pnpm bench:degraded` 跑 60 例降质集（六种退化各 10 张）：分类 100%、结构 100%、数值中位 0% / P90 0%、问答 100%、误报 0.0%，0 例未通过（中位 803 ms / P90 1838 ms，同轮机器负载偏高，alpha.7 归档为 648 / 1285）；`pnpm bench:perspective` 跑 30 例合成透视压力集（keystone 俯拍梯形 / oblique 单侧斜拍各 15 张，单应变换由夹具施加，无注入故障）：分类 100%、结构 96.7%、数值误差中位 3.9% / P90 100.0%、误报 50.0%、问答 96.7%，中位 722 ms / P90 1660 ms，**20 例未通过**（数值偏差 20、正常图误报 15、结构不一致 1、问答不一致 1）——现有纠偏只做 ±6° 小角度倾斜、不做透视校正，真实翻拍样本未验证；对照实验（`pnpm bench:compare`）：有核验层 0 例未通过 vs 无核验层 64 例（合成 61 + 降质 3），故障可解释率 100% vs 0%、召回 100% vs 0%；`pnpm bench:all` 一条命令重跑三项基准与对照实验并归档 `docs/bench/v1.0.0.md`（四部分，历史归档 `v1.0.0-alpha.7.md` 保留）；OCR 语言包默认 `chi_sim 4.0.0_fast`，5 个文件约 9.7 MB 回到 15 MB 预算（`CHARTEAR_CHI_SIM_MODEL=best` 可切回高精度包）；`pnpm package:offline` 产出完整离线包（11 个文件 10.33 MB / zip 10.33 MB）；浏览器 E2E（`pnpm e2e` / `pnpm e2e:offline`，含 PWA 与离线包）已纳入 CI；GitHub Pages（`https://ntars.github.io/chartear/`）与 EdgeOne Pages（`edgeone.json`，`VITE_BASE=/`）自动部署已配置；22 个测试文件 133 条测试通过。补充交付（2026-12-29，版本仍固定 `1.0.0`）：内核 8 包 tarball 独立安装 demo 与一行 iframe 嵌入冒烟已验证（`docs/npm-kernel.md`；公共 npm registry 发布与 GitHub Release 上传待凭据）；浏览器性能打点 `docs/perf.md`（桌面无头 Chromium：首句文本就绪 柱 956.5 / 折线 434.6 / 饼 396.7 ms，探索按键→文本更新中位 0.6 ms / P90 0.9 ms / 最大 1.1 ms，不含 TTS 起播与音频起音，非真机）；1 页说明 `docs/one-pager.md`；5 张界面截图与 10 秒 `docs/assets/demo.gif`；约 1′37″ 演示视频底稿 `docs/demo/chartear-demo-1.0.0.mp4` + `.srt`（无头脚本截帧 + 系统合成旁白，非真机实拍）；标签 `v1.0.0` 已推送。未验证：真实手机翻拍/相机样本、透视校正、读屏软件人工全流程验收（VoiceOver / TalkBack）、三设备真机、Tier 1 真实 WebGPU 复测、中端 Android 真机性能、真人实拍版 Demo 视频。25 天后（2027-01-21 初赛）要交出：3 类图（柱/折线/饼）Tier 0 全链路 + 核验 + 语音问答 + 离线包 + 指标报告 + Demo 视频。
 
 **成功长什么样**：见 §4.2 的 7 条验收，其中四条最硬——合成集 300 张上数值相对误差中位 ≤ 3%、冲突召回 ≥ 80%、首句播报 ≤ 3 秒、飞行模式可跑全流程；再加至少 2 位真实视障用户的远程试用记录。
 
@@ -230,6 +231,10 @@
 | 7 | 至少 2 位真实视障用户完成核心任务（读整体、读一点、问一句、核验） | 远程连线录屏与访谈记录，写进评测报告 |
 | 8 | 全仓 MIT，内核包可被第三方独立安装使用 | npm 安装 demo；嵌入件在空白 HTML 中一行可用 |
 | 9 | VoiceOver（iOS）与 TalkBack（Android）走查无阻断 | `docs/a11y-walkthrough.md` 清单逐项打勾 |
+
+> **第 8 条现状（2026-12-29）**：**tarball 已验**——`pnpm pack:kernel` 产出 8 个 `@chartear/*` 包 tarball（`dist-npm/*.tgz`），不含仓库源码的空项目 `examples/npm-consumer` 只装 `ir`/`verify`/`narrate` 三个包即跑通 Chart-IR 校验 → 核验 8/8（置信度 0.95）→ 播报 → 问答（`docs/npm-kernel.md`）；**一行嵌入已验**——`examples/blank-embed.html` 全文一行 `<iframe>`，`pnpm check:embed` 在无头 Chromium 断言 iframe 内示例柱状图概览出现、页面异常 0、非预期外网请求 0（可选 Tier 1 请求被拦截并静默回退）。**未做**：公共 npm registry 发布（需 npm 账号凭据）、`<chart-reader>` Web Component（当前嵌入形态是整页 iframe）。
+>
+> **指标 2/3/6 现状（2026-12-29）**：`pnpm perf` → `docs/perf.md` 给出桌面无头 Chromium 口径的浏览器内打点——首句文本就绪 柱 956.5 / 折线 434.6 / 饼 396.7 ms；探索按键→transcript 文本更新 n=33 中位 0.6 ms / P90 0.9 ms / 最大 1.1 ms。**不含**系统 TTS 起播、Web Audio 起音与振动，**不是中端 Android 真机**；真机录屏打点与触摸手感仍属 1.0 后续。
 
 > 25 天（v0.1 参赛版）必须达成 1–6 与 8 的简化版；7 与 9 在 25 天内尽力达成 1 位/1 端，v1.0 补齐。
 
@@ -517,9 +522,9 @@
 ### 9.4 分发方式
 
 1. `https://<org>.github.io/chartear/`（GitHub Pages：`.github/workflows/deploy-pages.yml`，push main 即发布）与 EdgeOne Pages（仓库根 `edgeone.json`，根路径 `VITE_BASE=/`，控制台导入 Git 仓库后 push main 自动发布）。
-2. 离线分发资产：`pnpm package:offline` 产出 `apps/web/dist-offline/`（`chartear.html` + `ocr/` + `samples/` + `README.txt`，11 个文件 10.33 MB）与 `apps/web/dist-offline.zip`（10.33 MB）；单文件 `chartear.html`（238.54 kB）也可直接分发，但不含 OCR 资源。Release 自动打包脚本尚未实现。
+2. 离线分发资产：`pnpm package:offline` 产出 `apps/web/dist-offline/`（`chartear.html` + `ocr/` + `samples/` + `README.txt`，11 个文件 10.33 MB）与 `apps/web/dist-offline.zip`（10.33 MB）；单文件 `chartear.html`（238.54 kB）也可直接分发，但不含 OCR 资源。Release 自动打包脚本尚未实现；标签 `v1.0.0` 已推送，GitHub Release 资产尚未上传（需网页操作或 `gh` 登录）。
 3. 二维码：打印在物料/PPT/海报上，扫码即用。
-4. npm：`@chartear/ir` 等内核包（v1.0 时发版）。
+4. npm：`@chartear/ir` 等 8 个内核包——`pnpm pack:kernel` 已产出 `dist-npm/chartear-*-1.0.0.tgz` 并经空项目 `examples/npm-consumer` 独立安装验证（`docs/npm-kernel.md`）；公共 npm registry 发布待 npm 账号凭据（`npm publish dist-npm/*.tgz`）。第三方嵌入当前提供一行整页 `<iframe>`（`examples/blank-embed.html`，`pnpm check:embed` 自动验证）；可自定义样式/事件的 `<chart-reader>` Web Component 尚未实现。
 5. Hugging Face / ModelScope 模型卡：说明模型来源与离线下载方式。
 
 ### 9.5 版本与命名规则
@@ -1064,7 +1069,15 @@ pnpm bench:perspective # 无头 Chromium 跑 30 例合成透视压力集（keyst
 pnpm bench             # 离线复算快照（默认 6 例骨架集；--dataset packages/bench/datasets/{synthetic-300,degraded-60,perspective-30} 复算真实快照）
 pnpm bench:compare     # 对照实验：有/无核验层（消融开关）、干净/故障图、合成/降质，写 docs/bench-compare.md
 pnpm bench:all         # bench:real + bench:degraded + bench:perspective + bench:compare --archive（一条命令重跑并归档 docs/bench/v1.0.0.md）
+pnpm pack:kernel       # 编译 8 个 @chartear/* 包为 ESM 并 npm pack → dist-npm/*.tgz（仓库内仍以 .ts 为入口）
+# cd examples/npm-consumer && npm install && npm start   # 空项目只装 tarball：校验 → 核验 8/8 → 播报 → 问答
+pnpm check:embed       # 前置 pnpm package:offline；examples/blank-embed.html 一行 iframe 嵌入冒烟（无头 Chromium）
+pnpm perf              # 前置 pnpm package:offline；首句文本就绪与探索按键响应 → docs/perf.md
+pnpm assets            # 5 张界面截图 + docs/assets/demo.gif（需本机 ffmpeg，缺失时跳过 GIF）
+pnpm video             # 前置 pnpm package:offline；截帧 + say 合成旁白 → docs/demo/chartear-demo-1.0.0.mp4 / .srt
 ```
+
+补充（2026-12-29）：`pnpm pack:kernel`、`examples/npm-consumer` 独立安装、`pnpm check:embed`、`pnpm perf`、`pnpm assets`、`pnpm video` 均已实测可用；`pnpm perf` / `pnpm assets` / `pnpm video` 依赖本机 Chromium（`lib/chromium.ts` 定位）与可用的 ffmpeg，`pnpm video` 另需 macOS `say`；`dist-npm/` 与 `examples/npm-consumer/node_modules/` 已 gitignore。这几条未纳入 CI（需本地工具链与媒体文件），CI 仍覆盖格式/lint/类型/单测/构建/离线包/E2E/基准冒烟与快照复算。
 
 `pnpm bench` / `pnpm bench:real` / `pnpm bench:degraded` / `pnpm bench:perspective` / `pnpm bench:compare` / `pnpm bench:all` / `pnpm package:offline` / `pnpm e2e` / `pnpm e2e:offline` 均已可用：`bench` 读快照只算指标，`bench:real` 与 `bench:degraded` 现场跑浏览器真实管线（需本机 Chromium/Chrome，或用 `CHROME_PATH` 指定），E2E 目前覆盖 PWA 与离线包两种形态（无头 Chromium，桌面单机；三设备矩阵尚未建立）。`pnpm e2e`、`pnpm e2e:offline`、`bench:real --limit 3`、`bench:degraded --limit 3`、`bench:perspective --limit 3` 与三份快照复算（`synthetic-300` / `degraded-60` / `perspective-30`）均已纳入 `.github/workflows/ci.yml`。
 
@@ -1179,7 +1192,7 @@ pnpm bench:all         # bench:real + bench:degraded + bench:perspective + bench
 | 内存峰值 | ≤ 256MB | 传 transferable；处理完即释放 ImageBitmap |
 | 冷启动可交互 | ≤ 2s | 壳内联关键 CSS；示例图内联 |
 
-**实测（1.0.0，2026-12-28，M5 Max）**：首屏 JS 231.06 kB（gzip 78.55 kB），CSS 6.92 kB（gzip 1.98 kB），PWA 预缓存 8 项 233.32 KiB；单文件 `chartear.html` 238.54 kB（gzip 80.89 kB）；完整离线包 `dist-offline/` 11 个文件 10.33 MB，`dist-offline.zip` 10.33 MB。**OCR 资源已回到预算内**：默认 `chi_sim 4.0.0_fast` 后 5 个文件共约 9.7 MB（`chi_sim fast` 单文件 1.73 MB），按需加载、不进预缓存/主包；`CHARTEAR_CHI_SIM_MODEL=best` 时约 19.9 MB（`chi_sim best` 11.43 MB），超出 15 MB 预算，仅作为准确率优先的手动选项并需在文档中注明。首句中位耗时在无头 Chromium 合成集上为 440 ms（P90 615 ms），降质集为 803 ms（P90 1838 ms，同轮机器负载偏高，alpha.7 归档为 648 / 1285 ms，含退化图刻度栏区域复核、争议标签多候选复核与纵轴刻度模型重建），透视压力集为 722 ms（P90 1660 ms），均不含 TTS 起播与中端 Android 折算。透视压力集耗时已包含单应变形图的几何误差放大与更多重试，但本项目未做透视校正，耗时数字仅作基线记录。
+**实测（1.0.0，2026-12-28，M5 Max）**：首屏 JS 231.06 kB（gzip 78.55 kB），CSS 6.92 kB（gzip 1.98 kB），PWA 预缓存 8 项 233.32 KiB；单文件 `chartear.html` 238.54 kB（gzip 80.89 kB）；完整离线包 `dist-offline/` 11 个文件 10.33 MB，`dist-offline.zip` 10.33 MB。**OCR 资源已回到预算内**：默认 `chi_sim 4.0.0_fast` 后 5 个文件共约 9.7 MB（`chi_sim fast` 单文件 1.73 MB），按需加载、不进预缓存/主包；`CHARTEAR_CHI_SIM_MODEL=best` 时约 19.9 MB（`chi_sim best` 11.43 MB），超出 15 MB 预算，仅作为准确率优先的手动选项并需在文档中注明。首句中位耗时在无头 Chromium 合成集上为 440 ms（P90 615 ms），降质集为 803 ms（P90 1838 ms，同轮机器负载偏高，alpha.7 归档为 648 / 1285 ms，含退化图刻度栏区域复核、争议标签多候选复核与纵轴刻度模型重建），透视压力集为 722 ms（P90 1660 ms），均不含 TTS 起播与中端 Android 折算。透视压力集耗时已包含单应变形图的几何误差放大与更多重试，但本项目未做透视校正，耗时数字仅作基线记录。浏览器内打点（`pnpm perf` → `docs/perf.md`，2026-12-29，桌面无头 Chromium，离线单文件）：首句文本就绪 柱 956.5 / 折线 434.6 / 饼 396.7 ms（点击示例 → 概览区出现首句类型/极值文本，含首次 OCR 资源初始化）；探索按键→transcript 文本更新 n=33（预热后每类图 11 次）：中位 0.6 ms / P90 0.9 ms / 最大 1.1 ms。口径：**不含系统 TTS 起播、Web Audio 起音与振动，不是中端 Android 真机**，指标 2/3/6 的真机实测仍属 1.0 后续。内核 tarball（`pnpm pack:kernel`）8 个合计约 80 KB。
 
 ---
 
@@ -1292,12 +1305,12 @@ pnpm bench:all         # bench:real + bench:degraded + bench:perspective + bench
 
 ### 24.2 初赛提交清单（2027-01-21）
 
-- `README.md`（问题、方案、演示 GIF、运行方式、指标、许可）
-- 可访问链接（Pages）或单文件 `chartear.html`（放 Release）
-- Demo 视频 2′30″（见 24.3）
-- 项目说明 1 页（痛点/创新/技术/数据/路线）
-- 公开仓库（MIT）+ `docs/bench.md` 评测报告
-- （可选）用户测试记录 `docs/user-testing.md`
+- `README.md`（问题、方案、演示 GIF、运行方式、指标、许可）——已含 `docs/assets/demo.gif`、指标与许可；徽章 `status-1.0.0`。
+- 可访问链接（Pages）或单文件 `chartear.html`（放 Release）——Pages 已上线；单文件 `apps/web/dist-single/chartear.html` 可本地产出，**GitHub Release 资产尚未上传**（需网页操作或 `gh` 登录）。
+- Demo 视频 2′30″（见 24.3）——**已有底稿** `docs/demo/chartear-demo-1.0.0.mp4`（约 1′37″，无头脚本截帧 + 系统合成中文旁白，字幕 `.srt` 外挂）；缺真人读屏实拍开场、真实手指探索与音频、飞行模式实拍与字幕烧录，正式提交版需替换。
+- 项目说明 1 页（痛点/创新/技术/数据/路线）——已有 `docs/one-pager.md`（含未验证声明）。
+- 公开仓库（MIT）+ `docs/bench.md` 评测报告——已有，另有 `docs/bench/v1.0.0.md` 四部分归档、`docs/perf.md`、`docs/npm-kernel.md`。
+- （可选）用户测试记录 `docs/user-testing.md`——**未开始**（需邀请 2–3 位视障读者试用，尚未人工走查与真实用户测试）。
 
 ### 24.3 Demo 视频脚本（2′30″）
 
@@ -1440,6 +1453,7 @@ pnpm bench:all         # bench:real + bench:degraded + bench:perspective + bench
 | v0.6 | 2026-12-28 | 同步 v1.0.0-alpha.6：自检驱动的定向复核、融合标签末位精度采信、折线标签位置约束、核验规则补强、降质集 13→4 例与误报 15.0%→1.7%；更新 §1.2、§13.2、§13.4、§14.1、§16–§17、§20、§21 与附录 D | 开发队长 |
 | v0.7 | 2026-12-28 | 同步 v1.0.0-alpha.7：降质集 4→0 例与误报 1.7%→0%（纵轴刻度模型重建、饼图图例单汉字截断补全、争议标签复核置信门槛）、双轴/堆叠柱检测与明示降权、核验层消融对照实验（`pnpm bench:compare`，0 vs 64 例）、`docs/bench/` 版本归档建立（`pnpm bench:all`）；更新 §1.2、§9.5、§13.1–13.2、§14.1–14.2、§17、§20、§21 与附录 D | 开发队长 |
 | v0.8 | 2026-12-28 | 同步 v1.0.0（版本固定 `1.0.0`，不再递增版本号）：Tier 1 提示词/解析器重写 + 11 条单测（真实 WebGPU 复测受 429/CORS 未完成）、读屏接管常驻 `aria-live` 状态区 + E2E 自动化无障碍与 390×844 窄屏仿真 + `docs/a11y-walkthrough.md`（未人工走查）、30 例合成透视压力集基线 20/30 未通过；更新 §1.2、§9.5、§13.1/§13.3、§16–§17、§19、§20.1/§20.4、§21 与附录 C/D | 开发队长 |
+| v0.9 | 2026-12-29 | 1.0.0 补充交付：内核 8 包 tarball 独立安装 demo 与一行 iframe 嵌入冒烟、浏览器性能打点 `docs/perf.md`、1 页说明、5 张截图 + `demo.gif`、约 1′37″ 演示视频底稿（非真机实拍）、标签 `v1.0.0`；更新 §1.2、§4.2（第 8 条与指标 2/3/6 现状）、§9.4、§17、§21、§24.2 与附录 D | 开发队长 |
 
 ---
 

@@ -5,7 +5,7 @@
   <h1>ChartEar</h1>
 
   [![license](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](./LICENSE)
-  [![status](https://img.shields.io/badge/status-pre--alpha-orange?style=flat-square)](./CHANGELOG.md)
+  [![status](https://img.shields.io/badge/status-1.0.0-brightgreen?style=flat-square)](./CHANGELOG.md)
   [![node](https://img.shields.io/badge/node-%3E%3D22-5FA04E?style=flat-square&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
   **Repository description**: 听图 ChartEar：纯浏览器图表阅读器，为视障用户把图表转成可听、可摸、可问、可核验的信息。 | ChartEar: a browser-only chart reader for blind users — sonified, haptic, queryable and cross-verified.
@@ -14,11 +14,21 @@
 
   **One-line positioning**: A browser-only chart reader that turns charts into structured information blind users can hear, feel, query, and verify.
 
-  [Use online](https://ntars.github.io/chartear/) · [Project overview](./PROJECT.md) (Chinese) · [Weekly progress](./docs/weekly/) (Chinese) · [Overview](#2-project-overview) · [Core characteristics](#4-core-characteristics) · [Quick start](#8-quick-start) · [Known issues and limitations](#15-known-issues-and-limitations) · [Roadmap](#17-roadmap) · [Handbook](./docs/handbook.md) (Chinese) · [Contributing](#18-contributing)
+  [Use online](https://ntars.github.io/chartear/) · [One-pager](./docs/one-pager.md) (Chinese) · [Project overview](./PROJECT.md) (Chinese) · [Weekly progress](./docs/weekly/) (Chinese) · [Overview](#2-project-overview) · [Core characteristics](#4-core-characteristics) · [Quick start](#8-quick-start) · [Known issues and limitations](#15-known-issues-and-limitations) · [Roadmap](#17-roadmap) · [Handbook](./docs/handbook.md) (Chinese) · [Contributing](#18-contributing)
+
+</div>
+
+<div align="center">
+
+  ![ChartEar demo: sample bar chart → overview → exploration → question → verification](./docs/assets/demo.gif)
+
+  <sub>Demo GIF (10 s, `docs/assets/demo.gif`) · [Demo video draft, 1′37″](./docs/demo/chartear-demo-1.0.0.mp4) (scripted frames + synthesized narration; caveats in [docs/demo/README.md](./docs/demo/README.md), Chinese) · [Screenshots](./docs/assets/)</sub>
 
 </div>
 
 > **Current status (2026-12-28)**: all three chart types end-to-end at Tier 0, Chinese OCR, Tier 1 VLM hookup, full web features, an offline bundle and a real benchmark, version `1.0.0`. **Bar, line and pie charts** all run the full loop in the browser: upload/sample → geometry + Chinese OCR → Chart-IR → verification → spoken narration → finger/keyboard exploration → rule-based Q&A and voice-dictated questions. **Tier 1** lazily loads `SmolVLM-500M-Instruct` (q4) on WebGPU-capable devices to fill gaps only, and silently falls back to Tier 0 when WebGPU is missing, loading fails, or a single inference exceeds 20 s; this round rewrites the prompt as a SmolVLM-friendly single-line JSON example and hardens output parsing (full-width folding, truncated-JSON completion, single-quote/unquoted keys, alias keys, numeric arrays, stray braces), with unit tests pinning that the prompt example parses back (3 files / 21 tests in `packages/extract-vlm` pass); a fresh real-WebGPU run could not be captured this round because `hf-mirror.com` returned rate-limit 429/CORS errors, and the earlier headful-Chrome measurement (18.45 s load / 3.25 s inference) remains the reference. **Screen-reader takeover**: narration text now goes to one persistent `visually-hidden` `role="status" aria-live="polite"` region at the top of `<main>` instead of hiding inside inactive tabs; `pnpm e2e` adds automated accessibility checks (accessible names on all interactive controls, tab arrow-key switching with focus movement, explorer arrow-key/speaker + Space pinning, non-empty live region, and a 390×844 narrow-viewport simulation with no horizontal overflow and ≥44px primary buttons); the manual checklist is in `docs/a11y-walkthrough.md` (**not manually walked through yet**). **Synthetic perspective stress set** (`pnpm bench:perspective`, 30 cases: 15 keystone top-down trapezoid and 15 oblique side-tilt, applied with a homography mesh in the fixture): classification 100%, structure 96.7%, median value error 3.9% / P90 100.0%, false positives 50.0%, QA 96.7%, 20/30 failing — the current deskew only corrects small ±6° tilt and does no perspective rectification, and real phone photos remain unverified. **Real 300-image synthetic benchmark** (`pnpm bench:real`): classification 100%, structure 100%, median value error 0% / P90 0%, conflict recall 100%, false-positive rate 0%, QA 100%, median 440 ms / P90 615 ms per case, 0 failing cases; **60-image degraded set** (`pnpm bench:degraded`, 10 each of blur / rotate / JPEG / low-res / glare / tint): classification 100%, structure 100%, median value error 0% / P90 0%, false positives 0%, QA 100%, median 803 ms / P90 1838 ms, 0 failing cases; ablation (`pnpm bench:compare`): 0 failing cases with verification vs 64 without (61 synthetic + 3 degraded); release archive `docs/bench/v1.0.0.md`. **Offline bundle** `pnpm package:offline` produces `apps/web/dist-offline/` and `dist-offline.zip` (11 files, 10.33 MB, with OCR assets and samples, usable offline); browser E2E (`pnpm e2e` / `pnpm e2e:offline`) runs in CI. **Automated deployment** is wired up: push to `main` triggers GitHub Pages (<https://ntars.github.io/chartear/>) and EdgeOne Pages (`edgeone.json`). Still unverified: real phone photos / camera captures, manual full screen-reader acceptance (VoiceOver / TalkBack), three-device E2E; no fresh real-WebGPU Tier 1 output this round; dual-axis/stacked charts are only flagged, not parsed; see Chapter 15 and [CHANGELOG.md](./CHANGELOG.md).
+
+> **1.0.0 supplementary delivery (2026-12-29)**: **Standalone npm kernel** — `pnpm pack:kernel` compiles the 8 `@chartear/*` packages to ESM and `npm pack`s them into `dist-npm/*.tgz` (about 80 KB total); `examples/npm-consumer/`, which references no repository source, installs only three tarballs and runs Chart-IR validation → verification `8 / 8` → narration → Q&A (`docs/npm-kernel.md`). **One-line embedding** — `examples/blank-embed.html` is a single `<iframe>` line; `pnpm check:embed` asserts in headless Chromium that the sample bar chart overview appears inside the iframe with 0 page errors and 0 unexpected external requests (optional Tier 1 requests are blocked and fall back silently). **In-browser perf probes** — `pnpm perf` writes `docs/perf.md`: on desktop headless Chromium the first-sentence text is ready in bar 956.5 / line 434.6 / pie 396.7 ms, and explorer keypress → transcript update has median 0.6 ms, P90 0.9 ms, max 1.1 ms (33 samples, keyboard path; excludes TTS start, Web Audio onset and vibration; not a mid-range Android phone). **Deliverables** — [one-pager](./docs/one-pager.md); 5 real UI screenshots and a 10 s `docs/assets/demo.gif` (`pnpm assets`); a ~1′37″ demo video draft `docs/demo/chartear-demo-1.0.0.mp4` with an external `.srt` (`pnpm video`, headless scripted frames + system-synthesized Chinese narration, not a real-device recording; caveats in `docs/demo/README.md`). Tag `v1.0.0` is pushed. **Still not done**: public npm registry publication and GitHub Release upload (need npm / GitHub credentials), the `<chart-reader>` Web Component, and the real-device / manual items listed above.
 
 ---
 
@@ -99,6 +109,8 @@ Features available in the current version (`1.0.0`, 2026-12-28):
 - Settings and recent history: speech rate (0.8–2.0), dwell delay (300–800 ms), exploration pitch range, and basic-only mode; recent items live in local IndexedDB (max 20, clearable); a 30-second tutorial. Status: implemented.
 - Benchmark scripts: `pnpm bench:real` drives the real pipeline over 300 synthetic cases (100 bar / 100 line / 100 pie, 60 faulty, covering `label_mismatch` / `no_calibration` / `pie_sum` / `pie_transfer`) in headless Chromium and writes `docs/bench.md` (per-type breakdown, confusion matrix, timing, failure classes) plus a `cases.json` snapshot; `pnpm bench:degraded` runs 60 degraded cases (blur / rotate / JPEG / low-res / glare / tint) and writes `docs/bench-degraded.md`; `pnpm bench:perspective` runs 30 synthetic perspective cases (keystone / oblique homography) and writes `docs/bench-perspective.md`; `pnpm bench:compare` runs the with/without-verification ablation and writes `docs/bench-compare.md`; `pnpm bench:all` reruns everything and archives to `docs/bench/v<version>.md` (currently `docs/bench/v1.0.0.md`); `pnpm bench` recomputes offline from a snapshot. Status: implemented.
 - Single-file and offline bundle: `pnpm build:single` produces one HTML file (238.54 kB, 80.89 kB gzip); `pnpm package:offline` packages `apps/web/dist-offline/` and `dist-offline.zip` (11 files, 10.33 MB, including `chartear.html`, `ocr/`, `samples/` and `README.txt`), which runs fully (with Chinese OCR) once extracted and opened. Status: implemented; browser E2E covers both the PWA and the offline bundle and adds accessible-name, tab/explorer arrow-key, live-region and 390×844 narrow-viewport checks.
+- Standalone kernel install and one-line embedding (supplementary delivery): `pnpm pack:kernel` emits 8 `chartear-*-1.0.0.tgz` tarballs (`dist-npm/`); the third-party empty project `examples/npm-consumer` installs only the `ir` / `verify` / `narrate` tarballs and completes validation, verification (8/8), narration and Q&A; `examples/blank-embed.html` embeds the offline bundle with a single `<iframe>` and `pnpm check:embed` smoke-passes automatically. Status: tarball standalone install and iframe embedding implemented and verified; not published to the public npm registry (needs npm credentials); the `<chart-reader>` Web Component is not implemented.
+- Perf probes and demo assets (supplementary delivery): `pnpm perf` writes `docs/perf.md` (desktop headless first-sentence text ready 956.5 / 434.6 / 396.7 ms; explorer key response median 0.6 ms); `pnpm assets` captures 5 UI screenshots plus a 10 s `demo.gif`; `pnpm video` records a ~1′37″ demo draft (scripted frames + synthesized narration). Status: implemented; desktop headless Chromium only, not a real device; see `docs/perf.md` and `docs/demo/README.md`.
 
 ---
 
@@ -194,6 +206,8 @@ Only characteristics already in place are listed here; VLM and further planned w
 | Testing | Vitest | `^5.1.2` | Unit tests (22 files, 133 tests) |
 | Static checks | ESLint `^10.17.0`, typescript-eslint `^8.77.0`, Prettier `^3.10.3` | As in root `package.json` | Lint and formatting |
 | Script runner | tsx | `^4.23.16` | Running `scripts/*.ts` |
+| Kernel packing | npm `pack` (bundled with Node 22) + `tsc` | local | `pnpm pack:kernel` emits `dist-npm/*.tgz` |
+| Demo assets | macOS `say` + ffmpeg | local optional tools, not build dependencies | `pnpm assets` builds the GIF, `pnpm video` records and synthesizes Chinese narration (skipped when missing; builds are unaffected) |
 | Type definitions | @types/node | `^26.6.12` | Node API types |
 
 Build preset: `@preact/preset-vite ^2.10.6` (see `apps/web/package.json`). Third-party licenses and notices are listed in [THIRD-PARTY.md](./THIRD-PARTY.md).
@@ -218,8 +232,8 @@ pnpm test
 Expected output (measured 2026-12-28):
 
 ```text
- Test Files  20 passed (20)
-      Tests  100 passed (100)
+ Test Files  22 passed (22)
+      Tests  133 passed (133)
 ```
 
 Upgrade: `git pull && pnpm install`. Uninstall: delete this repository directory (the project installs nothing globally).
@@ -322,6 +336,27 @@ pnpm e2e:offline       # headless Chromium opens the offline bundle
 
 `pnpm package:offline` runs `pnpm build:single`, copies `chartear.html`, `ocr/` and `samples/` from `dist-single/` into `apps/web/dist-offline/`, writes `README.txt`, and builds `apps/web/dist-offline.zip` with a pure-JS stored zip writer (`scripts/lib/zip.ts`). `pnpm e2e` and `pnpm e2e:offline` each start a built-in static server mapping `apps/web/dist` (base `/chartear/`) and `apps/web/dist-offline` (entry `/chartear.html`) respectively; they check the three sample charts' overviews, rule-based Q&A and the verification panel, automated accessibility checks (accessible names on interactive controls, tab arrow keys with focus movement, explorer arrow keys + Space pinning, a persistent screen-reader live region, and a 390×844 narrow-viewport simulation with no horizontal overflow and ≥44px primary buttons), and intercept network requests: optional Tier 1 jsDelivr / HF hosts are only counted, any other external request fails the run. Both E2E runs are part of `.github/workflows/ci.yml`.
 
+### 8.5 Standalone kernel install and one-line embedding
+
+```bash
+pnpm pack:kernel                          # compile the 8 @chartear/* packages to ESM and npm pack into dist-npm/*.tgz
+cd examples/npm-consumer && npm install && npm start   # empty project, tarballs only: validation → verification 8/8 → narration → Q&A
+pnpm package:offline && pnpm check:embed  # blank-HTML one-line iframe embedding smoke test (headless Chromium)
+```
+
+`examples/npm-consumer/` references no repository source and depends only on three tarballs from `dist-npm/` (`ir` / `verify` / `narrate`); measured output is in [docs/npm-kernel.md](./docs/npm-kernel.md) (Chinese). `examples/blank-embed.html` is a single `<iframe>` line; put it in the same directory as the `apps/web/dist-offline/` bundle files and it works. `pnpm check:embed` opens it in headless Chromium and asserts that the sample bar chart overview appears inside the iframe with 0 page errors and 0 unexpected external requests. The kernel packages are not yet published to the public npm registry (needs npm credentials), and the `<chart-reader>` Web Component is not implemented.
+
+### 8.6 Perf probes and demo assets
+
+```bash
+pnpm package:offline   # prerequisite: produces apps/web/dist-offline
+pnpm perf              # in-browser perf probes → docs/perf.md
+pnpm assets            # 5 UI screenshots + docs/assets/demo.gif (needs ffmpeg; skips the GIF when missing)
+pnpm video             # docs/demo/chartear-demo-1.0.0.mp4 and .srt (needs macOS say and a working ffmpeg)
+```
+
+`pnpm perf` runs on desktop headless Chromium (M5 Max): first-sentence text ready in bar 956.5 / line 434.6 / pie 396.7 ms; explorer key response median 0.6 ms / P90 0.9 ms / max 1.1 ms; excludes system TTS start, Web Audio onset and vibration, and is not a mid-range Android phone. `pnpm video` produces a ~1′37″ demo draft (headless scripted frames + system-synthesized Chinese narration); caveats are in [docs/demo/README.md](./docs/demo/README.md) (Chinese).
+
 ---
 
 ## 9. Configuration
@@ -396,6 +431,8 @@ For a complete runnable version see [scripts/demo-ir.ts](./scripts/demo-ir.ts) (
 
 Module status (2026-12-28, `1.0.0`): `@chartear/ir`, `@chartear/verify`, `@chartear/narrate`, `@chartear/extract-geo`, `@chartear/extract-ocr` and `@chartear/media` have real implementations for bar, line and pie charts (Chinese OCR, per-type verification thresholds, line glissando and pie-slice exploration; plus y-axis tick-model rebuilding, targeted pie-legend completion, dual-axis/stacked detection with explicit verification flags and down-weighting, tick-strip region re-checks, multi-candidate label re-crops and label-precision adoption in fusion); `@chartear/extract-vlm` has real lazy model loading (`loadWebGpuVlm`: CDN ESM + `SmolVLM-500M-Instruct` q4, 20 s per-inference timeout, silent fallback), a SmolVLM-friendly prompt and tolerant output parser (`parseVlmOutput` / `normalizeVlmResult`, 11 unit tests) plus the pluggable backend contract; `@chartear/bench` has the 300-case synthetic generator (four fault types), the 60-case degraded set, the 30-case synthetic perspective stress set, real-pipeline report metrics (per-type, confusion matrix, failure classes, timing) and offline snapshot recomputation. Signatures follow each package's `src/index.ts`; the full plan is in [Handbook §11–§14](./docs/handbook.md) (Chinese).
 
+npm kernel form (supplementary delivery): `pnpm pack:kernel` emits 8 `chartear-*-1.0.0.tgz` tarballs in `dist-npm/` (git-ignored; `packages/*/package.json` inside the repo still points at `.ts` entry points consumed directly by Vite/Vitest/tsx). The third-party empty project `examples/npm-consumer` installs only tarballs and completes Chart-IR validation, verification (8/8), narration and rule-based Q&A; measured output is in [docs/npm-kernel.md](./docs/npm-kernel.md) (Chinese). Browser runtime assets (OCR wasm and language packs, Tier 1 model) are still supplied by the host page; not yet published to the public npm registry.
+
 ---
 
 ## 11. Directory Structure
@@ -422,9 +459,15 @@ chartear/
 │   ├── bench-degraded.md        # Degraded benchmark report (pnpm bench:degraded, real pipeline, 60 cases)
 │   ├── bench-perspective.md     # Synthetic perspective stress report (pnpm bench:perspective, real pipeline, 30 cases)
 │   ├── a11y-walkthrough.md      # Manual screen-reader walkthrough checklist (automated coverage + 13-screen table + log, to be filled manually)
+│   ├── one-pager.md             # One-page brief (problem / approach / innovation / data / roadmap / links / caveats; Chinese)
+│   ├── perf.md                  # In-browser perf probes (generated by pnpm perf; desktop headless caveats)
+│   ├── npm-kernel.md            # 8-package tarball standalone install demo and one-line iframe embedding check
+│   ├── assets/                  # 5 UI screenshots overview/explore/ask/verify/mobile + demo.gif
+│   ├── demo/                    # Demo video draft chartear-demo-1.0.0.mp4 / .srt and README (caveats)
 │   ├── naming.md                # Naming, repository description, topics
 │   └── adr/                     # Architecture decision records (0001–0004)
-├── scripts/                     # demo-ir.ts, bench-real.ts, e2e.ts, package-offline.ts, fetch-ocr-assets.mjs, lib/, scripts README
+├── examples/                    # blank-embed.html (one-line iframe embed) + npm-consumer/ (empty project installing tarballs only)
+├── scripts/                     # demo-ir.ts, bench-real.ts, e2e.ts, package-offline.ts, pack-kernel.mjs, check-embed.ts, perf.ts, capture-assets.ts, record-demo-video.ts, fetch-ocr-assets.mjs, lib/, scripts README
 ├── .github/                     # Issue templates and CI / Deploy Pages workflows
 ├── CHANGELOG.md / THIRD-PARTY.md / SECURITY.md / CODE_OF_CONDUCT.md
 ├── CONTRIBUTING.md
@@ -439,7 +482,7 @@ Runtime performance currently has only desktop headless-browser end-to-end timin
 
 Test environment: Apple M5 Max, macOS (darwin), Node.js v22.23.4, pnpm 12.31.0; date 2026-12-28.
 
-Method: `pnpm test`, `pnpm build`, `pnpm build:single`, `pnpm package:offline`, `pnpm e2e`, `pnpm e2e:offline`, `pnpm bench:real`, `pnpm bench:degraded`, `pnpm bench:perspective`, `pnpm bench:compare`, `pnpm bench --no-write`; values read from Vite output, reports and snapshots.
+Method: `pnpm test`, `pnpm build`, `pnpm build:single`, `pnpm package:offline`, `pnpm e2e`, `pnpm e2e:offline`, `pnpm check:embed`, `pnpm pack:kernel` (plus `examples/npm-consumer` standalone install), `pnpm perf`, `pnpm bench:real`, `pnpm bench:degraded`, `pnpm bench:perspective`, `pnpm bench:compare`, `pnpm bench --no-write`; values read from Vite output, reports and snapshots.
 
 | Metric | Value | Baseline |
 | --- | --- | --- |
@@ -450,6 +493,10 @@ Method: `pnpm test`, `pnpm build`, `pnpm build:single`, `pnpm package:offline`, 
 | OCR assets | 5 files, about 9.7 MB (`chi_sim 4.0.0_fast` 1.73 MB); about 19.9 MB when manually switched to `best` | Handbook §21 “OCR model ≤ 15 MB” |
 | PWA precache | 8 entries / 233.32 KiB (OCR assets excluded from precache) | None |
 | Build time | single file ~105 ms; PWA ~0.1–0.3 s (Vite output) | None |
+| In-browser first-sentence text ready (`pnpm perf`, desktop headless, offline single file) | bar 956.5 ms, line 434.6 ms, pie 396.7 ms (click sample → overview shows the first chart-type/extreme sentence) | First sentence ≤ 3 s target (excludes system TTS start; mid-range Android not measured) |
+| Explorer key response (`pnpm perf`, keyboard path ←/→ → transcript update) | n=33 (11 per chart type after warm-up): median 0.6 ms, P90 0.9 ms, max 1.1 ms | Explorer response ≤ 150 ms (excludes Web Audio onset and vibration; touch devices not measured) |
+| Kernel tarballs (`pnpm pack:kernel`) | 8 `chartear-*-1.0.0.tgz` (about 80 KB total); the empty project `examples/npm-consumer` installs only tarballs and runs (rules 8/8, confidence 0.95) | None |
+| One-line iframe embedding (`pnpm check:embed`) | Offline bundle + `examples/blank-embed.html` served locally: sample bar chart overview appears inside the iframe (柱状图 / 共 5 根), 0 page errors, 0 unexpected external requests (1 optional Tier 1 request, blocked with silent fallback) | Automated smoke passes; not a physical device |
 | Per-case end-to-end (synthetic set, client) | median 440 ms, P90 615 ms (geometry + OCR + fuse + verify + Q&A; headless Chromium, warm OCR worker); degraded set in the same run median 803 ms / P90 1838 ms (varies with machine load; alpha.7 archive recorded 648 / 1285 ms); perspective stress set median 722 ms / P90 1660 ms | First sentence ≤ 3s target |
 | Real 300-case synthetic benchmark | classification 100.0%, structure 100.0%, median value error 0.0% / P90 0.0%, conflict recall 100.0%, false positives 0.0%, QA 100.0%; about 48 s total; 0 failing cases | All Handbook §20.2 preliminary targets met |
 | Real 60-case degraded benchmark | classification 100.0%, structure 100.0%, median value error 0.0% / P90 0.0%, recall not applicable (no injected faults), false positives 0.0%, QA 100.0%; median 803 ms / P90 1838 ms; 0 failing cases | All preliminary targets met (value P90 ≤ 8%, structure ≥ 85%, QA ≥ 90%, false positives ≤ 10%) |
@@ -458,7 +505,7 @@ Method: `pnpm test`, `pnpm build`, `pnpm build:single`, `pnpm package:offline`, 
 | Browser E2E | `pnpm e2e` and `pnpm e2e:offline` pass: three sample charts, rule-based Q&A, verification; accessible names on all interactive controls; tab arrow keys with focus movement; explorer arrow-key narration and Space pinning; persistent screen-reader live region readable; 390×844 narrow-viewport simulation (not a physical device) with no horizontal overflow and ≥44px primary buttons; 0 unexpected external requests, 0 page errors | In CI |
 | Offline recomputation | `pnpm bench --dataset packages/bench/datasets/synthetic-300 --no-write`, `--dataset packages/bench/datasets/degraded-60 --no-write` and `--dataset packages/bench/datasets/perspective-30 --no-write` reproduce the metrics above | None |
 
-Bottleneck analysis: the 238.54 kB single-file artifact and 231.06 kB PWA first-screen JS are well under the 500 kB budget; the main runtime cost is the first OCR worker, WASM and two language packs (about 9.7 MB, cached by the browser afterwards), plus one extra tick-strip region pass, per-position tick re-crops when ticks look suspicious, and multi-candidate label re-checks on degraded images (same-run degraded median 803 ms / P90 1838 ms, still below the 3 s target). The degraded set passes 60/60; the synthetic perspective stress set fails 20/30 (no perspective rectification, no real-photo samples yet); no fresh real-WebGPU Tier 1 output this round; bundle and model-loading budgets are tracked in [Handbook §21](./docs/handbook.md).
+Bottleneck analysis: the 238.54 kB single-file artifact and 231.06 kB PWA first-screen JS are well under the 500 kB budget; the main runtime cost is the first OCR worker, WASM and two language packs (about 9.7 MB, cached by the browser afterwards), plus one extra tick-strip region pass, per-position tick re-crops when ticks look suspicious, and multi-candidate label re-checks on degraded images (same-run degraded median 803 ms / P90 1838 ms, still below the 3 s target). The degraded set passes 60/60; the synthetic perspective stress set fails 20/30 (no perspective rectification, no real-photo samples yet); no fresh real-WebGPU Tier 1 output this round; desktop headless first-sentence text ready measured 397–957 ms (highest 956.5 ms for bar charts, including first-time OCR asset init), under the 3 s target but excluding TTS start and mid-range Android scaling; explorer key→transcript update median 0.6 ms / P90 0.9 ms (33 samples), far under the 150 ms target but excluding Web Audio onset and real touch feel (`docs/perf.md`); bundle and model-loading budgets are tracked in [Handbook §21](./docs/handbook.md).
 
 ---
 
@@ -528,6 +575,8 @@ Chinese UI and speech only; only bar, line and pie charts are supported (other c
 | Full screen-reader acceptance (VoiceOver / TalkBack) | Automation covers accessible names, keyboard paths, the live region and narrow-viewport simulation; manual checklist in `docs/a11y-walkthrough.md`, not manually walked through yet | Needs manual walkthrough on iPhone / Android and filling the table |
 | Three-device E2E (Safari/Firefox/mobile) | Currently headless Chromium E2E for the PWA and offline bundle only, in CI | Not scheduled |
 | More fault types (dual axis, stacked, occlusion) and the degraded set | Synthetic set covers four injected fault types; degraded set 0/60 failing, false positives 0.0% | Not scheduled (remaining degraded failures cleared) |
+| Publishing the kernel to the public npm registry and the `<chart-reader>` embed component | The 8 `@chartear/*` packages are packed into tarballs and verified by the empty project `examples/npm-consumer` (`docs/npm-kernel.md`); the blank-HTML one-line iframe embed passes `pnpm check:embed` (`examples/blank-embed.html`); **not published to the public npm registry** (needs npm credentials); a styleable `<chart-reader>` Web Component is not implemented | `npm publish dist-npm/*.tgz` once npm credentials exist; embed component scheduled as needed |
+| Live-action demo video (2′30″) | `docs/demo/chartear-demo-1.0.0.mp4` exists (~1′37″, headless scripted frames + system-synthesized narration, a **draft**); missing real finger close-ups, real screen-reader footage, real narration audio and airplane-mode capture; subtitles are an external `.srt`, not burned in | Post-1.0 (no version bump) |
 
 ---
 
@@ -552,7 +601,9 @@ Version changes follow semantic versioning and the Keep a Changelog structure; f
 | Verification-driven targeted re-checks (tick-strip region re-check, multi-candidate label re-crops, label-precision adoption in fusion), verification rule polish (point_count vs x-axis ticks, log-axis criterion), degraded 13→4 failures, false positives 15.0%→1.7%, P90 5.6%→0.0% | Done | 1.0.0-alpha.6 |
 | Remaining 4 degraded failures cleared (y-axis tick-model rebuilding, pie-legend single-character/Latin completion), dual-axis/stacked detection with explicit verification down-weighting, with/without-verification ablation, `docs/bench/` release archive | Done | 1.0.0-alpha.7 |
 | Tier 1 prompt and output parser rewrite (SmolVLM single-line JSON example + tolerant parsing, 22 files / 133 tests), persistent screen-reader live region with keyboard/narrow-viewport automation, 30-case synthetic perspective stress baseline, release archive `docs/bench/v1.0.0.md` | Done (real-WebGPU re-test blocked by mirror rate limit; manual screen-reader walkthrough not done) | 1.0.0 |
+| 1.0.0 supplementary delivery: 8-package kernel tarball standalone demo, blank-HTML one-line iframe embed smoke, in-browser perf probes `docs/perf.md`, one-pager, 5 UI screenshots + `demo.gif`, ~1′37″ scripted demo video draft, tag `v1.0.0` | Done (npm registry publication and GitHub Release upload need credentials; video is a draft, not live-action) | 1.0.0 |
 | Real phone-photo samples, perspective rectification, manual screen-reader acceptance (VoiceOver / TalkBack), three-device E2E | Not done (needs real devices/samples) | Post-1.0 (no version bump) |
+| Public npm registry release, GitHub Release asset upload, `<chart-reader>` embed component, live-action demo video | Not done (tarball and one-line iframe verified; publishing needs credentials) | Post-1.0 (no version bump) |
 
 ---
 
@@ -584,6 +635,10 @@ This project uses third-party components; a summary of their licenses and copyri
 ## Documents
 
 - [Project overview `PROJECT.md`](./PROJECT.md) — problem, approach, stack, current state, key files, verification (self-check) status and next validation steps (Chinese)
+- [One-pager `docs/one-pager.md`](./docs/one-pager.md) — problem / approach / innovation / data / roadmap / links / caveats on one page (Chinese)
+- [Perf probes `docs/perf.md`](./docs/perf.md) — in-browser first-sentence readiness and explorer key response (desktop headless Chromium; generated by `pnpm perf`)
+- [Kernel packages and embedding `docs/npm-kernel.md`](./docs/npm-kernel.md) — 8-package tarball standalone install demo and one-line iframe embed verification
+- [Demo assets `docs/assets/`](./docs/assets/) and [demo video draft `docs/demo/`](./docs/demo/README.md) — 5 UI screenshots, 10 s `demo.gif`, ~1′37″ scripted recording + synthesized narration (not live-action; caveats in the README)
 - [Weekly progress `docs/weekly/`](./docs/weekly/) — weekly notes on what was done, blockers, self-check status and next steps (Chinese)
 - [Handbook `docs/handbook.md`](./docs/handbook.md) — product definition, interaction spec, Chart-IR, three-path extraction, verification rules, evaluation system, schedule, and team roles (single master document, Chinese)
 - [Naming and metadata `docs/naming.md`](./docs/naming.md) — repository name, description, topics, and version policy (Chinese)

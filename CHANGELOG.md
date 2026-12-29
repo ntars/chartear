@@ -46,6 +46,18 @@
 - **门禁**：`format:check`、`lint`、`typecheck`、`test`、`build`、`build:single`、`package:offline`、`e2e`、`e2e:offline`、`bench --no-write`（含三份快照离线复算）全部通过。
 - **未验证（需用户配合）**：真实手机翻拍/透视样本采集、iPhone VoiceOver / Android TalkBack 人工走查（按 `docs/a11y-walkthrough.md` 填表）、三设备真机 E2E。
 
+### 1.0.0 补充交付（2026-12-29，版本仍固定 `1.0.0`）
+
+对应手册 §4.2 第 8 条与 §24.2 初赛清单；标签 `v1.0.0` 已推送（2026-12-28）。
+
+- **内核 8 包打包** `scripts/pack-kernel.mjs`（`pnpm pack:kernel`）：按 `ir` 优先排序，用 `tsc -p` 暂存 tsconfig 把每个 `@chartear/*` 包编成 ESM `dist/*.js + *.d.ts`（`types:["node"]`；`paths` 把 workspace 依赖映射到已编译的 `dist/index.d.ts` 以避免 `TS6059`；`addJsExtensions` 给相对导入补 `.js`）；暂存 `package.json` 改写 `main/types/exports` 到 `dist`、`workspace:*` → `1.0.0`，`npm pack --pack-destination dist-npm` 产出 8 个 `chartear-*-1.0.0.tgz`（约 80 KB 合计）；仓库内 `packages/*/package.json` 的 `.ts` 入口保持不变。`dist-npm/` 已 gitignore。
+- **第三方独立安装 demo** `examples/npm-consumer/`：不含任何仓库源码引用，`package.json` 仅依赖 `dist-npm/` 的 `chartear-{ir,verify,narrate}-1.0.0.tgz`；`demo.mjs` 只用 npm 包完成 Chart-IR 构造 → `ChartIRSchema`/`checkInvariants` 校验 → `verify(ir)` → `overview/answer/presetQuestions` 播报与问答。实测输出：`图型 bar · 标题 2024 年季度销售额`、`状态 pass · 置信度 0.95`、`规则通过 8 / 8`、概览与问答文本正确。
+- **一行 iframe 嵌入** `examples/blank-embed.html`（全文一行 `<iframe>`）+ `scripts/check-embed.ts`（`pnpm check:embed`）：把 `apps/web/dist-offline/` 离线包与 `blank.html` 放进临时目录本地托管，无头 Chromium 经 `frameLocator("iframe")` 点示例柱状图并断言概览含「柱状图」「共 5 根」；外网拦截按 `scripts/e2e.ts` 同款规则把可选 Tier 1 域只记数，实测「页面异常 0，非预期外网请求 0，可选 Tier 1 请求 1（已拦截，静默回退）」。
+- **浏览器性能打点** `scripts/perf.ts`（`pnpm perf` → `docs/perf.md`）：打开 `apps/web/dist-offline/chartear.html`，MutationObserver 观测 `#overview-panel .summary` 得到首句文本就绪时间；探索在画布上派发 `keydown`（ArrowRight 预热一步后 ←/→ 交替 12 次）观测 `#explore-panel .transcript` 变化。实测（Apple M5 Max、无头 Chromium、桌面口径）：首句文本就绪 柱 956.5 / 折线 434.6 / 饼 396.7 ms；探索按键响应 n=33 中位 0.6 ms / P90 0.9 ms / 最大 1.1 ms。口径声明：不含系统 TTS 起播、Web Audio 起音与振动，不是中端 Android 真机。
+- **交付文档与素材**：`docs/one-pager.md`（1 页说明：问题/方案/创新/数据/路线/链接/未验证声明）；`docs/npm-kernel.md`（8 包表、打包方式、独立安装 demo 输出、一行嵌入与未做部分）；`scripts/capture-assets.ts`（`pnpm assets`）生成 `docs/assets/{overview,explore,ask,verify,mobile}.png` 与 10 秒 `docs/assets/demo.gif`（840 宽、8 fps、160 色、约 284 KB；ffmpeg 需 `DYLD_LIBRARY_PATH` 兜底 `/opt/homebrew/Cellar/x265/4.3/lib` 以避开本机 x265 动态库版本错配）；`scripts/record-demo-video.ts`（`pnpm video`）用 CDP `Page.startScreencast` 抓帧 + `say -v Tingting` 合成 7 段中文旁白 + ffmpeg 合成 `docs/demo/chartear-demo-1.0.0.mp4`（1280×720 H.264 + AAC，约 1′37″ / 96.5 s，1.8 MB）与外挂 `chartear-demo-1.0.0.srt`，`docs/demo/README.md` 写明口径：桌面无头脚本截帧、非真机实拍、无真人手指特写与真实读屏画面、旁白为合成语音、无真实播报音频、是手册 §24.3 2′30″ 的底稿。坏图段用示例柱状图改标签（2021 标签 26→63）演示核验「图上标注是 63，按坐标轴量出来是 26，更相信坐标轴……该点置信度已减半」。
+- **根 `package.json` 脚本**：新增 `pack:kernel`、`check:embed`、`perf`、`assets`、`video`；`.gitignore` 增加 `build/`、`dist-npm/`、`examples/npm-consumer/node_modules/`、`examples/npm-consumer/package-lock.json`。文档同步：`README.md`/`README.en.md`（徽章 `status-1.0.0`、顶部 `demo.gif`、补充交付段、8.5/8.6 节、§10/§11/§12/§15/§17）、`PROJECT.md`、`docs/handbook.md` v0.9（§1.2、§4.2 第 8 条与指标 2/3/6 现状、§9.4、§17、§21、§24.2、附录 D）、`docs/weekly/2026-12-28.md` 与 `docs/weekly/README.md`、`scripts/README.md`。
+- **未完成/需凭据或真人**：公共 npm registry 发布（需 npm 账号）、GitHub Release 资产上传（`gh` 未登录；标签已推）、`<chart-reader>` Web Component、中端 Android 真机性能打点、真人实拍版 2′30″ Demo 视频，以及既有的真实手机翻拍/透视校正、VoiceOver / TalkBack 人工走查、三设备真机、真实视障用户测试、Tier 1 真实 WebGPU 复测。
+
 ## [1.0.0-alpha.7] - 2026-12-28
 
 正式开发第二轮：**降质集剩余失败清零 + 双轴/堆叠明示与降权 + 对照实验与版本归档**。降质集未通过 4/60 → 0/60、误报 1.7% → 0.0%、问答 98.3% → 100%；合成集保持 300/300 通过、冲突召回 100%、误报 0%；新增手册 §20.3 对照实验（有核验层 0 例未通过 vs 无核验层 64 例），并建立 `docs/bench/` 版本归档。
