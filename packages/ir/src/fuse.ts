@@ -22,6 +22,8 @@ export interface FuseGeo {
   plotBox: FuseBox | null;
   /** 柱身上方紧贴另一段同宽实心块（堆叠柱）：当前只读到最底一段。 */
   stacked?: boolean;
+  /** 横向条形图（条从左侧基线向右或从右侧基线向左伸出）。 */
+  horizontal?: boolean;
 }
 
 export interface FuseOcrItem {
@@ -258,10 +260,27 @@ interface Calibration {
 
 /** 从 y 刻度文字拟合标定（像素为图像像素 y，输出 tick pixel 归一化）。 */
 function calibrateY(tickItems: FuseOcrItem[], imageHeight: number): Calibration | null {
-  // 刻度标签右对齐：按右边缘聚类，取成员最多的一列，剔除轴标题等离群文字
+  return calibrateAxis(tickItems, "y", imageHeight);
+}
+
+/** 从 x 刻度文字拟合标定（横向条形图：像素为图像像素 x，输出 tick pixel 按图宽归一化）。 */
+function calibrateX(tickItems: FuseOcrItem[], imageWidth: number): Calibration | null {
+  return calibrateAxis(tickItems, "x", imageWidth);
+}
+
+function calibrateAxis(
+  tickItems: FuseOcrItem[],
+  axis: "x" | "y",
+  imageSize: number,
+): Calibration | null {
+  // 刻度标签成列/成行对齐：y 轴按右边缘聚类（取成员最多的一列），x 轴按纵向中心聚成一行；
+  // 剔除轴标题等离群文字。
   const clusters = new Map<number, FuseOcrItem[]>();
   for (const item of tickItems) {
-    const key = Math.round((item.bbox.x + item.bbox.width) / 12);
+    const key =
+      axis === "y"
+        ? Math.round((item.bbox.x + item.bbox.width) / 12)
+        : Math.round((item.bbox.y + item.bbox.height / 2) / 8);
     const list = clusters.get(key) ?? [];
     list.push(item);
     clusters.set(key, list);
@@ -280,7 +299,8 @@ function calibrateY(tickItems: FuseOcrItem[], imageHeight: number): Calibration 
   const unique = [...seen.values()].sort((a, b) => (a.value as number) - (b.value as number));
   if (unique.length < 2) return null;
 
-  const pixelOf = (item: FuseOcrItem) => item.bbox.y + item.bbox.height / 2;
+  const pixelOf = (item: FuseOcrItem) =>
+    axis === "y" ? item.bbox.y + item.bbox.height / 2 : item.bbox.x + item.bbox.width / 2;
   const valueOf = (item: FuseOcrItem) => item.value as number;
   let fitItems = unique;
   let reg = fitAxis(fitItems.map((item) => ({ pixel: pixelOf(item), value: valueOf(item) })));
@@ -382,16 +402,16 @@ function calibrateY(tickItems: FuseOcrItem[], imageHeight: number): Calibration 
     .slice(1)
     .map((t, i) => Math.abs((t.value as number) - (fitItems[i]?.value as number)));
   const ticks: Tick[] = [];
-  let prevPixel = Infinity;
+  // 数值升序时 y 必须递减（y 向下）、x 必须递增（x 向右）；再兜一层单调过滤，保证 IR 不变量成立
+  let prevPixel = axis === "y" ? Infinity : -Infinity;
   for (const item of fitItems) {
-    const pixel = item.bbox.y + item.bbox.height / 2;
-    // 数值升序时 y 必须递减（y 向下）；再兜一层单调过滤，保证 IR 不变量成立
-    if (!(pixel < prevPixel)) continue;
+    const pixel = pixelOf(item);
+    if (axis === "y" ? !(pixel < prevPixel) : !(pixel > prevPixel)) continue;
     prevPixel = pixel;
     ticks.push({
       value: item.value as number,
       label: item.text,
-      pixel: Math.min(1, Math.max(0, pixel / imageHeight)),
+      pixel: Math.min(1, Math.max(0, pixel / imageSize)),
     });
   }
   if (ticks.length < 2) return null;
@@ -447,6 +467,7 @@ function detectRightAxisColumn(
  * 约定：bars 使用图像像素坐标；输出 IR 的 pixel 统一归一化到 0..1。
  */
 export function fuseBarChart(input: FuseBarInput): ChartIR {
+  if (input.geo.horizontal) return fuseHorizontalBarChart(input);
   const { geo, ocr } = input;
   const { imageWidth, imageHeight } = geo;
   if (imageWidth <= 0 || imageHeight <= 0) throw new Error("fuseBarChart: 图像尺寸无效");
@@ -645,6 +666,200 @@ export function fuseBarChart(input: FuseBarInput): ChartIR {
   if (geo.stacked) unsupported.push("stacked");
   if (rightAxis) unsupported.push("dual-axis");
   if (unsupported.length > 0) result.unsupported = unsupported;
+  if (title) result.title = title;
+  return result;
+}
+
+/**
+ * 横向条形图融合：条沿 x 伸展（从左基线向右，或从右基线向左/双向），
+ * 数值刻度在条区下方（按 x 像素标定），类目标签在条左侧，数据标签在条内或条端外侧。
+ * IR 沿用「yAxis = 数值轴、xAxis = 类目轴」：数值轴 ticks 的 pixel 按图宽归一化（沿数值方向）。
+ */
+export function fuseHorizontalBarChart(input: FuseBarInput): ChartIR {
+  const { geo, ocr } = input;
+  const { imageWidth, imageHeight } = geo;
+  if (imageWidth <= 0 || imageHeight <= 0) throw new Error("fuseHorizontalBarChart: 图像尺寸无效");
+  const bars = [...geo.bars].sort((a, b) => a.yTop - b.yTop);
+  if (bars.length < 2) throw new Error("fuseHorizontalBarChart: 至少需要 2 根条");
+  const usable = ocr.filter((item) => item.confidence >= MIN_OCR_CONF);
+
+  const plotLeft = Math.min(...bars.map((b) => b.x0));
+  const plotRight = Math.max(...bars.map((b) => b.x1));
+  const topMost = Math.min(...bars.map((b) => b.yTop));
+  const bottomMost = Math.max(...bars.map((b) => b.yBottom));
+
+  // 基线：条的 x0/x1 中覆盖条数最多的一列（容差 6px）；离基线近的一端为起点
+  let baseline = plotLeft;
+  let bestCount = 0;
+  for (const b of bars) {
+    for (const edge of [b.x0, b.x1]) {
+      const count = bars.filter(
+        (x) => Math.abs(x.x0 - edge) <= 6 || Math.abs(x.x1 - edge) <= 6,
+      ).length;
+      if (count > bestCount) {
+        bestCount = count;
+        baseline = edge;
+      }
+    }
+  }
+  const rightward = bars.map((b) => Math.abs(b.x0 - baseline) <= Math.abs(b.x1 - baseline));
+
+  // 数值轴刻度：条区下方一排数字
+  const tickItems = usable.filter((item) => {
+    if (item.value === null) return false;
+    const cx = item.bbox.x + item.bbox.width / 2;
+    const cy = item.bbox.y + item.bbox.height / 2;
+    return cy > bottomMost - 4 && cy < bottomMost + 70 && cx > plotLeft - 30 && cx < plotRight + 60;
+  });
+  const calibrated = calibrateX(tickItems, imageWidth);
+  const labelItems = usable.filter((item) => item.value !== null);
+
+  const points: PointIR[] = bars.map((bar, index) => {
+    const right = rightward[index]!;
+    const barCy = (bar.yTop + bar.yBottom) / 2;
+    const thickness = bar.yBottom - bar.yTop;
+    const end = right ? bar.x1 : bar.x0;
+    const flags: string[] = [];
+
+    // 类目标签：条左侧、与该条纵向对齐的最近文字
+    let catLabel: string | undefined;
+    let bestCatDist = Infinity;
+    for (const item of usable) {
+      const icx = item.bbox.x + item.bbox.width / 2;
+      const icy = item.bbox.y + item.bbox.height / 2;
+      if (icx >= plotLeft - 2) continue;
+      if (Math.abs(icy - barCy) > Math.max(8, thickness * 0.9)) continue;
+      const dx = plotLeft - icx;
+      if (dx < bestCatDist) {
+        bestCatDist = dx;
+        catLabel = cleanLabelText(item.text);
+      }
+    }
+
+    // 数据标签：条内或条端外侧附近、与条纵向对齐的数字
+    let label: FuseOcrItem | null = null;
+    let bestScore = Infinity;
+    const band = Math.max(6, thickness * 0.7);
+    for (const item of labelItems) {
+      const icx = item.bbox.x + item.bbox.width / 2;
+      const icy = item.bbox.y + item.bbox.height / 2;
+      if (Math.abs(icy - barCy) > band) continue;
+      const lo = right ? bar.x0 - 12 : bar.x0 - 48;
+      const hi = right ? bar.x1 + 48 : bar.x1 + 12;
+      if (icx < lo || icx > hi) continue;
+      const score = Math.abs(icy - barCy) * 2 + Math.abs(icx - end);
+      if (score < bestScore) {
+        bestScore = score;
+        label = item;
+      }
+    }
+
+    let value: number | null = null;
+    let source: PointIR["source"] = "geometry";
+    let confidence = 0.5;
+    if (calibrated) {
+      const geoValue = roundToStep(applyCalibration(calibrated.reg, end), calibrated.step);
+      value = geoValue;
+      source = "geometry";
+      confidence = 0.85;
+      if (label && label.value !== null) {
+        const diff = Math.abs(geoValue - label.value);
+        const rel = diff / Math.max(Math.abs(label.value), Math.abs(geoValue), 1e-6);
+        if (diff <= labelPrecisionUnit(label.text) + 1e-9 || rel <= 0.02) {
+          value = label.value;
+          source = "fused";
+          confidence = Math.min(CONFIDENCE_MAX, 0.85 + 0.1);
+        } else if (rel <= 0.05) {
+          flags.push("label_soft");
+          confidence = Math.min(CONFIDENCE_MAX, 0.68);
+        } else {
+          flags.push("label_mismatch");
+          confidence = 0.425;
+        }
+      }
+    } else {
+      flags.push("no_calibration");
+      if (label && label.value !== null) {
+        value = label.value;
+        source = "ocr";
+        confidence = Math.min(0.45, 0.8 * label.confidence);
+      } else {
+        value = null;
+        source = "geometry";
+        confidence = 0.3;
+      }
+    }
+
+    const point: PointIR = {
+      index,
+      value,
+      pixel: {
+        x: Math.min(1, Math.max(0, end / imageWidth)),
+        y: Math.min(1, Math.max(0, barCy / imageHeight)),
+      },
+      source,
+      confidence,
+    };
+    if (catLabel) point.label = catLabel;
+    if (label) point.valueText = label.text;
+    if (flags.length) point.flags = flags;
+    return point;
+  });
+
+  const { title, unit } = extractTitle(
+    ocr.filter((item) => item.confidence >= 0.05),
+    topMost - 8,
+    imageWidth,
+    0,
+  );
+  let valueAxis: AxisIR;
+  if (calibrated) {
+    valueAxis = {
+      kind: calibrated.reg.log ? "log" : "linear",
+      ticks: calibrated.ticks,
+      calibrated: true,
+      calibSource: "ticks",
+    };
+  } else {
+    valueAxis = { kind: "linear", ticks: [], calibrated: false };
+  }
+  if (unit) valueAxis.unit = { text: unit, source: "ocr", confidence: 0.85 };
+
+  const catLabels = points.map((p) => p.label);
+  fillYearLabels(catLabels);
+  points.forEach((p, i) => {
+    const label = catLabels[i];
+    if (label) p.label = label;
+  });
+  const allYears = points.map((p) => (p.label ? isYearLabel(p.label) : null));
+  const isTime = allYears.every((y) => y !== null);
+  const categoryTicks: Tick[] = points.map((p, i) => ({
+    value: i,
+    label: p.label ?? String(i + 1),
+    pixel: p.pixel.y,
+  }));
+  const categoryAxis: AxisIR = {
+    kind: isTime ? "time" : "category",
+    ticks: categoryTicks,
+    calibrated: points.every((p) => Boolean(p.label)),
+  };
+
+  const result: ChartIR = {
+    version: CHART_IR_VERSION,
+    id: input.id ?? `chart-${input.imageHash.slice(0, 8)}`,
+    source: { imageHash: input.imageHash, width: imageWidth, height: imageHeight },
+    chartType: "bar",
+    typeConfidence: 0.9,
+    xAxis: categoryAxis,
+    yAxis: valueAxis,
+    series: [{ id: "s1", kind: "bar", points }],
+    verification: {
+      status: "pass",
+      checks: [],
+      conflicts: [],
+      overallConfidence: points.reduce((m, p) => Math.min(m, p.confidence), 1),
+    },
+  };
   if (title) result.title = title;
   return result;
 }

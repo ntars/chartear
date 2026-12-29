@@ -215,3 +215,76 @@ describe("@chartear/ir 双轴检测与堆叠标注", () => {
     expect(ir.unsupported).toEqual(["stacked"]);
   });
 });
+
+describe("@chartear/ir fuseBarChart 横向条形图", () => {
+  it("x 轴刻度标定 + 条端标签一致 → fused；标签冲突 → label_mismatch；类目标签取条左侧", () => {
+    const ir = fuseBarChart({
+      imageHash: "sha256:hbar",
+      geo: {
+        imageWidth: 400,
+        imageHeight: 300,
+        plotBox: null,
+        horizontal: true,
+        bars: [
+          { x0: 60, x1: 160, yTop: 40, yBottom: 60 },
+          { x0: 60, x1: 210, yTop: 90, yBottom: 110 },
+          { x0: 60, x1: 110, yTop: 140, yBottom: 160 },
+        ],
+      },
+      ocr: [
+        ocrItem("0", 0, 60, 190),
+        ocrItem("50", 50, 160, 190),
+        ocrItem("100", 100, 260, 190),
+        ocrItem("50", 50, 170, 50),
+        ocrItem("70", 70, 220, 100),
+        ocrItem("A", null, 30, 50),
+        ocrItem("B", null, 30, 100),
+        ocrItem("C", null, 30, 150),
+      ],
+    });
+    expect(ir.chartType).toBe("bar");
+    expect(ir.yAxis?.calibrated).toBe(true);
+    expect(ir.yAxis?.ticks).toHaveLength(3);
+    const points = ir.series[0]!.points;
+    expect(points).toHaveLength(3);
+    expect(points[0]!.label).toBe("A");
+    expect(points[0]!.value).toBe(50);
+    expect(points[0]!.source).toBe("fused");
+    expect(points[1]!.label).toBe("B");
+    expect(points[1]!.value).toBe(75);
+    expect(points[1]!.flags).toContain("label_mismatch");
+    expect(points[2]!.label).toBe("C");
+    expect(points[2]!.value).toBe(25);
+    expect(points[2]!.source).toBe("geometry");
+  });
+
+  it("负值条从右基线向左伸出：按左端像素读出负值并与标签融合", () => {
+    const ir = fuseBarChart({
+      imageHash: "sha256:hbar-neg",
+      geo: {
+        imageWidth: 400,
+        imageHeight: 300,
+        plotBox: null,
+        horizontal: true,
+        bars: [
+          { x0: 100, x1: 200, yTop: 60, yBottom: 80 },
+          { x0: 200, x1: 300, yTop: 110, yBottom: 130 },
+        ],
+      },
+      ocr: [
+        ocrItem("-50", -50, 100, 180),
+        ocrItem("0", 0, 200, 180),
+        ocrItem("50", 50, 300, 180),
+        ocrItem("-50", -50, 90, 70),
+        ocrItem("50", 50, 310, 120),
+      ],
+    });
+    expect(ir.chartType).toBe("bar");
+    const points = ir.series[0]!.points;
+    expect(points).toHaveLength(2);
+    expect(points[0]!.value).toBe(-50);
+    expect(points[0]!.source).toBe("fused");
+    expect(points[1]!.value).toBe(50);
+    expect(points[1]!.source).toBe("fused");
+  });
+});

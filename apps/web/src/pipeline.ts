@@ -190,6 +190,7 @@ async function analyzeBitmap(bitmap: ImageBitmap, options: AnalyzeOptions): Prom
           bars: geo.bars,
           plotBox: geo.plotBox,
           ...(geo.stacked ? { stacked: true } : {}),
+          ...(geo.horizontal ? { horizontal: true } : {}),
         },
         ocr: observed,
       });

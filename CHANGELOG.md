@@ -4,6 +4,27 @@
 
 ## [Unreleased]
 
+### 1.0.0 几何层第三轮：横向条形图检出与融合（2026-12-29，版本仍固定 `1.0.0`）
+
+### Changed
+
+- **横向条形图几何**（`packages/extract-geo/src/index.ts`）：新增 `pickHorizontalBars`，只在竖向 `pickBars`（饱和度/深色两路）都失败后调用——条为宽扁实心块（宽 ≥ 2×厚、`cw ≥ 16`、`ch ≥ 3`、填充率 ≥0.72/0.55 两轮取成员更多者），按 `x0`/`x1` 共享基线（容差 8px）聚类，要求厚度 `max/min ≤ 2.4/2.2`、逐行不重叠、最长条 ≥ `max(40, 0.15×图宽)` 且中位条 ≥ `0.08×图宽`、长度 `max/min ≥ 1.2`（排除图例短线与文字碎片）；`GeoResult` 新增 `horizontal?: boolean`，经 `apps/web/src/pipeline.ts` 透传。
+- **横向条形图融合**（`packages/ir/src/fuse.ts`）：新增 `fuseHorizontalBarChart`（`fuseBarChart` 遇 `geo.horizontal` 分派）——按条 `x0/x1` 覆盖最多的一列定基线，离基线近的一端为起点（双向负值条从右基线向左、正值向右）；数值刻度取条区下方一排数字，`calibrateY` 重构为通用 `calibrateAxis` 并新增 `calibrateX`（按行聚类、像素随数值递增、按图宽归一化）；负值条按左端像素、正值按右端像素读值并与条内/条端 ±48px 标签融合（一致 fused、2%–5% `label_soft`、>5% `label_mismatch`）；类目标签取条左侧纵向对齐的最近文字；IR 仍保持 `yAxis` = 数值轴（ticks pixel 沿 x 归一化）、`xAxis` = 类目轴（ticks = 各条，核验 `point_count` 通过）。
+- **新增 4 条单测**：`packages/extract-geo/test/geo-shapes.test.ts` 2 条（同基线向右横向条、双向负值/正值共享基线）；`packages/ir/test/fuse.test.ts` 2 条（横向 x 轴标定 + 条端标签 fused/mismatch + 类目标签；负值条从右基线向左读出负值并融合）。
+- 文档同步：`docs/bench-chartarena.md`（重跑刷新）、`README.md`、`README.en.md`、`PROJECT.md`、`docs/handbook.md`（v0.16：§1.2、§13.1、§17、§20、附录 D）、`docs/one-pager.md`、`docs/weekly/2026-12-28.md`。
+
+### Verified
+
+- **ChartArena 72 张复跑**（`pnpm bench:chartarena`）：管线成功产出 IR 94.4%（前 93.1%）、图型分类准确率 87.5%（前 83.3%）、核验 pass 13 / warn 34 / fail 21 / 无 4（前 12 / 35 / 20 / 5）、宽松数值召回 micro 14.3% / macro 18.4%（前 13.3% / 16.3%）、带金标数值的 pass 例 8/13 预测值全部命中、中位 1441 ms / P90 4128 ms；图型准确率 bar 20/24（83.3%）、line 22/24（91.7%）、pie 21/24（87.5%）。
+  - 横向条：`bar-扫描印刷-20d51c4a`（黑底双向负值条）核验 pass、6/6 数值命中；`bar-随拍印刷-13c33cb5`（双系列横条）检出 7 条、分类正确，但 OCR 把标签 13 读成 43、11 读成 44 且低饱和条右端被截断，核验如实报 `value_mismatch` fail（4/8 命中）；`bar-随拍手绘-273164b9` 由误判 line 改判 bar（5 条、无刻度标定 warn）。
+- **不回归**：合成 300 例分类/结构/冲突召回/问答 100%、误报 0%、0 例未通过；降质 60 例与透视 30 例均 100%、0 例未通过、误报 0（`--no-write` 对照）。
+- 门禁：`format:check`、`lint`、`typecheck`、`test`（24 文件 151 条）、`build` 通过。
+
+### Known limitations
+
+- 横向条图暂只读单系列（双系列按条逐个读出，不分组命名）；堆叠横条未识别；`13c33cb5` 低饱和条右端被截断时读数偏小，核验会如实报冲突。
+- 前轮遗留仍在：深蓝背景印刷柱（`07158db1`）与带装饰花边/满页彩铅手绘柱（`0ead6c9c` / `2181436b` / `041ec995`）仍判 line；灰阶饼 2 例仍无结果（`2600b276` 径向分界峰值不足、`28206fed` 与页面背景粘连），整页铅笔手绘饼（`2b7ea3be`）仍判 line；2 例手绘折线（`03f4256c` / `1eac107b`）仍无结果；外部集核验 `pass` 仍偏宽松。
+
 ### 1.0.0 几何层第二轮：彩铅/灰阶饼图与深色网格折线（2026-12-29，版本仍固定 `1.0.0`）
 
 ### Changed

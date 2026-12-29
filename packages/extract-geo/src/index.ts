@@ -52,6 +52,8 @@ export interface GeoResult {
   pie?: GeoPie;
   /** 柱状图：柱身上方紧贴另一段同宽实心块（堆叠柱），仅读到最底一段。 */
   stacked?: boolean;
+  /** 柱状图：横向条形图（条从左侧基线向右或从右侧基线向左伸出）。 */
+  horizontal?: boolean;
 }
 
 interface Component {
@@ -199,6 +201,76 @@ function pickBars(
     };
   }
   return { bars: [], stacked: false };
+}
+
+/**
+ * 横向条形图：条是宽扁实心块（宽 ≥ 2×厚），所有条共享一条竖直基线（向右伸出用左边缘、
+ * 向左伸出用右边缘对齐），逐行上下分离、厚度一致、长度有差异。
+ * 只在竖向柱检测失败后调用，避免抢占正常柱状图。
+ */
+function pickHorizontalBars(comps: Component[], width: number, height: number): GeoBar[] {
+  let found: GeoBar[] = [];
+  for (const minFill of [0.72, 0.55]) {
+    const relaxed = minFill < 0.72;
+    const solids = comps.filter((c) => {
+      const cw = c.x1 - c.x0 + 1;
+      const ch = c.y1 - c.y0 + 1;
+      if (cw < 16 || ch < 3 || c.area < 40) return false;
+      if (c.area / (cw * ch) < minFill) return false;
+      if (c.x0 <= 0 || c.y0 <= 0 || c.x1 >= width - 1 || c.y1 >= height - 1) return false;
+      return cw >= ch * 2;
+    });
+    if (solids.length < 2) continue;
+
+    // 基线聚类：条的 x0 或 x1 落在同一条竖直线上（容差 8px），取成员最多的一条基线
+    const anchors = new Map<number, Component[]>();
+    for (const c of solids) {
+      for (const edge of [c.x0, c.x1]) {
+        const key = Math.round(edge / 4) * 4;
+        for (const k of [key - 4, key, key + 4]) {
+          const list = anchors.get(k) ?? [];
+          if (!list.includes(c)) list.push(c);
+          anchors.set(k, list);
+        }
+      }
+    }
+    let best: Component[] = [];
+    let bestSpread = -1;
+    for (const k of anchors.keys()) {
+      const members = solids.filter((c) => Math.abs(c.x0 - k) <= 8 || Math.abs(c.x1 - k) <= 8);
+      const ys = members.map((c) => c.y0);
+      const spread = ys.length ? Math.max(...ys) - Math.min(...ys) : 0;
+      if (members.length > best.length || (members.length === best.length && spread > bestSpread)) {
+        best = members;
+        bestSpread = spread;
+      }
+    }
+    if (best.length < 2) continue;
+    const list = [...best].sort((a, b) => a.y0 - b.y0);
+    const hs = list.map((c) => c.y1 - c.y0 + 1);
+    const ws = list.map((c) => c.x1 - c.x0 + 1);
+    // 横向条：厚度（行高）一致才成簇；长度本来就随数值变化，不约束
+    if (Math.max(...hs) / Math.min(...hs) > (relaxed ? 2.2 : 2.4)) continue;
+    // 条必须逐行分离（不重叠），且整体纵向铺开
+    let overlap = false;
+    for (let i = 1; i < list.length; i += 1) {
+      if (list[i]!.y0 <= list[i - 1]!.y1) overlap = true;
+    }
+    if (overlap) continue;
+    if (list[list.length - 1]!.y1 - list[0]!.y0 < Math.max(24, height * 0.15)) continue;
+    if (Math.max(...ws) / Math.min(...ws) < 1.2) continue;
+    // 条要有图表级尺度：最长条至少占图宽 15%、中位条占 8%，避免把图例短线/文字碎片当条
+    const maxW = Math.max(...ws);
+    const medianW = [...ws].sort((a, b) => a - b)[Math.floor(ws.length / 2)] ?? 0;
+    if (maxW < Math.max(40, width * 0.15) || medianW < width * 0.08) continue;
+    // 两轮都试：放宽轮能多捞回浅色/手绘条时取成员更多的一轮（同簇约束已保证不混入碎片）
+    if (list.length > found.length) {
+      found = list
+        .map((c) => ({ x0: c.x0, x1: c.x1 + 1, yTop: c.y0, yBottom: c.y1 + 1 }))
+        .sort((a, b) => a.yTop - b.yTop);
+    }
+  }
+  return found;
 }
 
 /**
@@ -1399,13 +1471,22 @@ export function analyzePixels(
     };
   }
 
-  // 2) 柱状图
+  // 2) 柱状图（先竖向；竖向找不到再试横向条形图）
   let picked = pickBars(satLabeled.comps, width, height);
   if (picked.bars.length < 2) {
     const darkLabeled = labelComponents(darkMask, width, height);
     picked = pickBars(darkLabeled.comps, width, height);
   }
-  const bars = picked.bars;
+  let bars = picked.bars;
+  let horizontal = false;
+  if (bars.length < 2) {
+    bars = pickHorizontalBars(satLabeled.comps, width, height);
+    if (bars.length < 2) {
+      const darkLabeled = labelComponents(darkMask, width, height);
+      bars = pickHorizontalBars(darkLabeled.comps, width, height);
+    }
+    if (bars.length >= 2) horizontal = true;
+  }
   if (bars.length >= 2) {
     const plotX0 = Math.min(...bars.map((b) => b.x0));
     const plotX1 = Math.max(...bars.map((b) => b.x1));
@@ -1420,7 +1501,10 @@ export function analyzePixels(
       points: [],
       slices: [],
       axisPixels: [],
-      ...(picked.stacked || detectStackedByColor(bars, data, width) ? { stacked: true } : {}),
+      ...(!horizontal && (picked.stacked || detectStackedByColor(bars, data, width))
+        ? { stacked: true }
+        : {}),
+      ...(horizontal ? { horizontal: true } : {}),
     };
   }
 

@@ -381,3 +381,50 @@ describe("extract-geo 评测回归（ChartArena 第二轮：彩铅/灰阶饼图�
     expect(geo.slices).toHaveLength(3);
   });
 });
+
+describe("extract-geo 横向条形图", () => {
+  it("同基线向右伸出的横向条（宽 ≥ 2×厚、逐行分离）判为 bar 且标 horizontal", () => {
+    const w = 320;
+    const h = 220;
+    const data = blank(w, h);
+    const blue: [number, number, number] = [60, 120, 200];
+    const rows: { y: number; len: number }[] = [
+      { y: 30, len: 180 },
+      { y: 70, len: 130 },
+      { y: 110, len: 90 },
+      { y: 150, len: 50 },
+    ];
+    for (const row of rows) {
+      for (let y = row.y; y < row.y + 12; y += 1) {
+        for (let x = 60; x < 60 + row.len; x += 1) setPx(data, w, x, y, blue);
+      }
+    }
+    const geo = analyzePixels(data, w, h);
+    expect(geo.chartType).toBe("bar");
+    expect(geo.horizontal).toBe(true);
+    expect(geo.bars).toHaveLength(4);
+    expect(geo.bars[0]!.yTop).toBeLessThan(geo.bars[3]!.yTop);
+  });
+
+  it("双向（负值向左、正值向右）横向条共享中间基线也能成簇", () => {
+    const w = 340;
+    const h = 220;
+    const data = blank(w, h);
+    const blue: [number, number, number] = [60, 120, 200];
+    const bars: { x0: number; x1: number; y: number }[] = [
+      { x0: 90, x1: 170, y: 30 },
+      { x0: 170, x1: 290, y: 70 },
+      { x0: 110, x1: 170, y: 110 },
+      { x0: 170, x1: 240, y: 150 },
+    ];
+    for (const bar of bars) {
+      for (let y = bar.y; y < bar.y + 14; y += 1) {
+        for (let x = bar.x0; x < bar.x1; x += 1) setPx(data, w, x, y, blue);
+      }
+    }
+    const geo = analyzePixels(data, w, h);
+    expect(geo.chartType).toBe("bar");
+    expect(geo.horizontal).toBe(true);
+    expect(geo.bars).toHaveLength(4);
+  });
+});
