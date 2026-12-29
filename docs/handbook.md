@@ -85,6 +85,7 @@
 | v0.8 | 2026-12-28 | 同步 v1.0.0（版本固定 `1.0.0`，不再递增版本号）：Tier 1 提示词改为 SmolVLM 友好单行 JSON 示例、解析器容错重写 + 11 条单测（真实 WebGPU 复测受 `hf-mirror.com` 429/CORS 未取到输出）、读屏接管常驻 `aria-live` 状态区 + E2E 自动化无障碍与 390×844 窄屏仿真 + `docs/a11y-walkthrough.md` 人工清单（未人工走查）、30 例合成透视压力集基线 20/30 未通过（不做透视校正）；更新 §1.2、§9.5、§13.1/§13.3、§16–§17、§19、§20.1/§20.4、§21 与附录 D |
 | v0.9 | 2026-12-29 | 1.0.0 补充交付：内核 8 包 tarball 独立安装 demo（`pnpm pack:kernel` + `examples/npm-consumer`，规则 8/8）、空白 HTML 一行 iframe 嵌入冒烟（`pnpm check:embed`）、浏览器性能打点 `docs/perf.md`（桌面无头：首句文本就绪 956.5/434.6/396.7 ms，按键响应中位 0.6 ms）、1 页说明 `docs/one-pager.md`、5 张截图与 `demo.gif`、约 1′37″ 脚本化演示视频底稿 + `.srt`（非真机实拍）、标签 `v1.0.0`；更新 §1.2、§4.2（第 8 条现状）、§9.4、§17、§21、§24.2 与附录 D |
 | v0.10 | 2026-12-29 | 透视校正落地（`apps/web/src/perspective.ts`：中性深色墨迹霍夫直线 + PCA 精修 → 水平线族消失点与竖轴 1D 投影拟合单应 → 双线性反向重采样；强度 <1.2% 不触发，新增 3 条单测）、饼图斜拍椭圆参数角采样、饼图首块跨 0° 图例对齐修复；透视压力集 20/30 → 0/30 未通过（分类/结构/问答 100%、数值 P90 1.8%、误报 0%、中位 766 ms），降质 60/60 与合成 300/300 不回归，测试 23 文件 136 条；更新 §1.2、§9.5/§13.1、§17、§20.1/§20.4、§21 与附录 D | 开发队长 |
+| v0.11 | 2026-12-29 | 外部 ChartArena 真实照片子集评测（`pnpm bench:chartarena`，ModelScope `pspdada/ChartArena` 中文 72 张、本地按需下载不入库不进 CI）：管线成功产出 IR 75.0%、图型分类 54.2%、宽松数值召回 9.6% / 13.3%、核验 pass 9 / warn 32 / fail 13 / 无 18（pass 例 5/9 预测值全中）、中位 1288 ms / P90 4016 ms；`apps/web/src/bench-harness.ts` 新增 `__benchRunRaster`，`scripts/lib/chartarena.ts` 抽数/匹配纯函数 + 5 条单测（24 文件 141 条）；更新 §1.2、§17、§20、附录 D |
 
 改版本必须同时改本表与页首版本号；手册随代码同仓（`docs/handbook.md`），Downloads 留有同内容副本。
 
@@ -1024,7 +1025,7 @@ detectTier() = tier1
 | OCR | Tesseract.js 7.0.0（worker 内跑） | Apache-2.0 | `eng 4.0.0_fast` + `chi_sim 4.0.0_fast`（默认，可切 `best`），双遍漂白合并 + 模糊图条件反锐化 |
 | VLM | `@huggingface/transformers@3.8.1`（CDN ESM，WebGPU） | Apache-2.0 | 仅 Tier 1 懒加载；`SmolVLM-500M-Instruct` q4 |
 | 存储 | Cache Storage + IndexedDB（+ localStorage 设置） | — | 模型、最近记录仅本机；OPFS 未用 |
-| 测试 | Vitest + playwright-core | MIT / Apache-2.0 | 23 个文件 136 条单测；`pnpm bench:real` / `bench:degraded` / `bench:perspective` 与 `pnpm e2e` / `e2e:offline` 驱动无头 Chromium |
+| 测试 | Vitest + playwright-core | MIT / Apache-2.0 | 24 个文件 141 条单测；`pnpm bench:real` / `bench:degraded` / `bench:perspective` 与 `pnpm e2e` / `e2e:offline` 驱动无头 Chromium |
 | 质量 | ESLint + Prettier | MIT | `pnpm format` / `lint` / `typecheck` 门禁；lefthook 未接 |
 
 **依赖原则**：能自写的不引库；不引 GPL/AGPL；每加一个依赖必须登记附录 C 的许可与版本；运行时不引任何需要账号/Key 的服务。
@@ -1048,7 +1049,7 @@ chartear/
 │  ├─ extract-vlm/           # C 路（Tier1，懒加载 + 超时回退）
 │  ├─ media/                 # 音高/声像映射、探索器、tts
 │  └─ bench/                 # 合成集（四类故障）+ 降质集 + 透视压力集生成器 + 指标 + 快照
-├─ docs/                     # handbook.md、ADR（0001–0004）、bench.md、bench-degraded.md、bench-perspective.md、bench-compare.md、bench/v1.0.0.md、a11y-walkthrough.md
+├─ docs/                     # handbook.md、ADR（0001–0004）、bench.md、bench-degraded.md、bench-perspective.md、bench-compare.md、bench-chartarena.md、bench/v1.0.0.md、a11y-walkthrough.md
 ├─ scripts/                  # demo-ir.ts、bench-real.ts、bench-compare.ts、e2e.ts、package-offline.ts、fetch-ocr-assets.mjs、lib/{chromium,zip}
 └─ LICENSE (MIT)
 ```
@@ -1057,7 +1058,7 @@ chartear/
 pnpm i
 pnpm fetch:ocr         # 准备 apps/web/public/ocr（eng + chi_sim 语言包，约 9.7MB，不入库；CHARTEAR_CHI_SIM_MODEL=best 切高精度包）
 pnpm dev               # 本地开发服务器
-pnpm test              # vitest（当前 23 文件 / 136 测试）
+pnpm test              # vitest（当前 24 文件 / 141 测试）
 pnpm typecheck         # tsc --noEmit
 pnpm lint              # eslint
 pnpm format:check      # prettier 检查
@@ -1082,7 +1083,7 @@ pnpm video             # 前置 pnpm package:offline；截帧 + say 合成旁白
 
 补充（2026-12-29）：`pnpm pack:kernel`、`examples/npm-consumer` 独立安装、`pnpm check:embed`、`pnpm perf`、`pnpm assets`、`pnpm video` 均已实测可用；`pnpm perf` / `pnpm assets` / `pnpm video` 依赖本机 Chromium（`lib/chromium.ts` 定位）与可用的 ffmpeg，`pnpm video` 另需 macOS `say`；`dist-npm/` 与 `examples/npm-consumer/node_modules/` 已 gitignore。这几条未纳入 CI（需本地工具链与媒体文件），CI 仍覆盖格式/lint/类型/单测/构建/离线包/E2E/基准冒烟与快照复算。
 
-`pnpm bench` / `pnpm bench:real` / `pnpm bench:degraded` / `pnpm bench:perspective` / `pnpm bench:compare` / `pnpm bench:all` / `pnpm package:offline` / `pnpm e2e` / `pnpm e2e:offline` 均已可用：`bench` 读快照只算指标，`bench:real` 与 `bench:degraded` 现场跑浏览器真实管线（需本机 Chromium/Chrome，或用 `CHROME_PATH` 指定），E2E 目前覆盖 PWA 与离线包两种形态（无头 Chromium，桌面单机；三设备矩阵尚未建立）。`pnpm e2e`、`pnpm e2e:offline`、`bench:real --limit 3`、`bench:degraded --limit 3`、`bench:perspective --limit 3` 与三份快照复算（`synthetic-300` / `degraded-60` / `perspective-30`）均已纳入 `.github/workflows/ci.yml`。
+`pnpm bench` / `pnpm bench:real` / `pnpm bench:degraded` / `pnpm bench:perspective` / `pnpm bench:chartarena`（本地可选，外部数据不进 CI）/ `pnpm bench:compare` / `pnpm bench:all` / `pnpm package:offline` / `pnpm e2e` / `pnpm e2e:offline` 均已可用：`bench` 读快照只算指标，`bench:real` 与 `bench:degraded` 现场跑浏览器真实管线（需本机 Chromium/Chrome，或用 `CHROME_PATH` 指定），E2E 目前覆盖 PWA 与离线包两种形态（无头 Chromium，桌面单机；三设备矩阵尚未建立）。`pnpm e2e`、`pnpm e2e:offline`、`bench:real --limit 3`、`bench:degraded --limit 3`、`bench:perspective --limit 3` 与三份快照复算（`synthetic-300` / `degraded-60` / `perspective-30`）均已纳入 `.github/workflows/ci.yml`。
 
 - 分支：**只维护 `main` 单一主干**；不建 `feat/*`、`fix/*`、`develop` 等工作分支，所有改动直接提交到 `main`。
 - 提交：Conventional Commits（`feat(verify): ...`）。ADR 放 `docs/adr/NNNN-*.md`（重要决策必写）。
@@ -1175,7 +1176,7 @@ pnpm video             # 前置 pnpm package:offline；截帧 + say 合成旁白
 
 **实现现状（1.0.0）**：`pnpm bench:real` / `pnpm bench:degraded` / `pnpm bench:perspective`（`scripts/bench-real.ts`，`--suite synthetic|degraded|perspective`）拉起 Vite dev 与无头 Chromium，经 `apps/web/bench.html` 夹具页对每张图调用真实 `analyzeChart`，分别写 `docs/bench.md` + `packages/bench/datasets/synthetic-300/cases.json`、`docs/bench-degraded.md` + `packages/bench/datasets/degraded-60/cases.json`、`docs/bench-perspective.md` + `packages/bench/datasets/perspective-30/cases.json`（报告含按图型细分、混淆矩阵、失败分类计数、单例耗时中位/P90、已知缺陷与复现命令）；`pnpm bench --dataset packages/bench/datasets/{synthetic-300,degraded-60,perspective-30} --no-write` 可离线复算。透视压力集报告含专属已知缺陷（合成非真实照片、透视校正算法与残留局限：无网格饼图不估单应/强透视缺线反光可能回退/未做镜头畸变与卷曲、真实翻拍更强未覆盖、无注入故障/误报率/耗时口径）。降质集不含注入故障，报告与 CLI 的「冲突检出召回」显示「不适用（无注入故障）」，图型细分列为「—」；误报率以 60 张正常图为分母。alpha.7 新增 `pnpm bench:compare`（`scripts/bench-compare.ts`）：经 `analyzeChart` 的消融开关 `verification:false` 同批图各跑「有核验层 / 无核验层」两遍（`__benchRun(svg, question, degradation, options)` 返回 `confidence`），报告写入 `docs/bench-compare.md`，含四节——① 有/无核验层（未通过例数、召回、误报、可解释率、平均置信度）② 干净 vs 故障图（召回/误报/状态分布/按注入类型）③ 合成 vs 降质图 ④ Tier 0 vs Tier 1 如实标注「未量化」；`--archive` 把 `docs/bench.md`、`docs/bench-degraded.md`、`docs/bench-perspective.md`（存在时）与对照报告合并归档到 `docs/bench/v1.0.0.md`（文件名版本号取自 `package.json`；存在透视报告时为四部分，第三部分透视压力集、第四部分对照实验），`--archive-only` 可仅重新归档。`pnpm bench:all` = 三项基准 + 对照实验 + 归档一条命令完成。
 
-最近一次真实跑分（`chi_sim 4.0.0_fast`，1.0.0）：合成集 300 例分类 100.0%、结构 100.0%、数值中位 0.0% / P90 0.0%、冲突召回 100.0%、误报 0.0%、问答 100.0%，单例中位 440 ms / P90 615 ms，0 例未通过；降质集 60 例分类 100.0%、结构 100.0%、数值中位 0.0% / P90 0.0%、问答 100.0%、误报 0.0%，单例中位 803 ms / P90 1838 ms（同轮机器负载偏高；alpha.7 归档为 648 / 1285 ms），0 例未通过；**合成透视压力集 30 例**（已启用透视校正与斜拍饼图椭圆参数角采样）：分类 100.0%、结构 100.0%、数值误差中位 0.0% / P90 1.8%、误报 0.0%、问答 100.0%，中位 766 ms / P90 1162 ms，**0 例未通过**——按图型：柱 10 例全 100%（数值 0.0% / 0.0%），折线 10 例全 100%（数值 0.0% / 3.1%），饼图 10 例全 100%（数值 0.0% / 0.0%）。对照实验：合成集有核验 0 例未通过 vs 无核验 61 例，降质集 0 vs 3，合计 0 vs 64；故障图可解释率 100% vs 0%、召回 100% vs 0%；干净图 240 张误报 0.0%；故障图 60 张 warn 10 / fail 50（`no_calibration` 封顶 0.45）。版本归档 `docs/bench/v1.0.0.md` 已建立（四部分：合成集、降质集、透视压力集、对照实验；历史归档 `v1.0.0-alpha.7.md` 保留）。
+最近一次真实跑分（`chi_sim 4.0.0_fast`，1.0.0）：合成集 300 例分类 100.0%、结构 100.0%、数值中位 0.0% / P90 0.0%、冲突召回 100.0%、误报 0.0%、问答 100.0%，单例中位 440 ms / P90 615 ms，0 例未通过；降质集 60 例分类 100.0%、结构 100.0%、数值中位 0.0% / P90 0.0%、问答 100.0%、误报 0.0%，单例中位 803 ms / P90 1838 ms（同轮机器负载偏高；alpha.7 归档为 648 / 1285 ms），0 例未通过；**合成透视压力集 30 例**（已启用透视校正与斜拍饼图椭圆参数角采样）：分类 100.0%、结构 100.0%、数值误差中位 0.0% / P90 1.8%、误报 0.0%、问答 100.0%，中位 766 ms / P90 1162 ms，**0 例未通过**——按图型：柱 10 例全 100%（数值 0.0% / 0.0%），折线 10 例全 100%（数值 0.0% / 3.1%），饼图 10 例全 100%（数值 0.0% / 0.0%）。对照实验：合成集有核验 0 例未通过 vs 无核验 61 例，降质集 0 vs 3，合计 0 vs 64；故障图可解释率 100% vs 0%、召回 100% vs 0%；干净图 240 张误报 0.0%；故障图 60 张 warn 10 / fail 50（`no_calibration` 封顶 0.45）。版本归档 `docs/bench/v1.0.0.md` 已建立（四部分：合成集、降质集、透视压力集、对照实验；历史归档 `v1.0.0-alpha.7.md` 保留）。**外部真实照片子集**（`pnpm bench:chartarena`，2026-12-29）：ModelScope `pspdada/ChartArena`（LICENSE Apache-2.0，页面标注仅供学术研究使用）中文 72 张（柱/折线/饼 × 扫描印刷/随拍印刷/随拍手绘各 8 张，本地按需下载到 `.cache/chartarena`，不入库、不进 CI，只报聚合指标）：管线成功产出 IR 75.0%、图型分类 54.2%、宽松数值召回 micro 9.6% / macro 13.3%、核验 pass 9 / warn 32 / fail 13 / 无 18，带金标数值的 pass 例仅 5/9 预测值全部命中；中位 1288 ms / P90 4016 ms。外部真实照片口径，不与合成/降质/透视集混报。
 
 ---
 

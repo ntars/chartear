@@ -4,6 +4,25 @@
 
 ## [Unreleased]
 
+### 1.0.0 外部真实照片子集评测（ChartArena，2026-12-29，版本仍固定 `1.0.0`）
+
+### Added
+
+- **ChartArena 子集评测脚本**（`scripts/bench-chartarena.ts`，新文件；`pnpm bench:chartarena`）：外部数据集 ModelScope `pspdada/ChartArena`（仓库内 LICENSE 为 Apache-2.0，页面标注「仅供学术研究使用」），**图片与标注不复制进仓库**，首次运行按需下载到 `.cache/chartarena`（已 gitignore），只在本地跑、不进 CI；默认取中文柱/折线/饼 × 扫描印刷/随拍印刷/随拍手绘三类场景每格 8 张（按 `img_path` 排序确定性取前 N），共 72 张；支持 `--dir`、`--per-cell`、`--lang`、`--limit`、`--out`、`--no-write`、`--verbose`、`--concurrency`、`--port`。统计管线成功产出 IR 率、图型分类准确率、核验状态分布、±5% 宽松数值召回（micro/macro）、pass 例中预测值全部命中金标的比例、单例中位/P90 耗时、混淆矩阵、图型/场景细分与最多 8 条典型未过案例，写 `docs/bench-chartarena.md`（只含聚合指标与哈希前缀）。
+- **评测夹具栅格入口**（`apps/web/src/bench-harness.ts`）：新增 `window.__benchRunRaster(dataUrl, question)` 与 `runRasterCase`（`Image` 解码 → 超 1600 px 长边等比缩小 → 白底 Canvas → `createImageBitmap` → `analyzeChart({ assetBase: "/ocr" })`），返回与 `runCase` 同形结果，供真实栅格照片走同一条管线（透视校正 → 几何 + Tesseract OCR → 融合 → 核验）。
+- **抽数与匹配纯函数 + 单测**（`scripts/lib/chartarena.ts`、`scripts/lib/chartarena.test.ts`，5 条）：`parseGoldNumbers` 统一两种 anno 表格排布（去掉前导空序号列后跳过首列类别/系列名，其余单元中纯数值计入，处理货币/千分位/负号/百分号）；`matchRecall` 一对一贪心匹配，容差 `±max(5%, 0.02)`。
+- 根 `package.json` 新增 `bench:chartarena`；`.gitignore` 新增 `.cache/`；`scripts/README.md` 补脚本说明。
+
+### Verified
+
+- **外部真实照片子集**（`pnpm bench:chartarena`，ChartArena 中文 72 张）：管线成功产出 IR 75.0%、图型分类准确率 54.2%、核验 pass 9 / warn 32 / fail 13 / 无 18、宽松数值召回 micro 9.6% / macro 13.3%、带金标数值的 pass 例中 5/9 预测值全部命中（另有 1 例连图型都分错）、单例中位 1288 ms / P90 4016 ms；按图型 bar 分类 75.0% / 召回 20.3%，line 41.7% / 4.9%，pie 45.8% / 10.8%；按场景 扫描印刷 79.2% / 12.0%，随拍印刷 33.3% / 9.5%，随拍手绘 50.0% / 3.2%。
+- **单元测试**：24 个文件 141 条通过（新增 ChartArena 抽数/匹配 5 条）。
+
+### Known limitations
+
+- 外部真实照片分布远难于自建合成/降质/透视集：图型分类 54.2%、宽松数值召回 9.6%，且核验 `pass` 只表示未触发自检冲突，9 个带金标数值的 pass 例中仅 5 个预测值全部命中，外部口径与合成集 300/300 不可等同。
+- 子集为确定性取排序靠前而非随机抽样，只测中文与柱/折线/饼三类，未测英文子集，未启用 Tier 1 VLM；数值召回为宽松启发式（只报召回不报精确率/结构匹配）；结果未人工逐图核验，且 ChartArena 的扫描/随拍照片与真实手机翻拍仍非同一分布。
+
 ### 1.0.0 透视校正（2026-12-29，版本仍固定 `1.0.0`）
 
 ### Added
@@ -29,7 +48,7 @@
 - **30 例合成透视压力集**（`pnpm bench:perspective`）：分类 100.0%、结构 100.0%、数值误差中位 0.0% / P90 1.8%、误报 0.0%、问答 100.0%；中位 766 ms / P90 1162 ms；**0 例未通过**（此前 20/30 未通过）。
 - **60 例降质集**（`pnpm bench:degraded`）：0 例未通过，不回归（反光样本 `pie-009@glare` 因 `lo/hi < 0.985` 门限退回正圆采样恢复）。
 - **300 例合成集**（`pnpm bench:real`）：0 例未通过，不回归。
-- **单元测试**：23 个文件 136 条通过（新增 3 条透视单测）。
+- **单元测试**：23 个文件 136 条通过（新增 3 条透视单测；此后外部评测脚本单测 +5，当前 24 个文件 141 条）。
 
 ### Known limitations
 

@@ -44,6 +44,8 @@ declare global {
       degradation?: string,
       options?: { verification?: boolean },
     ) => Promise<BenchCaseRunResult>;
+    /** 评测夹具：直接喂栅格图（data URL），供 ChartArena 真实照片子集用。 */
+    __benchRunRaster?: (dataUrl: string, question: string) => Promise<BenchCaseRunResult>;
   }
 }
 
@@ -324,7 +326,72 @@ async function runCase(
   }
 }
 
+const RASTER_MAX_SIDE = 1600;
+
+/** 评测夹具：载入真实栅格图（data URL），过大时等比缩至 1600 px 长边，再跑真实管线。 */
+async function runRasterCase(dataUrl: string, question: string): Promise<BenchCaseRunResult> {
+  const t0 = performance.now();
+  try {
+    const img = new Image();
+    img.src = dataUrl;
+    await img.decode();
+    const w0 = img.naturalWidth || 1;
+    const h0 = img.naturalHeight || 1;
+    const scale = Math.min(1, RASTER_MAX_SIDE / Math.max(w0, h0));
+    const width = Math.max(1, Math.round(w0 * scale));
+    const height = Math.max(1, Math.round(h0 * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("无法创建 Canvas 2D 上下文");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+    const bitmap = await createImageBitmap(canvas);
+    const { ir } = await analyzeChart(bitmap, { assetBase: "/ocr" });
+    bitmap.close();
+    const points = (ir.series[0]?.points ?? []).map((p) => ({
+      label: p.label ?? null,
+      value: p.value,
+    }));
+    const ms = Math.round(performance.now() - t0);
+    return {
+      ok: true,
+      ms,
+      verification: ir.verification.status,
+      confidence: ir.verification.overallConfidence,
+      conflicts: ir.verification.conflicts.map((conflict) => ({
+        kind: conflict.kind,
+        ...(conflict.target.pointIndex !== undefined
+          ? { pointIndex: conflict.target.pointIndex }
+          : {}),
+        message: conflict.messageToUser,
+      })),
+      prediction: {
+        chartType: ir.chartType,
+        points,
+        conflictReported: ir.verification.status !== "pass",
+      },
+      answered: answer(ir, question).text,
+    };
+  } catch (error) {
+    const ms = Math.round(performance.now() - t0);
+    const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+    return {
+      ok: false,
+      ms,
+      prediction: null,
+      answered: null,
+      verification: null,
+      confidence: null,
+      error: message,
+    };
+  }
+}
+
 window.__benchRun = runCase;
+window.__benchRunRaster = runRasterCase;
 window.__benchReady = true;
 const log = document.getElementById("bench-log");
 if (log) log.textContent = "bench harness ready";

@@ -29,7 +29,7 @@
 | 几何 | 自写 Canvas 像素分析（未引 OpenCV） | 柱：饱和度分割 + 连通域；折线：圆点检测 + 局部厚度抗糊 + RDP；饼：连通域合并扇区；倾斜：剪切投影方差（±6°）+ 透视单应校正（霍夫直线族消失点，`perspective.ts`）；饼图斜拍按彩色像素二阶矩椭圆形状矩阵参数角采样 |
 | 核验 | 自写规则引擎（`@chartear/verify`） | 8 条规则 + 冲突话术 + 置信度聚合，不修改数值本身 |
 | 可选 VLM | `@huggingface/transformers` 3.8.1（CDN ESM 动态加载）+ `SmolVLM-500M-Instruct` q4 / WebGPU | 懒加载、单次推理 20 秒超时、失败静默回退 Tier 0；提示词与输出解析已重写并单测锁定（真实 WebGPU 复测受 429/CORS 未完成） |
-| 评测 | Vitest、playwright-core（无头 Chromium）、自写夹具页 `apps/web/bench.html` | 300 例合成集（含四类注入故障）+ 60 例降质集 + 30 例合成透视压力集（keystone/oblique 各 15）+ 有/无核验层对照实验；报告、版本归档与快照可离线复算 |
+| 评测 | Vitest、playwright-core（无头 Chromium）、自写夹具页 `apps/web/bench.html` | 300 例合成集（含四类注入故障）+ 60 例降质集 + 30 例合成透视压力集（keystone/oblique 各 15）+ 有/无核验层对照实验 + 外部 ChartArena 真实照片子集（中文 72 张，本地按需下载，不进 CI）；报告、版本归档与快照可离线复算 |
 
 ## 4. 做到哪一步
 
@@ -41,7 +41,8 @@
 | 60 例降质集（`pnpm bench:degraded`，模糊/旋转/JPEG/低清/反光/偏色各 10 张） | 分类 100.0%、结构 100.0%、数值误差中位 0.0% / P90 0.0%、问答 100.0%、误报 0.0%；单例中位 803 ms / P90 1838 ms（同轮机器负载偏高，alpha.7 归档 648 / 1285）；0 例未通过 |
 | 30 例合成透视压力集（`pnpm bench:perspective`，keystone/oblique 各 15） | 分类 100.0%、结构 100.0%、数值误差中位 0.0% / P90 1.8%、误报 0.0%、问答 100.0%；中位 766 ms / P90 1162 ms；**0 例未通过**（已启用浏览器内透视校正与斜拍饼图椭圆参数角采样）；本集为合成单应变形，不等同真实手机翻拍 |
 | 对照实验（`pnpm bench:compare`，`docs/bench-compare.md`） | 有核验层 0 例未通过 vs 无核验层 64 例（合成 61 + 降质 3）；注入故障召回/可解释率 100% vs 0%；干净图 240 张误报 0.0%、故障图 60 张 warn 10 / fail 50 |
-| 单元测试 | 23 个文件 136 条通过（新增 Tier 1 解析 11 条、透视压力集 1 条、透视校正 3 条；其中核验包含双轴/堆叠 3 条） |
+| 外部真实照片子集（`pnpm bench:chartarena`，ChartArena 中文 72 张，2026-12-29） | 管线成功产出 IR 75.0%、图型分类 54.2%、宽松数值召回 micro 9.6% / macro 13.3%、核验 pass 9 / warn 32 / fail 13 / 无 18（带金标数值的 pass 例 5/9 预测值全部命中）；中位 1288 ms / P90 4016 ms；外部数据集只报聚合指标、图片/标注不入库、不进 CI；外部真实照片口径，不与合成/降质/透视集混报 |
+| 单元测试 | 24 个文件 141 条通过（新增 Tier 1 解析 11 条、透视压力集 1 条、透视校正 3 条、ChartArena 抽数/匹配 5 条；其中核验包含双轴/堆叠 3 条） |
 | 浏览器 E2E | `pnpm e2e`（PWA）与 `pnpm e2e:offline`（离线包）通过：三张示例图、规则问答、核验；交互控件均有可访问名称；模式页签方向键且焦点跟随；探索画布方向键与空格钉住；读屏接管常驻状态区非空；390×844 窄屏仿真无横向溢出且主按钮 ≥44px；非预期外网请求 0、页面异常 0 |
 | 构建产物 | PWA 首屏 JS 241.26 kB（gzip 82.83 kB）；单文件 `chartear.html` 248.74 kB（gzip 85.19 kB）；完整离线包 11 个文件 10.34 MB（zip 10.34 MB） |
 | CI（`.github/workflows/ci.yml`） | 格式、lint、类型、单测、构建、单文件、离线包、两条 E2E、`bench:real`/`bench:degraded`/`bench:perspective` 各 3 例冒烟、三份快照离线复算（含 perspective-30） |
@@ -72,12 +73,12 @@
 | `packages/narrate/`、`packages/media/`、`packages/bench/` | 播报模板、探索映射、数据集与指标 | 已实现 |
 | `packages/bench/src/synthetic.ts` / `degraded.ts` | 300 例合成集（四类故障）、60 例降质集与 30 例合成透视压力集（`PERSPECTIVE_DEGRADATIONS = ["keystone", "oblique"]`）生成器 | 已实现；单测覆盖透视压力集 |
 | `packages/bench/datasets/synthetic-300/cases.json`、`degraded-60/cases.json`、`perspective-30/cases.json` | 三份评测快照（金标/预测/问答/耗时） | 可离线复算 |
-| `docs/bench.md`、`docs/bench-degraded.md`、`docs/bench-perspective.md`、`docs/bench-compare.md` | 真实管线评测报告、合成透视压力集（30/30）、对照实验（有/无核验层） | 已生成 |
+| `docs/bench.md`、`docs/bench-degraded.md`、`docs/bench-perspective.md`、`docs/bench-compare.md`、`docs/bench-chartarena.md` | 真实管线评测报告、合成透视压力集（30/30）、对照实验（有/无核验层）、外部 ChartArena 真实照片子集（本地运行） | 已生成 |
 | `docs/bench/v1.0.0.md` | 版本评测归档（合成集 + 降质集 + 透视压力集 + 对照实验四部分，`pnpm bench:all` 生成；历史归档 `v1.0.0-alpha.7.md` 保留） | 已生成 |
 | `docs/handbook.md` | 开发总纲（v0.8）：产品定义、Chart-IR、核验规则、评测、排期 | 已同步 |
 | `docs/a11y-walkthrough.md` | 读屏人工走查清单（13 屏表、手势/键盘等价、记录表待填；顶部标注未人工走查） | 已建立，人工待填 |
 | `docs/adr/0001`–`0004` | 架构决策：零服务器、Tier 0 不依赖大模型、monorepo、降质鲁棒性与离线包 | 已记录 |
-| `scripts/bench-real.ts`、`scripts/bench-compare.ts` | 无头 Chromium 驱动真实管线：`bench:real` / `bench:degraded` / `bench:perspective` / `bench:compare`（对照实验与归档，`pnpm bench:all` 一条命令重跑并归档四部分） | 已实现 |
+| `scripts/bench-real.ts`、`scripts/bench-compare.ts`、`scripts/bench-chartarena.ts`、`scripts/lib/chartarena.ts` | 无头 Chromium 驱动真实管线：`bench:real` / `bench:degraded` / `bench:perspective` / `bench:compare` / `bench:chartarena`（外部 ChartArena 子集，本地按需下载，不进 CI；`lib/chartarena.ts` 为标注抽数与宽松数值召回纯函数，5 条单测） | 已实现 |
 | `scripts/e2e.ts`、`scripts/package-offline.ts`、`scripts/fetch-ocr-assets.mjs` | 浏览器 E2E（含自动化无障碍与窄屏仿真）、离线包打包、OCR 资源准备 | 已实现 |
 | `scripts/pack-kernel.mjs`、`examples/npm-consumer/` | 把 8 个 `@chartear/*` 包编译为 ESM 并 `npm pack` 到 `dist-npm/*.tgz`；空项目只依赖三个 tarball 的独立安装 demo（`pnpm pack:kernel`） | 已实现并实测（规则 8/8） |
 | `examples/blank-embed.html`、`scripts/check-embed.ts` | 空白 HTML 一行 iframe 嵌入示例；离线包托管 + 无头 Chromium 冒烟（`pnpm check:embed`） | 已实现并实测通过 |
@@ -148,7 +149,7 @@
 ```bash
 corepack enable && pnpm install
 pnpm fetch:ocr        # 下载 eng + chi_sim 4.0.0_fast 到 apps/web/public/ocr（约 9.7 MB）
-pnpm test             # 23 个文件 136 条测试通过
+pnpm test             # 24 个文件 141 条测试通过
 pnpm build            # PWA 构建（apps/web/dist）
 pnpm e2e              # 无头 Chromium：三张示例图、规则问答、核验、无障碍与窄屏仿真、拦截外网
 pnpm package:offline  # 产出 apps/web/dist-offline/ 与 dist-offline.zip（11 文件 10.34 MB）
@@ -158,6 +159,7 @@ pnpm bench:degraded   # 无头 Chromium 跑 60 例降质集，写 docs/bench-deg
 pnpm bench:perspective # 无头 Chromium 跑 30 例合成透视压力集，写 docs/bench-perspective.md（约 9 s）
 pnpm bench:compare    # 有/无核验层对照实验，写 docs/bench-compare.md（约 2 分钟）
 pnpm bench:all        # 一次重跑三项基准 + 对照实验并归档 docs/bench/v1.0.0.md（四部分）
+pnpm bench:chartarena # 外部 ChartArena 中文 72 张真实照片子集（本地按需下载到 .cache/chartarena，不进 CI），写 docs/bench-chartarena.md
 pnpm pack:kernel      # 8 个 @chartear/* 包 → dist-npm/*.tgz（不污染源码入口）
 (cd examples/npm-consumer && npm install && npm start)  # 空项目只装 tarball：校验 → 核验 8/8 → 播报 → 问答
 pnpm check:embed      # 前置 pnpm package:offline；一行 iframe 嵌入冒烟（无头 Chromium）
@@ -185,7 +187,7 @@ pnpm video            # 前置 pnpm package:offline；重录 docs/demo/chartear-
 - 每周进度记录：[docs/weekly/](./docs/weekly/)（含本周记录与模板）
 - 版本变更：[CHANGELOG.md](./CHANGELOG.md)
 - 开发总纲：[docs/handbook.md](./docs/handbook.md)
-- 评测报告：[docs/bench.md](./docs/bench.md)（合成集）、[docs/bench-degraded.md](./docs/bench-degraded.md)（降质集）、[docs/bench-perspective.md](./docs/bench-perspective.md)（合成透视压力集）、[docs/bench-compare.md](./docs/bench-compare.md)（对照实验）、版本归档 [docs/bench/v1.0.0.md](./docs/bench/v1.0.0.md)（历史归档 [v1.0.0-alpha.7.md](./docs/bench/v1.0.0-alpha.7.md)）
+- 评测报告：[docs/bench.md](./docs/bench.md)（合成集）、[docs/bench-degraded.md](./docs/bench-degraded.md)（降质集）、[docs/bench-perspective.md](./docs/bench-perspective.md)（合成透视压力集）、[docs/bench-compare.md](./docs/bench-compare.md)（对照实验）、版本归档 [docs/bench/v1.0.0.md](./docs/bench/v1.0.0.md)（历史归档 [v1.0.0-alpha.7.md](./docs/bench/v1.0.0-alpha.7.md)）、外部真实照片子集 [docs/bench-chartarena.md](./docs/bench-chartarena.md)
 - 无障碍走查：[docs/a11y-walkthrough.md](./docs/a11y-walkthrough.md)（清单与记录表，人工待填）
 - 1 页说明：[docs/one-pager.md](./docs/one-pager.md)
 - 性能打点：[docs/perf.md](./docs/perf.md)（桌面无头口径，`pnpm perf` 生成）
