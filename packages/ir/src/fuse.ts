@@ -955,9 +955,11 @@ function angleOf(cx: number, cy: number, px: number, py: number): number {
 }
 
 function sliceAtAngle(slice: FusePieSliceGeo, angle: number): boolean {
-  let a = angle;
-  if (a < slice.startAngle - 1e-6) a += 360;
-  return a >= slice.startAngle - 1e-6 && a <= slice.endAngle + 1e-6;
+  // 起始角可能为负（跨 0° 合并的扇区），按模 360 的相对偏移判断
+  const sweep = slice.endAngle - slice.startAngle;
+  let d = (angle - slice.startAngle) % 360;
+  if (d < -1e-6) d += 360;
+  return d >= -1e-6 && d <= sweep + 1e-6;
 }
 
 /**
@@ -969,9 +971,23 @@ export function fusePieChart(input: FusePieInput): ChartIR {
   const { geo, ocr } = input;
   const { imageWidth, imageHeight, cx, cy, radius } = geo;
   if (imageWidth <= 0 || imageHeight <= 0) throw new Error("fusePieChart: 图像尺寸无效");
-  const rawSlices = geo.slices
+  const sortedSlices = geo.slices
     .map((s) => ({ startAngle: s.startAngle, endAngle: s.endAngle }))
     .sort((a, b) => a.startAngle - b.startAngle);
+  // 扇区按「12 点方向顺时针」排：起始边界离 0°（正上方）最近的那块排在队首。
+  // 顶部分界刚好偏到 0° 左侧时（如透视/轻微倾斜使 0° 落进首块内部），按角度直接排序
+  // 会把首块甩到队尾，图例按序号对齐会整体错位一档。
+  let firstIdx = 0;
+  let firstDist = 360;
+  sortedSlices.forEach((s, i) => {
+    const a = ((s.startAngle % 360) + 360) % 360;
+    const d = Math.min(a, 360 - a);
+    if (d < firstDist) {
+      firstDist = d;
+      firstIdx = i;
+    }
+  });
+  const rawSlices = [...sortedSlices.slice(firstIdx), ...sortedSlices.slice(0, firstIdx)];
   if (rawSlices.length < 2) throw new Error("fusePieChart: 至少需要 2 个扇区");
   const usable = ocr.filter((item) => item.confidence >= MIN_OCR_CONF);
 

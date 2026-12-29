@@ -14,7 +14,7 @@
 
 ## 2. 怎么做的
 
-1. **读出来**：图像先做倾斜估计与纠偏（`apps/web/src/deskew.ts`，只做 ±6° 小角度倾斜，不做透视校正），然后三路独立提取——像素几何（`extract-geo`：柱高/折线点位/饼图扇区角度 + 纵轴刻度标定）、图上文字 OCR（`extract-ocr`：Tesseract.js 双遍识别 + 模糊图条件反锐化；退化图另对纵轴刻度栏做区域复核、对争议标签做多候选裁剪复核、刻度可疑时逐位置裁剪复核并按等差步长重建刻度模型）、可选的 Tier 1 小模型 VLM（`extract-vlm`：`SmolVLM-500M-Instruct` q4，仅补缺；提示词改为 SmolVLM 友好的单行 JSON 示例，解析器容错重写并以 11 条单测锁定，真实 WebGPU 复测因镜像 429/CORS 本轮未取到新输出）。三路结果在 `packages/ir/src/fuse.ts` 融合为统一的 **Chart-IR**（图型、轴、刻度、系列、每个点的值/像素位置/来源 `source`/置信度 `confidence`/标记 `flags`），刻度标定用两两刻度假设一致集重拟合，标签与几何差在末位精度内时采信印刷标签；检测到右侧刻度列（双轴）或分段柱（堆叠）时在 IR `unsupported` 标注。
+1. **读出来**：图像先做透视校正（`apps/web/src/perspective.ts`：中性深色墨迹霍夫直线 + PCA 精修 → 水平线族消失点与竖轴交点 1D 投影拟合单应 → 双线性反向重采样，仅在明显梯形/斜四边形即边长比偏离 1 超过 1.2% 时触发），再做小角度倾斜估计与纠偏（`apps/web/src/deskew.ts`，±6° 剪切投影纠偏），然后三路独立提取——像素几何（`extract-geo`：柱高/折线点位/饼图扇区角度 + 纵轴刻度标定）、图上文字 OCR（`extract-ocr`：Tesseract.js 双遍识别 + 模糊图条件反锐化；退化图另对纵轴刻度栏做区域复核、对争议标签做多候选裁剪复核、刻度可疑时逐位置裁剪复核并按等差步长重建刻度模型）、可选的 Tier 1 小模型 VLM（`extract-vlm`：`SmolVLM-500M-Instruct` q4，仅补缺；提示词改为 SmolVLM 友好的单行 JSON 示例，解析器容错重写并以 11 条单测锁定，真实 WebGPU 复测因镜像 429/CORS 本轮未取到新输出）。三路结果在 `packages/ir/src/fuse.ts` 融合为统一的 **Chart-IR**（图型、轴、刻度、系列、每个点的值/像素位置/来源 `source`/置信度 `confidence`/标记 `flags`），刻度标定用两两刻度假设一致集重拟合，标签与几何差在末位精度内时采信印刷标签；检测到右侧刻度列（双轴）或分段柱（堆叠）时在 IR `unsupported` 标注。
 2. **摸出来**：前端（`apps/web`，Preact + Vite）把 Chart-IR 变成语音播报（`narrate`：先整体后局部）、手指/键盘探索（`explore`：音高随数值、声像随位置、停住播报、轻点钉住；折线连续滑音、饼图按扇区）、规则问答与语音听写（`qa`：10 类意图，带引用点）。
 3. **验出来**：`packages/verify` 用 8 条规则交叉核验几何、标签与图注（含点数—横轴刻度一致、对数轴回归判据），产出 `VerificationReport`（通过/注意、冲突列表、每条冲突的「给用户听的话术」与「处理方式」、整体置信度）。核验发现标签与几何冲突或刻度可疑时，管线会做定向裁剪复核并重新融合；只有复核仍与几何不一致（真实错标）才保留冲突。双轴与堆叠柱不做数值解析：核验给出 `dual_axis` / `stacked_chart` 冲突并封顶置信度（0.6 / 0.5），明确告诉用户只按左轴或整柱读。界面「核验」页签、播报与导出文件都直接使用这份报告。
 4. **离线和分发**：纯静态 PWA（`pnpm build`）、单文件（`pnpm build:single`）、完整离线包（`pnpm package:offline` → `dist-offline/` 与 `dist-offline.zip`）。零后端、零账号、零 API Key，图片不出设备。内核侧 `pnpm pack:kernel` 把 8 个 `@chartear/*` 包打成 tarball（`dist-npm/*.tgz`）供第三方独立安装，`examples/blank-embed.html` 演示一行 `<iframe>` 嵌入（`pnpm check:embed` 自动冒烟）；两者尚未发布到公共 npm registry / 嵌入组件。
@@ -26,7 +26,7 @@
 | 语言与工程 | TypeScript 6.0.x、pnpm workspace（`apps/web` + 8 个包）、Node ≥ 22 | 单一 `main` 主干；Chart-IR v0.1 是唯一数据契约 |
 | 前端 | Preact、Vite、PWA（Service Worker 预缓存）、Web Audio、Vibration API、IndexedDB、`SpeechRecognition`（可选） | 静态托管即可运行；无服务端代码 |
 | OCR | Tesseract.js 7.0.0（worker + WASM，本地 `public/ocr` 资源） | `eng 4.0.0_fast` + `chi_sim 4.0.0_fast`（默认，5 个文件约 9.7 MB；`CHARTEAR_CHI_SIM_MODEL=best` 可切高精度包） |
-| 几何 | 自写 Canvas 像素分析（未引 OpenCV） | 柱：饱和度分割 + 连通域；折线：圆点检测 + 局部厚度抗糊 + RDP；饼：连通域合并扇区；倾斜：剪切投影方差（±6°，无透视校正） |
+| 几何 | 自写 Canvas 像素分析（未引 OpenCV） | 柱：饱和度分割 + 连通域；折线：圆点检测 + 局部厚度抗糊 + RDP；饼：连通域合并扇区；倾斜：剪切投影方差（±6°）+ 透视单应校正（霍夫直线族消失点，`perspective.ts`）；饼图斜拍按彩色像素二阶矩椭圆形状矩阵参数角采样 |
 | 核验 | 自写规则引擎（`@chartear/verify`） | 8 条规则 + 冲突话术 + 置信度聚合，不修改数值本身 |
 | 可选 VLM | `@huggingface/transformers` 3.8.1（CDN ESM 动态加载）+ `SmolVLM-500M-Instruct` q4 / WebGPU | 懒加载、单次推理 20 秒超时、失败静默回退 Tier 0；提示词与输出解析已重写并单测锁定（真实 WebGPU 复测受 429/CORS 未完成） |
 | 评测 | Vitest、playwright-core（无头 Chromium）、自写夹具页 `apps/web/bench.html` | 300 例合成集（含四类注入故障）+ 60 例降质集 + 30 例合成透视压力集（keystone/oblique 各 15）+ 有/无核验层对照实验；报告、版本归档与快照可离线复算 |
@@ -39,11 +39,11 @@
 | --- | --- |
 | 300 例合成集（`pnpm bench:real`，含 60 张四类注入故障） | 分类 100.0%、结构 100.0%、数值误差中位 0.0% / P90 0.0%、冲突召回 100.0%、误报 0.0%、问答 100.0%；单例中位 440 ms / P90 615 ms；0 例未通过 |
 | 60 例降质集（`pnpm bench:degraded`，模糊/旋转/JPEG/低清/反光/偏色各 10 张） | 分类 100.0%、结构 100.0%、数值误差中位 0.0% / P90 0.0%、问答 100.0%、误报 0.0%；单例中位 803 ms / P90 1838 ms（同轮机器负载偏高，alpha.7 归档 648 / 1285）；0 例未通过 |
-| 30 例合成透视压力集（`pnpm bench:perspective`，keystone/oblique 各 15，基线） | 分类 100.0%、结构 96.7%、数值误差中位 3.9% / P90 100.0%、误报 50.0%、问答 96.7%；中位 722 ms / P90 1660 ms；**20 例未通过**（数值偏差 20、正常图误报 15、结构不一致 1、问答不一致 1）；现有纠偏只 ±6°、不做透视校正，本集为合成单应变形，不等同真实手机翻拍 |
+| 30 例合成透视压力集（`pnpm bench:perspective`，keystone/oblique 各 15） | 分类 100.0%、结构 100.0%、数值误差中位 0.0% / P90 1.8%、误报 0.0%、问答 100.0%；中位 766 ms / P90 1162 ms；**0 例未通过**（已启用浏览器内透视校正与斜拍饼图椭圆参数角采样）；本集为合成单应变形，不等同真实手机翻拍 |
 | 对照实验（`pnpm bench:compare`，`docs/bench-compare.md`） | 有核验层 0 例未通过 vs 无核验层 64 例（合成 61 + 降质 3）；注入故障召回/可解释率 100% vs 0%；干净图 240 张误报 0.0%、故障图 60 张 warn 10 / fail 50 |
-| 单元测试 | 22 个文件 133 条通过（新增 Tier 1 解析 11 条、透视压力集 1 条；其中核验包含双轴/堆叠 3 条） |
+| 单元测试 | 23 个文件 136 条通过（新增 Tier 1 解析 11 条、透视压力集 1 条、透视校正 3 条；其中核验包含双轴/堆叠 3 条） |
 | 浏览器 E2E | `pnpm e2e`（PWA）与 `pnpm e2e:offline`（离线包）通过：三张示例图、规则问答、核验；交互控件均有可访问名称；模式页签方向键且焦点跟随；探索画布方向键与空格钉住；读屏接管常驻状态区非空；390×844 窄屏仿真无横向溢出且主按钮 ≥44px；非预期外网请求 0、页面异常 0 |
-| 构建产物 | PWA 首屏 JS 231.06 kB（gzip 78.55 kB）；单文件 `chartear.html` 238.54 kB（gzip 80.89 kB）；完整离线包 11 个文件 10.33 MB（zip 10.33 MB） |
+| 构建产物 | PWA 首屏 JS 241.26 kB（gzip 82.83 kB）；单文件 `chartear.html` 248.74 kB（gzip 85.19 kB）；完整离线包 11 个文件 10.34 MB（zip 10.34 MB） |
 | CI（`.github/workflows/ci.yml`） | 格式、lint、类型、单测、构建、单文件、离线包、两条 E2E、`bench:real`/`bench:degraded`/`bench:perspective` 各 3 例冒烟、三份快照离线复算（含 perspective-30） |
 | Tier 1 VLM | 提示词改为 SmolVLM 友好的单行 JSON 示例，解析器容错重写并以 11 条单测锁定（`packages/extract-vlm` 3 文件 21 条通过）；本轮真实 WebGPU 复测因 `hf-mirror.com` 429 限流 / CORS 拦截**未取到新输出**；上一轮有头 Chrome 实测加载 18.45 s、单次推理 3.25 s 仅作参考；无头环境仍会卡住并由 20 秒超时回退；**不参与主流程与自检** |
 | 内核包独立安装（2026-12-29，`pnpm pack:kernel`） | 8 个 `@chartear/*` 包编译为 ESM 并 `npm pack` 到 `dist-npm/*.tgz`（约 80 KB 合计）；不含仓库源码的空项目 `examples/npm-consumer` 只装 `ir`/`verify`/`narrate` 三个 tarball 即跑通：Chart-IR 校验通过、核验状态 pass / 置信度 0.95 / 规则通过 **8 / 8**、播报与规则问答输出正确（`docs/npm-kernel.md`） |
@@ -51,7 +51,7 @@
 | 浏览器性能打点（2026-12-29，`pnpm perf` → `docs/perf.md`） | 桌面无头 Chromium（M5 Max）首句文本就绪：柱状图 956.5 ms、折线图 434.6 ms、饼图 396.7 ms；探索按键→transcript 文本更新 n=33：中位 0.6 ms / P90 0.9 ms / 最大 1.1 ms。**口径**：桌面机、键盘路径，不含系统 TTS 起播、Web Audio 起音与振动，**不是中端 Android 真机** |
 | 交付文档与演示素材（2026-12-29） | `docs/one-pager.md`（1 页说明）；`docs/npm-kernel.md`；`docs/assets/` 5 张真实界面截图（overview/explore/ask/verify/mobile）+ 10 秒 `demo.gif`（`pnpm assets`）；`docs/demo/chartear-demo-1.0.0.mp4`（约 1′37″、1.8 MB、无头脚本截帧 + 系统合成中文旁白）与 `.srt`（`pnpm video`，**底稿非真机实拍**，口径见 `docs/demo/README.md`）；标签 `v1.0.0` 已推送 |
 
-**还没有做到的**：真实手机翻拍与相机照片（目前是合成退化集与 30 例合成透视压力集，后者基线 20/30 未通过）、透视校正（现有纠偏仅 ±6° 小角度倾斜）、Tier 1 真实 WebGPU 复测与定量对照（本轮受镜像 429/CORS 未取到输出）、读屏软件人工全流程走查（VoiceOver / TalkBack，清单见 `docs/a11y-walkthrough.md`，尚未人工走查）、三设备真机 E2E（自动化已含 390×844 窄屏仿真，非真机）、真实视障用户测试、Safari/Firefox 与移动端；双轴/堆叠柱只检测并明示不支持，不解析右轴或分段；npm 内核发布到公共 registry 与 GitHub Release 上传（tarball 独立安装与一行 iframe 嵌入已验证，发布需 npm / GitHub 账号凭据）；`<chart-reader>` Web Component（当前嵌入形态是整页 iframe）；中端 Android 真机的首句与探索手感打点（当前只有桌面无头口径）；真人实拍版 2′30″ Demo 视频（当前 1′37″ 脚本化底稿）。**以上均属 1.0 后续，不递增版本号。**
+**还没有做到的**：真实手机翻拍与相机照片（目前是合成退化集与 30 例合成透视压力集，合成透视集已 30/30 通过但不等同真实翻拍）、Tier 1 真实 WebGPU 复测与定量对照（本轮受镜像 429/CORS 未取到输出）、读屏软件人工全流程走查（VoiceOver / TalkBack，清单见 `docs/a11y-walkthrough.md`，尚未人工走查）、三设备真机 E2E（自动化已含 390×844 窄屏仿真，非真机）、真实视障用户测试、Safari/Firefox 与移动端；双轴/堆叠柱只检测并明示不支持，不解析右轴或分段；npm 内核发布到公共 registry 与 GitHub Release 上传（tarball 独立安装与一行 iframe 嵌入已验证，发布需 npm / GitHub 账号凭据）；`<chart-reader>` Web Component（当前嵌入形态是整页 iframe）；中端 Android 真机的首句与探索手感打点（当前只有桌面无头口径）；真人实拍版 2′30″ Demo 视频（当前 1′37″ 脚本化底稿）。**以上均属 1.0 后续，不递增版本号。**
 
 ## 5. 关键文件与目录（方便人工核对）
 
@@ -59,7 +59,8 @@
 | --- | --- | --- |
 | `apps/web/` | 产品前端（Preact + Vite）：四模式页签、教程、历史、设置、导出 | 可运行；`pnpm dev` / `pnpm build` / <https://ntars.github.io/chartear/> |
 | `apps/web/src/pipeline.ts` | 浏览器端总入口 `analyzeChart`：纠偏 → 三路提取 → 退化图刻度栏区域复核 → 融合 → 饼图图例/争议标签多候选裁剪复核 → 刻度可疑时逐位置复核与刻度模型重建 → 核验 → 问答；`verification?: boolean` 供对照实验消融 | 已实现；评测夹具与 E2E 都走它 |
-| `apps/web/src/deskew.ts` | 倾斜估计（剪切投影方差）与纠偏位图（±6°，无透视校正） | 已实现；单测 3 条（`deskew.test.ts`） |
+| `apps/web/src/deskew.ts` | 倾斜估计（剪切投影方差）与纠偏位图（±6°） | 已实现；单测 3 条（`deskew.test.ts`） |
+| `apps/web/src/perspective.ts` | 透视校正：墨迹掩码 → 霍夫直线 → PCA 精修 → 水平线族消失点 + 竖轴 1D 投影拟合单应 → 反向双线性重采样（强度 <1.2% 不触发） | 已实现；单测 3 条（`perspective.test.ts`）；接入 `analyzeChart` |
 | `apps/web/src/ui/VerifyPanel.tsx` | 「核验」页签：置信度、摘要、冲突列表（可听）、8 条规则明细、逐点表 | 已实现 |
 | `apps/web/src/app.tsx` | 应用壳：四模式页签、设置、读屏接管常驻状态区（`<main>` 顶部 `visually-hidden` `role="status" aria-live="polite" aria-atomic="true"`） | 已实现；读屏状态区由 E2E 自动化验证 |
 | `apps/web/src/verify/index.ts` | 核验摘要句 | 已实现 |
@@ -71,7 +72,7 @@
 | `packages/narrate/`、`packages/media/`、`packages/bench/` | 播报模板、探索映射、数据集与指标 | 已实现 |
 | `packages/bench/src/synthetic.ts` / `degraded.ts` | 300 例合成集（四类故障）、60 例降质集与 30 例合成透视压力集（`PERSPECTIVE_DEGRADATIONS = ["keystone", "oblique"]`）生成器 | 已实现；单测覆盖透视压力集 |
 | `packages/bench/datasets/synthetic-300/cases.json`、`degraded-60/cases.json`、`perspective-30/cases.json` | 三份评测快照（金标/预测/问答/耗时） | 可离线复算 |
-| `docs/bench.md`、`docs/bench-degraded.md`、`docs/bench-perspective.md`、`docs/bench-compare.md` | 真实管线评测报告、合成透视压力集基线、对照实验（有/无核验层） | 已生成 |
+| `docs/bench.md`、`docs/bench-degraded.md`、`docs/bench-perspective.md`、`docs/bench-compare.md` | 真实管线评测报告、合成透视压力集（30/30）、对照实验（有/无核验层） | 已生成 |
 | `docs/bench/v1.0.0.md` | 版本评测归档（合成集 + 降质集 + 透视压力集 + 对照实验四部分，`pnpm bench:all` 生成；历史归档 `v1.0.0-alpha.7.md` 保留） | 已生成 |
 | `docs/handbook.md` | 开发总纲（v0.8）：产品定义、Chart-IR、核验规则、评测、排期 | 已同步 |
 | `docs/a11y-walkthrough.md` | 读屏人工走查清单（13 屏表、手势/键盘等价、记录表待填；顶部标注未人工走查） | 已建立，人工待填 |
@@ -123,7 +124,7 @@
 | 阈值自校准 / 按退化程度调整 | 现为固定阈值（柱 5%、折线 8%、饼 5 个百分点、软 2%）；末位精度采信已吸收 ±1 量化误差 | 阈值与 OCR 误读叠加可能仍造成个别误报 |
 | 真实视障用户对「更信谁、为什么」话术的理解度测试 | 未开始 | 话术是设计假设，需要真人验证 |
 | Tier 0 vs Tier 1 定量对照 | 未量化（无头环境无 VLM 运行时，Tier 1 未启用；真实 WebGPU 复测本轮受 429/CORS 未完成）；仅有代码层约束与单测 | 手册 §20.3 要求证明 Tier 1 只是增益 |
-| 透视校正与真实翻拍 | 合成透视压力集基线 20/30 未通过（oblique 柱读数偏高、keystone 柱偏低 2–3、keystone 折线 2 例 no_calibration 全空、oblique 饼图扇区角度误读）；现有纠偏只 ±6° 倾斜 | 真实翻拍普遍带透视，需要单应校正与真实样本验证 |
+| 透视校正与真实翻拍 | 合成透视校正已完成（30/30，0 例未通过）；残留：无坐标轴网格的饼图不估计单应（靠椭圆参数角近似）、强透视+缺线/强反光可能估计失败回退、未做镜头畸变与卷曲校正 | 真实翻拍仍缺样本验证（强反光、摩尔纹、阴影、遮挡、镜头畸变） |
 
 ### 6.3 下一步打算验证什么（按优先级）
 
@@ -133,7 +134,7 @@
 | 内核独立安装与一行嵌入（§4.2 第 8 条） | `pnpm pack:kernel` 打 8 个 tarball，空项目只装 tarball 跑校验/核验/播报/问答；`examples/blank-embed.html` 一行 iframe 嵌入离线包 | 不引用仓库源码即可跑通；iframe 内概览出现且无异常/非预期外网请求 | **已完成 tarball 与 iframe 验证（2026-12-29）**：规则 8/8，`pnpm check:embed` 通过；公共 npm registry 发布与 `<chart-reader>` 组件未做（1.0 后续） |
 | 浏览器性能打点与演示素材 | `pnpm perf` 测首句文本就绪与探索按键响应；`pnpm assets` 截图与 GIF；`pnpm video` 录屏 + 合成旁白 | 可复现命令与数字；口径如实标注 | **已完成桌面无头口径（2026-12-29）**：首句 956.5/434.6/396.7 ms、按键中位 0.6 ms；5 图 + GIF；1′37″ 视频底稿；中端 Android 真机与真人实拍视频未做（1.0 后续） |
 | 真实手机翻拍样本 | 收集 20–30 张真实手机拍照/扫描件（含透视、反光、阴影），建独立样本集并跑真实管线 | 与降质集分开报告，不混口径 | 未完成（需用户提供样本）；1.0 后续（不递增版本号） |
-| 合成透视压力集 | 单应变形 keystone/oblique 各 15 张，跑真实管线 | 如实记录基线，不隐藏失败样本 | **已完成基线（1.0.0）**：20/30 未通过（数值偏差 20、误报 15、结构 1、问答 1）；透视校正未实现 |
+| 合成透视压力集 | 单应变形 keystone/oblique 各 15 张，跑真实管线 | 如实记录，不隐藏失败样本 | **已通过（1.0.0）**：30/30，0 例未通过；透视校正已实现 |
 | 核验规则补强 | 实现 `point_count` 与几何目标数比对；补 `stacked_sum` 或明确标为不支持；`axis_linear` 未标定分支与对数轴判断 | 新增单测覆盖，合成集召回不降、误报不升 | **已完成（alpha.7）**：`point_count` 点数—横轴刻度交叉核对、`axis_linear` 对数轴判据、堆叠柱检测并明示不支持（`stacked_chart` 封顶 0.5）；分段求和与右轴解析仍不在本期 |
 | 双轴与图型不确定 | 检测双纵轴并降权或提示 | 遇到双轴图不给出误导性读数 | **已完成（alpha.7）**：右侧刻度列检测 → `dual_axis` 冲突、只按左轴读、置信度封顶 0.6 |
 | 视障用户试用 | 邀请 2–3 位视障读者远程试用，记录探索、提问、听冲突话术的理解情况 | 至少 2 份可引用记录；修正明显听不懂的话术 | 2027-01 第 2 周 |
@@ -147,10 +148,10 @@
 ```bash
 corepack enable && pnpm install
 pnpm fetch:ocr        # 下载 eng + chi_sim 4.0.0_fast 到 apps/web/public/ocr（约 9.7 MB）
-pnpm test             # 22 个文件 133 条测试通过
+pnpm test             # 23 个文件 136 条测试通过
 pnpm build            # PWA 构建（apps/web/dist）
 pnpm e2e              # 无头 Chromium：三张示例图、规则问答、核验、无障碍与窄屏仿真、拦截外网
-pnpm package:offline  # 产出 apps/web/dist-offline/ 与 dist-offline.zip（11 文件 10.33 MB）
+pnpm package:offline  # 产出 apps/web/dist-offline/ 与 dist-offline.zip（11 文件 10.34 MB）
 pnpm e2e:offline      # 无头 Chromium 验证离线包
 pnpm bench:real       # 无头 Chromium 跑 300 例合成集，写 docs/bench.md（约 48 s）
 pnpm bench:degraded   # 无头 Chromium 跑 60 例降质集，写 docs/bench-degraded.md（约 20 s）
@@ -171,7 +172,7 @@ pnpm video            # 前置 pnpm package:offline；重录 docs/demo/chartear-
 
 - 只支持柱状图、折线图、饼图三类；地图、流程图、公式、工程图、三维图不在范围，会明确提示不支持。
 - 只在桌面 Chromium（无头 PWA + 离线包 E2E，含 390×844 窄屏仿真，非真机）与有头 Chrome（macOS 硬件 WebGPU 探针）上实测；Safari、Firefox、三设备真机与读屏软件人工全流程未验证。
-- 未在真实手机翻拍/相机照片上验证；降质集为合成 SVG 栅格化后叠加六种退化；透视压力集为合成单应变形（keystone/oblique），现有纠偏只做 ±6° 倾斜、不做透视校正。
+- 未在真实手机翻拍/相机照片上验证；降质集为合成 SVG 栅格化后叠加六种退化；透视压力集为合成单应变形（keystone/oblique）且已 30/30 通过，但真实翻拍（强反光、摩尔纹、阴影、遮挡、镜头畸变）仍未量化。
 - 读屏接管常驻状态区与窄屏仿真已自动化，但 VoiceOver / TalkBack 人工走查尚未进行（`docs/a11y-walkthrough.md` 记录表待填）；本轮 Tier 1 真实 WebGPU 复测未取到输出，解析器改进由单测覆盖。
 - 核验只说明「多路证据是否一致」，不判断图表本身对错，不构成审计、医疗或财务结论。
 - 性能数字来自桌面无头 Chromium 的脚本打点（首句为「概览文本渲染到页面」、探索为按键→transcript 文本更新，不含系统 TTS 起播、Web Audio 起音与振动），不是中端 Android 真机实测；演示视频为无头脚本截帧 + 系统合成中文旁白，没有真人手指特写、真实读屏画面与真实播报音频，是 2′30″ 正式版的底稿。
@@ -184,7 +185,7 @@ pnpm video            # 前置 pnpm package:offline；重录 docs/demo/chartear-
 - 每周进度记录：[docs/weekly/](./docs/weekly/)（含本周记录与模板）
 - 版本变更：[CHANGELOG.md](./CHANGELOG.md)
 - 开发总纲：[docs/handbook.md](./docs/handbook.md)
-- 评测报告：[docs/bench.md](./docs/bench.md)（合成集）、[docs/bench-degraded.md](./docs/bench-degraded.md)（降质集）、[docs/bench-perspective.md](./docs/bench-perspective.md)（合成透视压力集基线）、[docs/bench-compare.md](./docs/bench-compare.md)（对照实验）、版本归档 [docs/bench/v1.0.0.md](./docs/bench/v1.0.0.md)（历史归档 [v1.0.0-alpha.7.md](./docs/bench/v1.0.0-alpha.7.md)）
+- 评测报告：[docs/bench.md](./docs/bench.md)（合成集）、[docs/bench-degraded.md](./docs/bench-degraded.md)（降质集）、[docs/bench-perspective.md](./docs/bench-perspective.md)（合成透视压力集）、[docs/bench-compare.md](./docs/bench-compare.md)（对照实验）、版本归档 [docs/bench/v1.0.0.md](./docs/bench/v1.0.0.md)（历史归档 [v1.0.0-alpha.7.md](./docs/bench/v1.0.0-alpha.7.md)）
 - 无障碍走查：[docs/a11y-walkthrough.md](./docs/a11y-walkthrough.md)（清单与记录表，人工待填）
 - 1 页说明：[docs/one-pager.md](./docs/one-pager.md)
 - 性能打点：[docs/perf.md](./docs/perf.md)（桌面无头口径，`pnpm perf` 生成）

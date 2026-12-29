@@ -24,21 +24,21 @@
 
 - 300 例合成集（含 60 张四类注入故障）：分类 100%、结构 100%、数值误差中位 0%、冲突召回 100%、误报 0%。
 - 60 例降质集（模糊/旋转/JPEG/低清/反光/偏色）：同上 100%，0 例未通过。
-- 消融对照：有核验层 0 例未通过 vs 无核验层 64 例；合成透视压力集 30 例基线 20/30 未通过（如实公开）；22 个测试文件 133 条单测。
+- 消融对照：有核验层 0 例未通过 vs 无核验层 64 例；30 例合成透视压力集（俯拍梯形/斜拍单应变形）透视校正后 30/30 通过、数值 P90 1.8%、误报 0%；23 个测试文件 136 条单测。
 - 归档：[`docs/bench/v1.0.0.md`](./bench/v1.0.0.md) · 报告：`bench.md` / `bench-degraded.md` / `bench-perspective.md` / `bench-compare.md` · 时延：`perf.md`
 
 ## 路线（2 行）
 
 - `1.0.0`（当前）：柱/折线/饼 Tier 0 全链路 + 核验 + 规则问答 + 可选 Tier 1 + 离线包 + 指标报告；版本固定不再递增。
-- 1.0 后续（不递增版本号）：真实手机翻拍样本与透视校正、VoiceOver/TalkBack 人工走查、三设备真机、真实视障用户测试；更长期：6–10 类图、npm 内核发版、嵌入件与机构离线包。
+- 1.0 后续（不递增版本号）：真实手机翻拍样本、VoiceOver/TalkBack 人工走查、三设备真机、真实视障用户测试；更长期：6–10 类图、npm 内核发版、嵌入件与机构离线包。
 
 ## 链接
 
 - GitHub：<https://github.com/ntars/chartear> · Pages：<https://ntars.github.io/chartear/> · 标签：`v1.0.0`
-- 单文件：`pnpm build:single` → `apps/web/dist-single/chartear.html`（238.54 kB，可拷走离线用）
+- 单文件：`pnpm build:single` → `apps/web/dist-single/chartear.html`（248.74 kB，可拷走离线用）
 - 演示：[`docs/assets/demo.gif`](./assets/demo.gif)（10 秒动图）· [`docs/demo/chartear-demo-1.0.0.mp4`](./demo/chartear-demo-1.0.0.mp4)（约 1′37″ 脚本化录屏 + 合成旁白，视频底稿）
 - 内核：[`docs/npm-kernel.md`](./npm-kernel.md)（8 个 `@chartear/*` 包 tarball 独立安装 demo；一行 iframe 嵌入示例 `examples/blank-embed.html`）
 
 ## 如实声明（未验证项）
 
-真实手机翻拍/相机照片与透视校正、读屏软件人工走查（VoiceOver / TalkBack）、三设备真机 E2E、真实视障用户试用、Tier 1 真实 WebGPU 原始输出复测（受镜像 429/CORS 阻塞）尚未完成；390×844 为浏览器视口仿真，不是真机。所有未完成项记为「1.0 后续（不递增版本号）」。
+真实手机翻拍/相机照片（合成透视校正已实现并 30/30 通过，真实翻拍不等同合成）、读屏软件人工走查（VoiceOver / TalkBack）、三设备真机 E2E、真实视障用户试用、Tier 1 真实 WebGPU 原始输出复测（受镜像 429/CORS 阻塞）尚未完成；390×844 为浏览器视口仿真，不是真机。所有未完成项记为「1.0 后续（不递增版本号）」。

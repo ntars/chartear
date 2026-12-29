@@ -23,6 +23,7 @@ import {
 } from "@chartear/extract-ocr";
 import { verify } from "@chartear/verify";
 import { deskewBitmap } from "./deskew";
+import { rectifyPerspective } from "./perspective";
 import type { VlmResult } from "@chartear/extract-vlm";
 
 export interface AnalyzeTimings {
@@ -73,12 +74,16 @@ export async function analyzeChart(
   bitmap: ImageBitmap,
   options: AnalyzeOptions,
 ): Promise<AnalyzeResult> {
-  const deskewed = await deskewBitmap(bitmap);
-  if (!deskewed) return analyzeBitmap(bitmap, options);
+  // 先透视拉正（仅明显梯形/斜四边形时触发），再做小角度倾斜纠偏
+  const rectified = await rectifyPerspective(bitmap);
+  const base = rectified ?? bitmap;
+  const deskewed = await deskewBitmap(base);
+  const working = deskewed ?? base;
   try {
-    return await analyzeBitmap(deskewed, options);
+    return await analyzeBitmap(working, options);
   } finally {
-    deskewed.close();
+    deskewed?.close();
+    rectified?.close();
   }
 }
 

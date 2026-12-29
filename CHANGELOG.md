@@ -4,9 +4,36 @@
 
 ## [Unreleased]
 
+### 1.0.0 透视校正（2026-12-29，版本仍固定 `1.0.0`）
+
 ### Added
 
-- 暂无（见下一版本）。
+- **浏览器内透视校正**（`apps/web/src/perspective.ts`，新文件，约 600 行，纯 Canvas 2D、无新依赖）：
+  - `inkPoints`：中性深色墨迹掩码（`chroma < 60 && lum < p95(lum) − 8`），排除彩色柱/饼与浅色网格，只留坐标轴、刻度、文字与深色线条。
+  - `detectLines`：霍夫变换（θ 0–180° step 0.5°、ρ 1 px、3×3 局部极大、阈值 ≥ 55，确定性 LCG 部分洗牌子采样 ≤ 14000 点）取前 40 候选，再对每条线做 3 轮 PCA 精修（band 2.5→2.12→1.8 px），输出方向、法线、支撑点数、跨度、覆盖率、填充率与端点；过滤短于 0.22×长边（排除标题文字伪线）、按水平/竖直族阈值筛选并去重。
+  - `estimateHomography`：以最长水平线为锚，取水平族（|Δθ| ≤ 20°、跨度 0.62–1.35×锚、右端 x 差 ≤ 0.08W、去重后 ≤ 8 条且 ≥ 4 条）；水平消失点 `vh` 用 Σ l̂l̂ᵀ 最小特征向量（Jacobi 3×3），竖轴取锚左端附近跨度最大者；沿竖轴 1D 投影拟合 `s_k = (q0 + k q1)/(1 + k p1)`（最小二乘 + 最大残差 ≤ 2.5 px）取最长连续子序列，解出单应列 `c1`（右端点中位 α）、`c2`、`c3`，端点校验误差 ≤ 12 px×（长边/720）；非仿射强度 `max(|topW/botW−1|, |leftH/rightH−1|) ≥ 0.012` 才触发。
+  - `rectifyPerspective`：按输出映射 `K = Hom·Maff⁻¹`（目标绘图区 x 0.135W–0.955W、y 0.19H–0.83H）反向重采样，输出上限 1920 px 边，源采样在 ≤ 720 px 估计图上做双线性插值，越界填白；已方正图与纯旋转返回 `null` 走原 ±6° 剪切纠偏。
+- **饼图斜拍椭圆参数角采样**（`packages/extract-geo/src/index.ts` `detectPie`）：盒内彩色像素二阶矩 `C` 求对称正定平方根得形状矩阵 `A = 2·C^½`，沿 `(sinθ, −cosθ)` 经 `A` 映射采样（对斜拍压扁的椭圆按参数角而非极角扫描）；门限 `hi ≤ 0.75×长边 && lo ≥ 0.26×长边 && 0.55 ≤ lo/hi < 0.985`，近圆退回正圆采样（避免反光/噪声下矩估计误启用打碎扇区）。
+- **饼图首块跨 0° 图例对齐修复**（`packages/ir/src/fuse.ts`）：`sliceAtAngle` 改为模 360 相对偏移；`fusePieChart` 在按起始角排序后把起始边界离 0°（正上方）最近的块旋转到队首，修复首块跨 0° 时图例按序号整体错位一档；`detectPie` 的 `startAngle` 仍归一到 [0, 360)。
+- **透视校正单测**（`apps/web/src/perspective.test.ts`，3 条）：墨迹掩码（白底中性深色计入、蓝色柱不计入）；干净合成网格图检出 ≥5 条水平线 + ≥1 条竖轴且 `estimateHomography` 返回 `null`；梯形透视（gx=0, gy=0.015）估计成功（m=6、残差 <1e-3、强度 >0.05），`project(u,v,gx,gy)` 多点重投影误差 < 2 px。
+
+### Changed
+
+- `apps/web/src/pipeline.ts` `analyzeChart`：先 `rectifyPerspective(bitmap)`（仅明显透视时返回新位图），再 `deskewBitmap(base)`，`finally` 中关闭新建位图。
+- `scripts/bench-real.ts` 透视集 `knownIssues` 改写为现状（已实现校正算法、残留局限：无网格饼图不估单应、强透视+缺线/反光可能回退、未做镜头畸变与卷曲）。
+- `docs/bench-perspective.md` 与 `packages/bench/datasets/perspective-30/cases.json` 由 `pnpm bench:perspective` 重新生成。
+- 文档同步：`README.md`、`README.en.md`、`PROJECT.md`、`docs/handbook.md`、`docs/one-pager.md`、`docs/weekly/*`、`docs/bench/v1.0.0.md`（归档）。
+
+### Verified
+
+- **30 例合成透视压力集**（`pnpm bench:perspective`）：分类 100.0%、结构 100.0%、数值误差中位 0.0% / P90 1.8%、误报 0.0%、问答 100.0%；中位 766 ms / P90 1162 ms；**0 例未通过**（此前 20/30 未通过）。
+- **60 例降质集**（`pnpm bench:degraded`）：0 例未通过，不回归（反光样本 `pie-009@glare` 因 `lo/hi < 0.985` 门限退回正圆采样恢复）。
+- **300 例合成集**（`pnpm bench:real`）：0 例未通过，不回归。
+- **单元测试**：23 个文件 136 条通过（新增 3 条透视单测）。
+
+### Known limitations
+
+- 仍为合成单应变形（keystone 上边收窄约 84%、oblique 单侧斜拍），不是真实手机照片；无坐标轴网格的饼图不估计单应（靠椭圆参数角近似）；强透视叠加缺线/强反光可能估计失败回退；未做镜头畸变与卷曲校正。
 
 ## [1.0.0] - 2026-12-28
 

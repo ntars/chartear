@@ -681,15 +681,77 @@ function detectPie(
   const cy = (box.y0 + box.y1) / 2;
   const radius = (bw + bh) / 4;
 
-  // 采样一圈
+  // 透视/斜拍会把饼压成椭圆：用彩色像素二阶矩估计椭圆形状矩阵 A（均匀椭圆协方差 = A·Aᵀ/4），
+  // 采样时按「未畸变圆的参数角」走 A·(sinφ, -cosφ) 而非图像极角——后者在斜拍下
+  // 会把各扇区角度按方向压缩/拉伸几度。A 的旋转自由度不影响扫角差，无需定主轴朝向。
+  // 估计异常（长宽比/半径越界）时退回正圆。
+  let m00 = radius;
+  let m01 = 0;
+  let m11 = radius;
+  {
+    let cxx = 0;
+    let cxy = 0;
+    let cyy = 0;
+    let cnt = 0;
+    for (let y = box.y0; y <= box.y1; y += 1) {
+      for (let x = box.x0; x <= box.x1; x += 1) {
+        const o = (y * width + x) * 4;
+        const r = data[o]!;
+        const g = data[o + 1]!;
+        const b = data[o + 2]!;
+        const a = data[o + 3]!;
+        if (a < 16) continue;
+        if (Math.max(r, g, b) - Math.min(r, g, b) < 40) continue;
+        const dx = x - cx;
+        const dy = y - cy;
+        cxx += dx * dx;
+        cxy += dx * dy;
+        cyy += dy * dy;
+        cnt += 1;
+      }
+    }
+    if (cnt >= 200) {
+      cxx /= cnt;
+      cxy /= cnt;
+      cyy /= cnt;
+      const det = cxx * cyy - cxy * cxy;
+      const tr = cxx + cyy;
+      // 2×2 对称正定矩阵平方根：C^½ = (C + √det·I) / √(tr + 2√det)
+      if (det > 0) {
+        const sd = Math.sqrt(det);
+        const denom = Math.sqrt(tr + 2 * sd);
+        if (denom > 0) {
+          const e00 = ((cxx + sd) / denom) * 2;
+          const e01 = (cxy / denom) * 2;
+          const e11 = ((cyy + sd) / denom) * 2;
+          const ax = Math.hypot(e00, e01);
+          const ay = Math.hypot(e01, e11);
+          const lo = Math.min(ax, ay);
+          const hi = Math.max(ax, ay);
+          const maxSide = Math.max(bw, bh);
+          const plausible =
+            hi <= maxSide * 0.75 && lo >= maxSide * 0.26 && lo / hi >= 0.55 && lo / hi < 0.985;
+          if (plausible) {
+            m00 = e00;
+            m01 = e01;
+            m11 = e11;
+          }
+        }
+      }
+    }
+  }
+
+  // 采样一圈（沿椭圆参数角）
   const BINS = 720;
   const colors: (readonly [number, number, number, number] | null)[] = [];
   for (let i = 0; i < BINS; i += 1) {
     const ang = ((i + 0.5) / BINS) * Math.PI * 2;
     let found: readonly [number, number, number, number] | null = null;
     for (const frac of [0.78, 0.68, 0.86]) {
-      const px = cx + Math.sin(ang) * radius * frac;
-      const py = cy - Math.cos(ang) * radius * frac;
+      const ux = Math.sin(ang) * frac;
+      const uy = -Math.cos(ang) * frac;
+      const px = cx + m00 * ux + m01 * uy;
+      const py = cy + m01 * ux + m11 * uy;
       const c = colorAt(data, width, height, px, py);
       if (!c || c[3] < 16) continue;
       const chroma = Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2]);
