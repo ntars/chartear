@@ -4,6 +4,30 @@
 
 ## [Unreleased]
 
+### 1.0.0 几何层第五轮：线稿饼图 Hough 检测与手绘网格折线恢复（2026-12-29，版本仍固定 `1.0.0`）
+
+### Changed
+
+- **局部自适应墨迹掩膜**（`packages/extract-geo/src/index.ts`）：新增 `localInkMask(data, width, height)`——亮度积分图求局部均值（半径 `max(8, min(28, round(0.02×短边)))`），`chroma < 40 && lum < 局部均值 - 12` 判为墨迹；纸面受光不匀（阴影/褶皱/泛黄）时固定阈值 `lum < 170` 会把整片纸面染黑，局部相对阈值可稳定分离墨迹。
+- **投影法抹网格**（新增 `stripGridByProjection(mask, width, height)`）：真实照片/手绘网格被抗锯齿、断笔打断成虚线，`stripGridLines` 的「连续长段」抹不掉；改为列（行）滑动窗口覆盖率——窗口长 `max(20, round(0.35×高/宽))`，窗口内墨迹占比 ≥ 0.3 判为网格线并抹掉该窗口段 ±2px。
+- **折线恢复路径**（`analyzePixels` 折线分支）：前三条路径均失败后新增第四条——`localInkMask` → `stripGridByProjection` → `pickLinePoints(..., minSeedWidth)`；`pickLinePoints` 新增可选参数 `minSeedWidth`（默认仍为 `max(36, 0.08×宽)`，第四条路径传 `max(14, round(0.05×宽))`），网格把折线切成短段时放宽种子门槛，缺口由原有颜色续接逻辑跨回。
+- **共享切扇区函数**（新增 `slicePieFromEllipse(cx, cy, a, b, theta, darkMask, width, height, ringFracs, ringMin)`）：把原 `tryGrayscalePieFromBlob` 内联的环覆盖校验 + 径向长连续段打分 + 环形聚类切扇区抽为公共函数；`tryGrayscalePieFromBlob` 保留质心/二阶矩椭圆拟合与形状校验（`inside ≥ 0.9`、`fill ∈ [0.72, 1.3]`）后调用之（环半径三档 `[0.96, 1.04, 1.12]`、环门槛 0.35）。
+- **线稿饼图检测**（`detectPieGrayscale` 新增第三路径 `detectPieOutline`）：无填充、纸面不匀的铅笔/线稿饼——局部墨迹掩膜半分辨率取点 → Hough 直线（180 角度 × rho 累加器，票数门槛 `max(20, round(0.07×短边/2))`，NMS 取前 36 条）→ 两两求交并按 8px 网格聚类求圆心（票数 ≥ 10）→ 径向扇形校验（过圆心线数 ≥ 8 且方向桶 ≥ 8，排除线图/网格的横竖伪圆心）→ 每 1° 沿射线找最远墨迹点 → 固定圆心圆锥曲线 `A·dx² + B·dx·dy + C·dy² = 1` 最小二乘（迭代 5 轮剔除相对误差 ≥ 5% 的外点）→ 尺度校验（`a ≥ max(70, 0.16×短边)`、`b ≥ 30`、`b/a ≥ 0.5`）→ `slicePieFromEllipse(..., [0.94, 0.97, 1.0, 1.03, 1.06], 0.5)`。
+- **新增 2 条单测**（`packages/extract-geo/test/geo-shapes.test.ts`）：无填充线稿饼图（横向亮度渐变纸面 + 9 条径向分界线，切出 9 扇区）；手绘断线网格折线（局部墨迹掩膜 + 投影抹网格 + 放宽种子门槛后颜色续接还原 4 个拐点）。
+- 文档同步：`docs/bench-chartarena.md`（重跑刷新，已知局限补残留 3 例）、`scripts/bench-chartarena.ts`（局限模板同步）、`README.md`、`README.en.md`、`PROJECT.md`、`docs/handbook.md`（v0.18：§1.2、§13.1、§17、§20、附录 D）、`docs/one-pager.md`、`docs/weekly/2026-12-28.md`。
+
+### Verified
+
+- **ChartArena 72 张复跑**（`pnpm bench:chartarena`）：管线成功产出 IR 98.6%（前 97.2%）、图型分类准确率 95.8%（前 93.1%）、核验 pass 14 / warn 33 / fail 24 / 无 1（前 14 / 33 / 23 / 2）、宽松数值召回 micro 15.0% / macro 19.1%（前 14.7% / 18.8%）、带金标数值的 pass 例 8/13 预测值全部命中、中位 1370 ms / P90 4319 ms；图型准确率 bar 22/24（91.7%）、line 23/24（95.8%）、pie 24/24（100.0%）。
+  - 分类修正 2 例：`pie-随拍手绘-2b7ea3be` 由 line 改判 pie（线稿饼，11 扇区，圆心 590,897、半径 528）；`line-随拍手绘-1eac107b` 由未识别改判 line（23 点）。
+- **不回归**：合成 300 例分类/结构/冲突召回/问答 100%、误报 0%、0 例未通过；降质 60 例与透视 30 例均 100%、0 例未通过、误报 0（`--no-write` 对照）。
+- 门禁：`format:check`、`lint`、`typecheck`、`test`（24 文件 155 条）、`build` 通过。
+
+### Known limitations
+
+- 外部集残留 3 例：深蓝背景亮柱（`07158db1`）与紫边手绘斜线柱（`2181436b`）仍判 line（柱底渐变/基线不齐，柱簇无法成簇）；点阵/手绘网格双系列折线（`03f4256c`）投影抹网格后只剩碎段，仍未被识别；双系列折线目前通常只提取一条曲线（`1eac107b` 只取一条 23 点折线）。
+- 外部集核验 `pass` 口径偏宽松与 S1 OCR 标签/数值召回问题未在本轮处理。
+
 ### 1.0.0 几何层第四轮：斜线填充手绘柱与花纹灰阶饼（2026-12-29，版本仍固定 `1.0.0`）
 
 ### Changed

@@ -346,14 +346,16 @@ function pickLinePoints(
   width: number,
   height: number,
   data: Uint8ClampedArray | Uint8Array,
+  minSeedWidth?: number,
 ): GeoPoint[] | null {
+  const minW = minSeedWidth ?? Math.max(36, width * 0.08);
   let best: { comp: Component; score: number } | null = null;
   for (const comp of comps) {
     const cw = comp.x1 - comp.x0 + 1;
     const ch = comp.y1 - comp.y0 + 1;
     if (comp.area < 100 || cw < 10 || ch < 6) continue;
     // 多道网格线可能把折线切成较短的段：门槛放宽，选中后再向两侧续接回整条线
-    if (cw < Math.max(36, width * 0.08) || cw < ch * 1.2) continue;
+    if (cw < minW || cw < ch * 1.2) continue;
     const fill = comp.area / (cw * ch);
     if (fill > 0.35) continue;
     const perColumn = comp.area / cw;
@@ -1106,6 +1108,133 @@ function stripGridLines(mask: Uint8Array, width: number, height: number): Uint8A
 }
 
 /**
+ * 局部自适应墨迹掩膜：纸张受光不匀（阴影、褶皱、泛黄）时固定阈值会把整片暗纸当成墨迹；
+ * 改为与局部窗口均值比较（暗于局部均值 K 且无饱和色），把纸面阴影滤掉、留下笔迹/线条。
+ */
+function localInkMask(
+  data: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+): Uint8Array {
+  const total = width * height;
+  const lum = new Float32Array(total);
+  const chroma = new Uint8Array(total);
+  for (let i = 0; i < total; i += 1) {
+    const o = i * 4;
+    const r = data[o]!;
+    const g = data[o + 1]!;
+    const b = data[o + 2]!;
+    lum[i] = 0.299 * r + 0.587 * g + 0.114 * b;
+    chroma[i] = Math.max(r, g, b) - Math.min(r, g, b);
+  }
+  const rad = Math.max(8, Math.min(28, Math.round(Math.min(width, height) * 0.02)));
+  const stride = width + 1;
+  const integ = new Float64Array(stride * (height + 1));
+  for (let y = 0; y < height; y += 1) {
+    let row = 0;
+    for (let x = 0; x < width; x += 1) {
+      row += lum[y * width + x]!;
+      integ[(y + 1) * stride + x + 1] = integ[y * stride + x + 1]! + row;
+    }
+  }
+  const out = new Uint8Array(total);
+  const K = 12;
+  for (let y = 0; y < height; y += 1) {
+    const y0 = Math.max(0, y - rad);
+    const y1 = Math.min(height, y + rad + 1);
+    for (let x = 0; x < width; x += 1) {
+      const i = y * width + x;
+      if (chroma[i]! >= 40) continue;
+      const x0 = Math.max(0, x - rad);
+      const x1 = Math.min(width, x + rad + 1);
+      const sum =
+        integ[y1 * stride + x1]! -
+        integ[y0 * stride + x1]! -
+        integ[y1 * stride + x0]! +
+        integ[y0 * stride + x0]!;
+      if (lum[i]! < sum / ((x1 - x0) * (y1 - y0)) - K) out[i] = 1;
+    }
+  }
+  return out;
+}
+
+/**
+ * 投影法剔除网格线：真实照片/手绘网格线常被抗锯齿/断笔打断成虚线，靠「连续长线段」的
+ * stripGridLines 抹不掉；改为滑动窗口覆盖率——某列（行）在长度 ≥ 0.35 倍图高（宽）的窗口里
+ * 墨迹占比 ≥ 0.3 判为竖（横）网格线，抹掉该窗口段。网格线只有 1–3px 宽，折线缺口由
+ * pickLinePoints 的颜色续接跨回。
+ */
+function stripGridByProjection(mask: Uint8Array, width: number, height: number): Uint8Array {
+  const out = mask.slice();
+  const thr = 0.3;
+  const vLen = Math.max(20, Math.round(height * 0.35));
+  for (let x = 0; x < width; x += 1) {
+    let sum = 0;
+    for (let y = 0; y < vLen; y += 1) sum += mask[y * width + x]!;
+    let best = sum;
+    let bestY = 0;
+    for (let y = 1; y + vLen <= height; y += 1) {
+      sum += mask[(y + vLen - 1) * width + x]! - mask[(y - 1) * width + x]!;
+      if (sum > best) {
+        best = sum;
+        bestY = y;
+      }
+    }
+    if (best / vLen >= thr) {
+      for (let y = Math.max(0, bestY - 2); y < Math.min(height, bestY + vLen + 2); y += 1) {
+        out[y * width + x] = 0;
+      }
+    }
+  }
+  const hLen = Math.max(20, Math.round(width * 0.35));
+  for (let y = 0; y < height; y += 1) {
+    let sum = 0;
+    for (let x = 0; x < hLen; x += 1) sum += mask[y * width + x]!;
+    let best = sum;
+    let bestX = 0;
+    for (let x = 1; x + hLen <= width; x += 1) {
+      sum += mask[y * width + x + hLen - 1]! - mask[y * width + x - 1]!;
+      if (sum > best) {
+        best = sum;
+        bestX = x;
+      }
+    }
+    if (best / hLen >= thr) {
+      for (let x = Math.max(0, bestX - 2); x < Math.min(width, bestX + hLen + 2); x += 1) {
+        out[y * width + x] = 0;
+      }
+    }
+  }
+  return out;
+}
+
+function solve3(
+  a11: number,
+  a12: number,
+  a13: number,
+  a21: number,
+  a22: number,
+  a23: number,
+  a31: number,
+  a32: number,
+  a33: number,
+  b1: number,
+  b2: number,
+  b3: number,
+): [number, number, number] | null {
+  const det =
+    a11 * (a22 * a33 - a23 * a32) - a12 * (a21 * a33 - a23 * a31) + a13 * (a21 * a32 - a22 * a31);
+  if (Math.abs(det) < 1e-12) return null;
+  const d1 =
+    b1 * (a22 * a33 - a23 * a32) - a12 * (b2 * a33 - a23 * b3) + a13 * (b2 * a32 - a22 * b3);
+  const d2 =
+    a11 * (b2 * a33 - a23 * b3) - b1 * (a21 * a33 - a23 * a31) + a13 * (a21 * b3 - b2 * a31);
+  const d3 =
+    a11 * (a22 * b3 - b2 * a32) - a12 * (a21 * b3 - b2 * a31) + b1 * (a21 * a32 - a22 * a31);
+  return [d1 / det, d2 / det, d3 / det];
+}
+
+/**
  * 密度闭包：局部窗口内前景像素占比 ≥ density 的像素置 1。
  * 把斜线/点阵/彩铅填充区域闭合成实心块（手绘柱、花纹填充饼图），避免填充率低导致连通域碎裂。
  */
@@ -1194,7 +1323,10 @@ function detectPieGrayscale(
       if (gx + gy >= 12) edge[i] = 1;
     }
   }
-  return tryBlobs(densityClosed(edge, width, height, 8, 0.45));
+  const texture = tryBlobs(densityClosed(edge, width, height, 8, 0.45));
+  if (texture) return texture;
+  // 3) 线稿饼图（内部无填充、纸面受光不匀）：Hough 径向线 + 外缘椭圆拟合
+  return detectPieOutline(data, width, height);
 }
 
 function tryGrayscalePieFromBlob(
@@ -1250,10 +1382,6 @@ function tryGrayscalePieFromBlob(
   const theta = 0.5 * Math.atan2(2 * cxy, cxx - cyy);
   const cosT = Math.cos(theta);
   const sinT = Math.sin(theta);
-  const toXY = (ux: number, uy: number): [number, number] => [
-    cx + ux * cosT - uy * sinT,
-    cy + ux * sinT + uy * cosT,
-  ];
   // 形状校验：密度块像素基本都落在椭圆内（矩形网格块的四角在椭圆外，会被拒绝）
   let inside = 0;
   for (let y = blob.y0; y <= blob.y1; y += 1) {
@@ -1269,6 +1397,43 @@ function tryGrayscalePieFromBlob(
   if (inside / n < 0.9) return null;
   const fill = n / (Math.PI * a * b);
   if (fill < 0.72 || fill > 1.3) return null;
+  return slicePieFromEllipse(
+    cx,
+    cy,
+    a,
+    b,
+    theta,
+    darkMask,
+    width,
+    height,
+    [0.96, 1.04, 1.12],
+    0.35,
+  );
+}
+
+/**
+ * 给定椭圆（中心 / 半轴 / 长轴角）对灰阶饼图做校验与切扇区：圆周墨迹覆盖 + 径向分界线打分。
+ * 径向分界线：每个参数角沿 0.28–0.94 半径逐像素采样，分界线必须是连续的一条暗线；
+ * 斜线/点阵/花纹填充只会在采样线上留下断续暗点，最长连续暗段短，不会被当成分界线。
+ */
+function slicePieFromEllipse(
+  cx: number,
+  cy: number,
+  a: number,
+  b: number,
+  theta: number,
+  darkMask: Uint8Array,
+  width: number,
+  height: number,
+  ringFracs: number[],
+  ringMin: number,
+): PieCandidate | null {
+  const cosT = Math.cos(theta);
+  const sinT = Math.sin(theta);
+  const toXY = (ux: number, uy: number): [number, number] => [
+    cx + ux * cosT - uy * sinT,
+    cy + ux * sinT + uy * cosT,
+  ];
   // 外圈墨迹覆盖：饼图圆周有描边，矩形/文字块不会整圈覆盖
   const RING = 180;
   let ringHits = 0;
@@ -1285,11 +1450,11 @@ function tryGrayscalePieFromBlob(
     return false;
   };
   // 纹理密度闭包会把圆盘外缘收缩半个窗口（~10px），椭圆拟合半径比实际描边小一圈：
-  // 沿 0.96 / 1.04 / 1.12 三档半径找圆周描边，任一档命中即算该角度有墨迹
+  // 沿多档半径找圆周描边，任一档命中即算该角度有墨迹
   for (let i = 0; i < RING; i += 1) {
     const ang = (i / RING) * Math.PI * 2;
     let hit = false;
-    for (const frac of [0.96, 1.04, 1.12]) {
+    for (const frac of ringFracs) {
       const ux = a * frac * Math.sin(ang);
       const uy = -b * frac * Math.cos(ang);
       const [px, py] = toXY(ux, uy);
@@ -1300,11 +1465,8 @@ function tryGrayscalePieFromBlob(
     }
     if (hit) ringHits += 1;
   }
-  // 圆周描边在裁切/透视/浅印时只能覆盖部分弧段，门槛放到 0.35（矩形网格块四角在椭圆外，前面已拒）
-  if (ringHits / RING < 0.35) return null;
+  if (ringHits / RING < ringMin) return null;
 
-  // 径向分界线：每个参数角沿 0.28–0.94 半径逐像素采样，分界线必须是连续的一条暗线；
-  // 斜线/点阵/花纹填充只会在采样线上留下断续暗点，最长连续暗段短，不会被当成分界线。
   const BINS = 720;
   const RAYS = 24;
   const score = new Float32Array(BINS);
@@ -1362,7 +1524,6 @@ function tryGrayscalePieFromBlob(
     }
   }
   const boundary: number[] = [];
-  let runStart = -1;
   let runLast = -1;
   let runSum = 0;
   let runLen = 0;
@@ -1371,7 +1532,6 @@ function tryGrayscalePieFromBlob(
       const angle = (((runSum / runLen + 0.5) / BINS) * 360) % 360;
       boundary.push(angle);
     }
-    runStart = -1;
     runLast = -1;
     runSum = 0;
     runLen = 0;
@@ -1379,8 +1539,7 @@ function tryGrayscalePieFromBlob(
   for (let step = 0; step < BINS; step += 1) {
     const i = (startBin + step) % BINS;
     if (smooth[i]! >= RAY_THR) {
-      if (runStart === -1) {
-        runStart = i;
+      if (runLast === -1) {
         runLast = i;
         runSum = i;
         runLen = 1;
@@ -1391,7 +1550,6 @@ function tryGrayscalePieFromBlob(
         runLen += 1;
       } else {
         flushBoundary();
-        runStart = i;
         runLast = i;
         runSum = i;
         runLen = 1;
@@ -1413,6 +1571,216 @@ function tryGrayscalePieFromBlob(
   const covered = slices.reduce((s, x) => s + (x.endAngle - x.startAngle), 0);
   if (covered < 300) return null;
   return { cx, cy, radius: (a + b) / 2, slices };
+}
+
+/**
+ * 线稿饼图（铅笔手绘、皱纸照片等）：扇区内部没有填充、纸面受光不匀，密度闭包/边缘纹理都找不到实心圆盘。
+ * 改为结构化检测：局部自适应墨迹掩膜 → Hough 直线找径向分界线 → 交点聚类求圆心 →
+ * 沿射线最远墨迹点拟合椭圆（固定圆心的圆锥曲线最小二乘 + 迭代剔除外点）→ 复用径向打分切扇区。
+ */
+function detectPieOutline(
+  data: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+): PieCandidate | null {
+  const ink = localInkMask(data, width, height);
+  const halfW = Math.ceil(width / 2);
+  const halfH = Math.ceil(height / 2);
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (let y = 0; y < height; y += 2) {
+    for (let x = 0; x < width; x += 2) {
+      if (ink[y * width + x]) {
+        xs.push(x >> 1);
+        ys.push(y >> 1);
+      }
+    }
+  }
+  const nPix = xs.length;
+  if (nPix < 400) return null;
+  // Hough：180 个角度 × rho 累加器（半分辨率）
+  const diag = Math.ceil(Math.hypot(halfW, halfH)) + 1;
+  const R = 2 * diag + 1;
+  const acc = new Int32Array(180 * R);
+  const cosT = new Float64Array(180);
+  const sinT = new Float64Array(180);
+  for (let t = 0; t < 180; t += 1) {
+    const th = (t * Math.PI) / 180;
+    cosT[t] = Math.cos(th);
+    sinT[t] = Math.sin(th);
+  }
+  for (let k = 0; k < nPix; k += 1) {
+    const x = xs[k]!;
+    const y = ys[k]!;
+    for (let t = 0; t < 180; t += 1) {
+      const r = Math.round(x * cosT[t]! + y * sinT[t]!) + diag;
+      acc[t * R + r]! += 1;
+    }
+  }
+  // 峰值：票数门槛按图幅缩放，非极大值抑制后取前 36 条
+  const voteMin = Math.max(20, Math.round(Math.min(halfW, halfH) * 0.07));
+  const cands: { v: number; t: number; r: number }[] = [];
+  for (let t = 0; t < 180; t += 1) {
+    const base = t * R;
+    for (let r = 1; r < R - 1; r += 1) {
+      const v = acc[base + r]!;
+      if (v >= voteMin && v >= acc[base + r - 1]! && v >= acc[base + r + 1]!) {
+        cands.push({ v, t, r: r - diag });
+      }
+    }
+  }
+  cands.sort((p, q) => q.v - p.v);
+  const lines: { t: number; r: number }[] = [];
+  for (const c of cands) {
+    if (lines.some((l) => Math.abs(l.t - c.t) <= 2 && Math.abs(l.r - c.r) <= 4)) continue;
+    lines.push({ t: c.t, r: c.r });
+    if (lines.length >= 36) break;
+  }
+  if (lines.length < 6) return null;
+  // 两两求交 → 8px 网格聚类，交点最多的格子即圆心（径向分界线全部交于圆心）
+  const binSize = 8;
+  const binCount = new Map<number, { n: number; sx: number; sy: number }>();
+  for (let i = 0; i < lines.length; i += 1) {
+    const l1 = lines[i]!;
+    const th1 = (l1.t * Math.PI) / 180;
+    for (let j = i + 1; j < lines.length; j += 1) {
+      const l2 = lines[j]!;
+      const th2 = (l2.t * Math.PI) / 180;
+      const det = Math.cos(th1) * Math.sin(th2) - Math.cos(th2) * Math.sin(th1);
+      if (Math.abs(det) < 0.2) continue;
+      const x = (l1.r * Math.sin(th2) - l2.r * Math.sin(th1)) / det;
+      const y = (l2.r * Math.cos(th1) - l1.r * Math.cos(th2)) / det;
+      if (x < -40 || x > halfW + 40 || y < -40 || y > halfH + 40) continue;
+      const key = (Math.round(x / binSize) + 1000) * 4096 + (Math.round(y / binSize) + 1000);
+      const cur = binCount.get(key);
+      if (cur) {
+        cur.n += 1;
+        cur.sx += x;
+        cur.sy += y;
+      } else {
+        binCount.set(key, { n: 1, sx: x, sy: y });
+      }
+    }
+  }
+  let bestBin: { n: number; sx: number; sy: number } | null = null;
+  for (const b of binCount.values()) if (!bestBin || b.n > bestBin.n) bestBin = b;
+  if (!bestBin || bestBin.n < 10) return null;
+  const cx = (bestBin.sx / bestBin.n) * 2;
+  const cy = (bestBin.sy / bestBin.n) * 2;
+  // 径向线扇形校验：饼图的分界线过圆心且方向铺满一圈；图表边框/网格线只有横竖两个方向，
+  // 其交点聚类也会落在「圆心」但过该点的直线方向单一，借此排除线图/网格的伪圆心。
+  let thru = 0;
+  const dirBins = new Set<number>();
+  for (const l of lines) {
+    const dist = Math.abs((cx / 2) * cosT[l.t]! + (cy / 2) * sinT[l.t]! - l.r);
+    if (dist <= 3) {
+      thru += 1;
+      dirBins.add(Math.floor(((l.t + 90) % 180) / 15));
+    }
+  }
+  if (thru < 8 || dirBins.size < 8) return null;
+  // 外缘点：每个角度沿射线找最远的墨迹（外圈描边）；文字/污点等离群点由迭代剔除处理
+  const maxR = Math.min(width, height) * 0.47;
+  const rMin = Math.max(20, Math.min(width, height) * 0.06);
+  const ptsX: number[] = [];
+  const ptsY: number[] = [];
+  for (let deg = 0; deg < 360; deg += 1) {
+    const ang = (deg * Math.PI) / 180;
+    const dx = Math.sin(ang);
+    const dy = -Math.cos(ang);
+    for (let r = maxR; r >= rMin; r -= 1) {
+      const x = Math.round(cx + dx * r);
+      const y = Math.round(cy + dy * r);
+      if (x >= 0 && y >= 0 && x < width && y < height && ink[y * width + x]) {
+        ptsX.push(cx + dx * r);
+        ptsY.push(cy + dy * r);
+        break;
+      }
+    }
+  }
+  if (ptsX.length < 60) return null;
+  // 固定圆心的圆锥曲线 A·dx² + B·dx·dy + C·dy² = 1 最小二乘，迭代剔除离群点
+  let keep: number[] = ptsX.map((_, i) => i);
+  let A = 0;
+  let B = 0;
+  let C = 0;
+  for (let iter = 0; iter < 5; iter += 1) {
+    let sxx = 0;
+    let sxy = 0;
+    let syy = 0;
+    let sxxxx = 0;
+    let sxxxy = 0;
+    let sxxyy = 0;
+    let sxyyy = 0;
+    let syyyy = 0;
+    for (const i of keep) {
+      const x = ptsX[i]! - cx;
+      const y = ptsY[i]! - cy;
+      const x2 = x * x;
+      const y2 = y * y;
+      const xy = x * y;
+      sxx += x2;
+      sxy += xy;
+      syy += y2;
+      sxxxx += x2 * x2;
+      sxxxy += x2 * xy;
+      sxxyy += x2 * y2;
+      sxyyy += xy * y2;
+      syyyy += y2 * y2;
+    }
+    const sol = solve3(
+      sxxxx,
+      sxxxy,
+      sxxyy,
+      sxxxy,
+      sxxyy,
+      sxyyy,
+      sxxyy,
+      sxyyy,
+      syyyy,
+      sxx,
+      sxy,
+      syy,
+    );
+    if (!sol) break;
+    A = sol[0];
+    B = sol[1];
+    C = sol[2];
+    const nextKeep: number[] = [];
+    for (const i of keep) {
+      const x = ptsX[i]! - cx;
+      const y = ptsY[i]! - cy;
+      const val = A * x * x + B * x * y + C * y * y;
+      if (val <= 0) continue;
+      if (Math.abs(Math.sqrt(val) - 1) < 0.05) nextKeep.push(i);
+    }
+    if (nextKeep.length < 40) break;
+    keep = nextKeep;
+  }
+  if (A <= 0 || C <= 0) return null;
+  if (B * B - 4 * A * C >= 0) return null;
+  const theta = 0.5 * Math.atan2(-B, C - A);
+  const half = (A + C) / 2;
+  const dd = Math.sqrt(Math.max(0, ((A - C) * (A - C)) / 4 + (B * B) / 4));
+  const lam1 = half - dd;
+  const lam2 = half + dd;
+  if (lam1 <= 0 || lam2 <= 0) return null;
+  const a = 1 / Math.sqrt(lam1);
+  const b = 1 / Math.sqrt(lam2);
+  // 饼图主体必须占画面一定比例：标题/文字块/图表局部形成的圆状轮廓不算
+  if (a < Math.max(70, Math.min(width, height) * 0.16) || b < 30 || b / a < 0.5) return null;
+  return slicePieFromEllipse(
+    cx,
+    cy,
+    a,
+    b,
+    theta,
+    ink,
+    width,
+    height,
+    [0.94, 0.97, 1.0, 1.03, 1.06],
+    0.5,
+  );
 }
 
 function emptyGeo(width: number, height: number): GeoResult {
@@ -1602,6 +1970,21 @@ export function analyzePixels(
     const cleaned = stripGridLines(darkMask, width, height);
     const cleanedLabeled = labelComponents(cleaned, width, height);
     linePoints = pickLinePoints(cleanedLabeled.comps, cleanedLabeled.labels, width, height, data);
+  }
+  if (!linePoints) {
+    // 真实照片/手绘网格线被抗锯齿、断笔打断成虚线：局部自适应墨迹掩膜 + 投影法抹网格，
+    // 网格把折线切成短段，种子门槛相应放宽，缺口由颜色续接跨回
+    const ink = localInkMask(data, width, height);
+    const cleaned = stripGridByProjection(ink, width, height);
+    const cleanedLabeled = labelComponents(cleaned, width, height);
+    linePoints = pickLinePoints(
+      cleanedLabeled.comps,
+      cleanedLabeled.labels,
+      width,
+      height,
+      data,
+      Math.max(14, Math.round(width * 0.05)),
+    );
   }
   if (linePoints && linePoints.length >= 2) {
     const xs = linePoints.map((p) => p.x);

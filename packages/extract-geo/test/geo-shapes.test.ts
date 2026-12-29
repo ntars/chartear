@@ -498,3 +498,87 @@ describe("extract-geo 横向条形图", () => {
     expect(geo.bars).toHaveLength(4);
   });
 });
+
+describe("extract-geo 评测回归（ChartArena 第五轮：线稿饼图与手绘网格折线）", () => {
+  it("无填充线稿饼图（纸面受光不匀）靠 Hough 径向线与外缘椭圆拟合切出扇区", () => {
+    const w = 320;
+    const h = 300;
+    const data = blank(w, h);
+    const cx = 160;
+    const cy = 150;
+    const r = 90;
+    // 纸面受光不匀：从左到右亮度 255→150 的横向渐变（右侧低于固定阈值 170，深色掩膜会把整片纸面染黑）
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        const v = Math.round(255 - (105 * x) / (w - 1));
+        setPx(data, w, x, y, [v, v, v]);
+      }
+    }
+    const ink: [number, number, number] = [40, 40, 40];
+    // 外圈描边
+    for (let i = 0; i < 1440; i += 1) {
+      const rad = (i / 1440) * Math.PI * 2;
+      fillCircle(data, w, cx + Math.sin(rad) * r, cy - Math.cos(rad) * r, 1.5, ink);
+    }
+    // 9 条径向分界线（每 40° 一条）：方向模 180° 有 9 个不同方向，满足扇形校验
+    for (let k = 0; k < 9; k += 1) {
+      const rad = (k * 40 * Math.PI) / 180;
+      drawLine(
+        data,
+        w,
+        { x: cx, y: cy },
+        { x: cx + Math.sin(rad) * r, y: cy - Math.cos(rad) * r },
+        3,
+        ink,
+      );
+    }
+    const geo = analyzePixels(data, w, h);
+    expect(geo.chartType).toBe("pie");
+    expect(geo.slices).toHaveLength(9);
+    expect(Math.abs((geo.pie?.cx ?? 0) - cx)).toBeLessThanOrEqual(4);
+    expect(Math.abs((geo.pie?.cy ?? 0) - cy)).toBeLessThanOrEqual(4);
+    expect(Math.abs((geo.pie?.radius ?? 0) - r)).toBeLessThanOrEqual(6);
+  });
+
+  it("手绘断线网格折线：局部墨迹掩膜 + 投影抹网格，放宽种子门槛后颜色续接还原整条线", () => {
+    const w = 360;
+    const h = 200;
+    const data = blank(w, h);
+    const grid: [number, number, number] = [180, 180, 180];
+    const ink: [number, number, number] = [50, 50, 50];
+    // 网格只覆盖折线所在的小块区域：竖向 4 条（x=48/88/128/168，y=50..116），横向 2 条（y=50/116，x=48..176）
+    // 竖向线长 67 < 0.35 倍图高（70）、横向线长 129 ≈ 0.35 倍图宽（126），投影窗口能整条盖住
+    for (const gx of [48, 88, 128, 168]) {
+      for (let y = 50; y <= 116; y += 1) setPx(data, w, gx, y, grid);
+    }
+    for (const gy of [50, 116]) {
+      for (let x = 48; x <= 176; x += 1) setPx(data, w, x, gy, grid);
+    }
+    // 折线被竖向网格切成短段（每段宽 ~35 < 36 的常规种子门槛、且宽 ≥ 1.2×高，面积 ≥ 100），断口由颜色续接跨回
+    const pts = [
+      { x: 48, y: 104 },
+      { x: 88, y: 80 },
+      { x: 128, y: 104 },
+      { x: 168, y: 80 },
+    ];
+    for (let i = 1; i < pts.length; i += 1) {
+      const a = pts[i - 1]!;
+      const b = pts[i]!;
+      const steps = Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) * 2);
+      for (let s = 0; s <= steps; s += 1) {
+        const t = s / steps;
+        const x = a.x + (b.x - a.x) * t;
+        // 在竖向网格线 ±2.5px 处留断口（模拟网格压住折线的断笔）
+        if ([48, 88, 128, 168].some((gx) => Math.abs(x - gx) <= 2.5)) continue;
+        fillCircle(data, w, x, a.y + (b.y - a.y) * t, 1.5, ink);
+      }
+    }
+    const geo = analyzePixels(data, w, h);
+    expect(geo.chartType).toBe("line");
+    expect(geo.points).toHaveLength(4);
+    geo.points.forEach((p, i) => {
+      expect(Math.abs(p.x - pts[i]!.x)).toBeLessThanOrEqual(6);
+      expect(Math.abs(p.y - pts[i]!.y)).toBeLessThanOrEqual(6);
+    });
+  });
+});
