@@ -4,6 +4,29 @@
 
 ## [Unreleased]
 
+### 1.0.0 几何层第四轮：斜线填充手绘柱与花纹灰阶饼（2026-12-29，版本仍固定 `1.0.0`）
+
+### Changed
+
+- **密度闭包**（`packages/extract-geo/src/index.ts`）：新增 `densityClosed(mask, width, height, half, density)`——用积分图求局部窗口前景占比，占比 ≥ `density` 的像素置 1，把斜线/点阵/彩铅填充区域合回实心块（手绘柱、花纹填充饼图），替换原 `detectPieGrayscale` 内联实现。
+- **手绘斜线填充柱**（`analyzePixels` 柱分支）：竖向 `pickBars`、横向 `pickHorizontalBars` 均失败后新增密度闭包回退——先对饱和度掩膜、再对深色掩膜做 `half=3, density=0.3` 闭包并重新 `pickBars`，命中后记 `closedBars` 并跳过 `detectStackedByColor`（闭包会把相邻段并成整块，颜色分层不可靠）。
+- **花纹/点阵灰阶饼**（`detectPieGrayscale`）：签名新增像素 `data`；无饱和色时先按深色密度闭包 `[0.2, 0.14]` 找块，找不到再走第二路径——算亮度梯度 `|gx| + |gy| ≥ 12` 的边缘掩膜，`densityClosed(edge, width, height, 8, 0.45)` 纹理密度闭包，统一经 `tryBlobs` 做面积/贴边/椭圆拟合校验。
+- **径向分界打分**（`tryGrayscalePieFromBlob`）：由「整条半径 `isDarkNear(±1)` 暗点占比」改为沿 0.28–0.94 半径 24 点逐像素（射线法向 ±1px）取「最长连续暗段（允许 1 格断档）/24」，`RAY_THR=0.65`、±2 格环形 max 滤波后环形聚类切扇区——花纹填充只留短段、扇区描边形成长段；圆周描边校验改为沿 0.96 / 1.04 / 1.12 三档半径任一命中即算（纹理闭包会把圆盘外缘收缩约半个窗口）。
+- **新增 2 条单测**（`packages/extract-geo/test/geo-shapes.test.ts`）：斜线填充低填充率手绘柱（填充率 ~0.33）靠密度闭包合回实心柱；花纹填充灰阶饼（无饱和色、深色掩膜无实心块）经边缘纹理密度定位并按径向长段切扇区。
+- 文档同步：`docs/bench-chartarena.md`（重跑刷新）、`README.md`、`README.en.md`、`PROJECT.md`、`docs/handbook.md`（v0.17：§1.2、§13.1、§17、§20、附录 D）、`docs/one-pager.md`、`docs/weekly/2026-12-28.md`。
+
+### Verified
+
+- **ChartArena 72 张复跑**（`pnpm bench:chartarena`）：管线成功产出 IR 97.2%（前 94.4%）、图型分类准确率 93.1%（前 87.5%）、核验 pass 14 / warn 33 / fail 23 / 无 2（前 13 / 34 / 21 / 4）、宽松数值召回 micro 14.7% / macro 18.8%（前 14.3% / 18.4%）、带金标数值的 pass 例 8/13 预测值全部命中、中位 1346 ms / P90 4254 ms；图型准确率 bar 22/24（91.7%）、line 22/24（91.7%）、pie 23/24（95.8%）。
+  - 分类修正 4 例：`bar-随拍手绘-041ec995`、`bar-随拍手绘-0ead6c9c` 由 line 改判 bar（斜线填充手绘柱，后者核验 pass）；`pie-随拍印刷-2600b276`、`pie-随拍印刷-28206fed` 由未识别改判 pie（花纹/点阵灰阶饼，切出 7 / 4 个扇区，核验 fail 1/8、1/4 属 OCR 数值读出问题）。
+- **不回归**：合成 300 例分类/结构/冲突召回/问答 100%、误报 0%、0 例未通过；降质 60 例与透视 30 例均 100%、0 例未通过、误报 0（`--no-write` 对照）。
+- 门禁：`format:check`、`lint`、`typecheck`、`test`（24 文件 153 条）、`build` 通过。
+
+### Known limitations
+
+- 外部集残留 5 例：深蓝背景亮柱（`07158db1`，亮度掩膜柱底渐变不齐基线）、紫边低饱和手绘细条（`2181436b`）、整页皱灰纸铅笔饼（`2b7ea3be`）仍判 line；点阵/手绘网格折线 2 例（`03f4256c` / `1eac107b`）仍未识别。
+- `041ec995` 管线核验 warn 0/6（S1 OCR 把标签读成乱码、值全空），属 OCR 召回问题非几何错误；外部集核验 `pass` 口径仍偏宽松。
+
 ### 1.0.0 几何层第三轮：横向条形图检出与融合（2026-12-29，版本仍固定 `1.0.0`）
 
 ### Changed

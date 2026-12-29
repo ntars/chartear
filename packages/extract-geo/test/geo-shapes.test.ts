@@ -382,6 +382,76 @@ describe("extract-geo 评测回归（ChartArena 第二轮：彩铅/灰阶饼图�
   });
 });
 
+describe("extract-geo 评测回归（ChartArena 第四轮：斜线填充手绘柱与花纹灰阶饼）", () => {
+  it("斜线填充的低填充率手绘柱（填充率 ~0.33）靠密度闭包合回实心柱", () => {
+    const w = 320;
+    const h = 240;
+    const data = blank(w, h);
+    const ink: [number, number, number] = [90, 90, 90];
+    // 三根 30px 宽手绘柱，内部只画 45° 斜线（间距 6px、线宽 2px），原始掩膜里每根柱碎成多条细线
+    const bars: { x0: number; yTop: number }[] = [
+      { x0: 40, yTop: 120 },
+      { x0: 130, yTop: 80 },
+      { x0: 220, yTop: 150 },
+    ];
+    for (const bar of bars) {
+      for (let y = bar.yTop; y < 200; y += 1) {
+        for (let x = bar.x0; x < bar.x0 + 30; x += 1) {
+          if ((x - bar.x0 + (y - bar.yTop)) % 6 < 2) setPx(data, w, x, y, ink);
+        }
+      }
+    }
+    const geo = analyzePixels(data, w, h);
+    expect(geo.chartType).toBe("bar");
+    expect(geo.bars).toHaveLength(3);
+    expect(geo.bars[0]!.yTop).toBeCloseTo(120, -1);
+    expect(geo.bars[2]!.yTop).toBeCloseTo(150, -1);
+  });
+
+  it("花纹填充灰阶饼（无饱和色、深色掩膜无实心块）经边缘纹理密度定位并按径向长段切扇区", () => {
+    const w = 320;
+    const h = 300;
+    const data = blank(w, h);
+    const cx = 160;
+    const cy = 150;
+    const r = 90;
+    // 饼内用浅灰点阵填充（lum≈190 不进深色掩膜，但亮度梯度 65 形成纹理），三条径向分界用深灰描边
+    for (let y = Math.floor(cy - r); y <= Math.ceil(cy + r); y += 1) {
+      for (let x = Math.floor(cx - r); x <= Math.ceil(cx + r); x += 1) {
+        if ((x - cx) ** 2 + (y - cy) ** 2 > r * r) continue;
+        // 斜线排布：间距 4px、线宽 2px，亮度 190（不进深色掩膜），但相邻像素亮度差 65 形成高密度纹理
+        const hatch = (x + y) % 4 < 2;
+        setPx(data, w, x, y, hatch ? [190, 190, 190] : [255, 255, 255]);
+      }
+    }
+    for (const deg of [0, 120, 240]) {
+      const rad = (deg * Math.PI) / 180;
+      drawLine(
+        data,
+        w,
+        { x: cx, y: cy },
+        { x: cx + Math.sin(rad) * r, y: cy - Math.cos(rad) * r },
+        3,
+        [60, 60, 60],
+      );
+    }
+    // 外圈深灰描边：只占细环带，深色密度闭合后成环状而非实心圆盘（填充率 < 0.72），
+    // 必须靠边缘纹理密度闭合成圆盘才能进入椭圆拟合
+    // 描边略厚（向内 6px）：纹理密度闭包会把圆盘边缘收缩几像素，椭圆拟合半径比描边外缘小
+    for (let i = 0; i < 1440; i += 1) {
+      const rad = (i / 1440) * Math.PI * 2;
+      for (let t = -6; t <= 2; t += 1) {
+        setPx(data, w, cx + Math.sin(rad) * (r + t), cy - Math.cos(rad) * (r + t), [60, 60, 60]);
+      }
+    }
+    const geo = analyzePixels(data, w, h);
+    expect(geo.chartType).toBe("pie");
+    expect(geo.slices.length).toBeGreaterThanOrEqual(2);
+    expect(Math.abs((geo.pie?.cx ?? 0) - cx)).toBeLessThanOrEqual(4);
+    expect(Math.abs((geo.pie?.cy ?? 0) - cy)).toBeLessThanOrEqual(4);
+  });
+});
+
 describe("extract-geo 横向条形图", () => {
   it("同基线向右伸出的横向条（宽 ≥ 2×厚、逐行分离）判为 bar 且标 horizontal", () => {
     const w = 320;

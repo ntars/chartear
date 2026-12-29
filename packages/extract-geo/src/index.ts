@@ -1106,50 +1106,56 @@ function stripGridLines(mask: Uint8Array, width: number, height: number): Uint8A
 }
 
 /**
- * 灰阶/斜线填充饼图：没有饱和色时，用「局部深色密度」把斜线/点阵填充的扇区闭合成实心椭圆块，
- * 再按二阶矩拟合椭圆（兼容斜拍透视）、校验圆周墨迹覆盖，最后沿参数角找整条半径都深的径向分界线。
+ * 密度闭包：局部窗口内前景像素占比 ≥ density 的像素置 1。
+ * 把斜线/点阵/彩铅填充区域闭合成实心块（手绘柱、花纹填充饼图），避免填充率低导致连通域碎裂。
  */
-function detectPieGrayscale(
-  darkMask: Uint8Array,
+function densityClosed(
+  mask: Uint8Array,
   width: number,
   height: number,
-): PieCandidate | null {
-  const total = width * height;
+  half: number,
+  density: number,
+): Uint8Array {
   const integ = new Int32Array((width + 1) * (height + 1));
   for (let y = 0; y < height; y += 1) {
     let row = 0;
     for (let x = 0; x < width; x += 1) {
-      row += darkMask[y * width + x]!;
+      row += mask[y * width + x]!;
       integ[(y + 1) * (width + 1) + x + 1] = integ[y * (width + 1) + x + 1]! + row;
     }
   }
-  const boxSum = (x0: number, y0: number, x1: number, y1: number): number => {
-    const a = Math.max(0, x0);
-    const b = Math.max(0, y0);
-    const c = Math.min(width, x1);
-    const d = Math.min(height, y1);
-    return (
-      integ[d * (width + 1) + c]! -
-      integ[b * (width + 1) + c]! -
-      integ[d * (width + 1) + a]! +
-      integ[b * (width + 1) + a]!
-    );
-  };
-  const half = 8;
-  for (const density of [0.2, 0.14]) {
-    const densMask = new Uint8Array(total);
-    for (let y = 0; y < height; y += 1) {
-      for (let x = 0; x < width; x += 1) {
-        const x0 = Math.max(0, x - half);
-        const x1 = Math.min(width, x + half + 1);
-        const y0 = Math.max(0, y - half);
-        const y1 = Math.min(height, y + half + 1);
-        const area = (x1 - x0) * (y1 - y0);
-        const sum = boxSum(x - half, y - half, x + half + 1, y + half + 1);
-        if (sum / area >= density) densMask[y * width + x] = 1;
-      }
+  const out = new Uint8Array(width * height);
+  for (let y = 0; y < height; y += 1) {
+    const y0 = Math.max(0, y - half);
+    const y1 = Math.min(height, y + half + 1);
+    for (let x = 0; x < width; x += 1) {
+      const x0 = Math.max(0, x - half);
+      const x1 = Math.min(width, x + half + 1);
+      const sum =
+        integ[y1 * (width + 1) + x1]! -
+        integ[y0 * (width + 1) + x1]! -
+        integ[y1 * (width + 1) + x0]! +
+        integ[y0 * (width + 1) + x0]!;
+      if (sum / ((x1 - x0) * (y1 - y0)) >= density) out[y * width + x] = 1;
     }
-    const labeled = labelComponents(densMask, width, height);
+  }
+  return out;
+}
+
+/**
+ * 灰阶/斜线填充饼图：没有饱和色时，用「局部深色密度」或「局部边缘纹理密度」把斜线/点阵/花纹
+ * 填充的扇区闭合成实心椭圆块，再按二阶矩拟合椭圆（兼容斜拍透视）、校验圆周墨迹覆盖，
+ * 最后沿参数角找整条半径都深的径向分界线。
+ */
+function detectPieGrayscale(
+  darkMask: Uint8Array,
+  data: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+): PieCandidate | null {
+  const total = width * height;
+  const tryBlobs = (regionMask: Uint8Array): PieCandidate | null => {
+    const labeled = labelComponents(regionMask, width, height);
     const blobs = labeled.comps
       .filter((c) => c.area >= Math.max(1500, total * 0.01))
       .sort((a, b) => b.area - a.area)
@@ -1165,8 +1171,30 @@ function detectPieGrayscale(
       const pie = tryGrayscalePieFromBlob(blob, labeled.labels, darkMask, width, height);
       if (pie) return pie;
     }
+    return null;
+  };
+  // 1) 深色填充/暗块扇区：局部深色密度闭合
+  for (const density of [0.2, 0.14]) {
+    const pie = tryBlobs(densityClosed(darkMask, width, height, 8, density));
+    if (pie) return pie;
   }
-  return null;
+  // 2) 花纹/斜线/点阵填充扇区：扇区整体偏灰、没有暗块，但内部纹理密（相邻像素亮度差大），
+  //    背景纸面平滑；用边缘密度闭合出圆盘。
+  const lum = new Float32Array(total);
+  for (let i = 0; i < total; i += 1) {
+    const o = i * 4;
+    lum[i] = 0.299 * data[o]! + 0.587 * data[o + 1]! + 0.114 * data[o + 2]!;
+  }
+  const edge = new Uint8Array(total);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const i = y * width + x;
+      const gx = x + 1 < width ? Math.abs(lum[i + 1]! - lum[i]!) : 0;
+      const gy = y + 1 < height ? Math.abs(lum[i + width]! - lum[i]!) : 0;
+      if (gx + gy >= 12) edge[i] = 1;
+    }
+  }
+  return tryBlobs(densityClosed(edge, width, height, 8, 0.45));
 }
 
 function tryGrayscalePieFromBlob(
@@ -1256,31 +1284,64 @@ function tryGrayscalePieFromBlob(
     }
     return false;
   };
+  // 纹理密度闭包会把圆盘外缘收缩半个窗口（~10px），椭圆拟合半径比实际描边小一圈：
+  // 沿 0.96 / 1.04 / 1.12 三档半径找圆周描边，任一档命中即算该角度有墨迹
   for (let i = 0; i < RING; i += 1) {
     const ang = (i / RING) * Math.PI * 2;
-    const ux = a * 0.96 * Math.sin(ang);
-    const uy = -b * 0.96 * Math.cos(ang);
-    const [px, py] = toXY(ux, uy);
-    if (isDarkNear(px, py, 2)) ringHits += 1;
+    let hit = false;
+    for (const frac of [0.96, 1.04, 1.12]) {
+      const ux = a * frac * Math.sin(ang);
+      const uy = -b * frac * Math.cos(ang);
+      const [px, py] = toXY(ux, uy);
+      if (isDarkNear(px, py, 2)) {
+        hit = true;
+        break;
+      }
+    }
+    if (hit) ringHits += 1;
   }
   // 圆周描边在裁切/透视/浅印时只能覆盖部分弧段，门槛放到 0.35（矩形网格块四角在椭圆外，前面已拒）
   if (ringHits / RING < 0.35) return null;
 
-  // 径向分界线：每个参数角沿 0.28–0.94 半径采样，分界线在整条半径上都深（斜线填充只散点相交）
+  // 径向分界线：每个参数角沿 0.28–0.94 半径逐像素采样，分界线必须是连续的一条暗线；
+  // 斜线/点阵/花纹填充只会在采样线上留下断续暗点，最长连续暗段短，不会被当成分界线。
   const BINS = 720;
-  const RAYS = 16;
+  const RAYS = 24;
   const score = new Float32Array(BINS);
   for (let i = 0; i < BINS; i += 1) {
     const ang = ((i + 0.5) / BINS) * Math.PI * 2;
-    let dark = 0;
+    let best = 0;
+    let cur = 0;
+    let gap = 0;
     for (let k = 0; k < RAYS; k += 1) {
       const r = 0.28 + (0.66 * k) / (RAYS - 1);
       const ux = a * r * Math.sin(ang);
       const uy = -b * r * Math.cos(ang);
       const [px, py] = toXY(ux, uy);
-      if (isDarkNear(px, py, 1)) dark += 1;
+      // 沿射线法向 ±1px 取样：分界线有宽度，椭圆拟合/取整误差会让严格单像素采样漏线；花纹不是径向的，不会连续命中
+      const nx = Math.cos(ang);
+      const ny = Math.sin(ang);
+      let dark = false;
+      for (const t of [-1, 0, 1]) {
+        const x = Math.round(px + t * nx);
+        const y = Math.round(py + t * ny);
+        if (x >= 0 && y >= 0 && x < width && y < height && darkMask[y * width + x] === 1) {
+          dark = true;
+          break;
+        }
+      }
+      if (dark) {
+        cur += 1;
+        if (cur > best) best = cur;
+        gap = 0;
+      } else if (gap < 1 && cur > 0) {
+        gap += 1;
+      } else {
+        cur = 0;
+        gap = 0;
+      }
     }
-    score[i] = dark / RAYS;
+    score[i] = best / RAYS;
   }
   const smooth = new Float32Array(BINS);
   for (let i = 0; i < BINS; i += 1) {
@@ -1292,7 +1353,7 @@ function tryGrayscalePieFromBlob(
     smooth[i] = m;
   }
   // 从一个非峰值格开始绕一圈做环形聚类，避免分界线跨 0/360 被截断
-  const RAY_THR = 0.7;
+  const RAY_THR = 0.65;
   let startBin = 0;
   for (let i = 0; i < BINS; i += 1) {
     if (smooth[i]! < RAY_THR) {
@@ -1450,7 +1511,7 @@ export function analyzePixels(
   //    彩色饼图漏检且整图几乎没有饱和色（灰阶印刷/铅笔手绘）时，退回深色密度的灰阶饼图检测。
   let pie = detectPie(satLabeled.comps, data, width, height);
   if (!pie && satCount < total * 0.08) {
-    pie = detectPieGrayscale(darkMask, width, height);
+    pie = detectPieGrayscale(darkMask, data, width, height);
   }
   if (pie) {
     return {
@@ -1479,6 +1540,7 @@ export function analyzePixels(
   }
   let bars = picked.bars;
   let horizontal = false;
+  let closedBars = false;
   if (bars.length < 2) {
     bars = pickHorizontalBars(satLabeled.comps, width, height);
     if (bars.length < 2) {
@@ -1486,6 +1548,27 @@ export function analyzePixels(
       bars = pickHorizontalBars(darkLabeled.comps, width, height);
     }
     if (bars.length >= 2) horizontal = true;
+  }
+  if (bars.length < 2) {
+    // 斜线/彩铅填充手绘柱：填充率低，原始掩膜里连通域碎裂；用密度闭包把填充区合回实心块后再找柱
+    const closedSatLabeled = labelComponents(
+      densityClosed(satMask, width, height, 3, 0.3),
+      width,
+      height,
+    );
+    picked = pickBars(closedSatLabeled.comps, width, height);
+    if (picked.bars.length < 2) {
+      const closedDarkLabeled = labelComponents(
+        densityClosed(darkMask, width, height, 3, 0.3),
+        width,
+        height,
+      );
+      picked = pickBars(closedDarkLabeled.comps, width, height);
+    }
+    if (picked.bars.length >= 2) {
+      bars = picked.bars;
+      closedBars = true;
+    }
   }
   if (bars.length >= 2) {
     const plotX0 = Math.min(...bars.map((b) => b.x0));
@@ -1501,7 +1584,7 @@ export function analyzePixels(
       points: [],
       slices: [],
       axisPixels: [],
-      ...(!horizontal && (picked.stacked || detectStackedByColor(bars, data, width))
+      ...(!horizontal && !closedBars && (picked.stacked || detectStackedByColor(bars, data, width))
         ? { stacked: true }
         : {}),
       ...(horizontal ? { horizontal: true } : {}),
