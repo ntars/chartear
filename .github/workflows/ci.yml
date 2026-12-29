@@ -64,6 +64,12 @@ jobs:
       - name: Browser E2E (offline bundle)
         run: pnpm e2e:offline
 
+      - name: One-line iframe embed smoke
+        run: pnpm check:embed
+
+      - name: Kernel pack and standalone npm consumer demo
+        run: pnpm pack:kernel && cd examples/npm-consumer && npm install --silent && npm start
+
       - name: Real pipeline smoke (3 cases)
         run: pnpm bench:real --limit 3 --no-write
 

@@ -1,0 +1,15 @@
+{
+  "name": "chartear-npm-consumer-demo",
+  "private": true,
+  "version": "1.0.0",
+  "description": "第三方独立安装示例：不依赖仓库源码，从 npm tarball 安装 @chartear/ir、@chartear/verify、@chartear/narrate",
+  "type": "module",
+  "scripts": {
+    "start": "node demo.mjs"
+  },
+  "dependencies": {
+    "@chartear/ir": "file:../../dist-npm/chartear-ir-1.0.0.tgz",
+    "@chartear/narrate": "file:../../dist-npm/chartear-narrate-1.0.0.tgz",
+    "@chartear/verify": "file:../../dist-npm/chartear-verify-1.0.0.tgz"
+  }
+}

@@ -9,3 +9,6 @@ packages/bench/datasets
 apps/web/public/samples
 *.md
 apps/web/public/ocr
+
+# 一行 iframe 嵌入示例必须保持单行（prettier 会拆成 html/body 多行）
+examples/blank-embed.html

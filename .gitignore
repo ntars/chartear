@@ -32,3 +32,9 @@ pnpm-debug.log*
 .vscode/
 *.swp
 apps/web/public/ocr/
+
+# Kernel pack & npm consumer
+build/
+dist-npm/
+examples/npm-consumer/node_modules/
+examples/npm-consumer/package-lock.json

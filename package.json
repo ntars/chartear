@@ -30,7 +30,12 @@
     "bench:degraded": "tsx scripts/bench-real.ts --suite degraded",
     "bench:perspective": "tsx scripts/bench-real.ts --suite perspective",
     "bench:compare": "tsx scripts/bench-compare.ts",
-    "bench:all": "pnpm bench:real && pnpm bench:degraded && pnpm bench:perspective && pnpm bench:compare --archive"
+    "bench:all": "pnpm bench:real && pnpm bench:degraded && pnpm bench:perspective && pnpm bench:compare --archive",
+    "pack:kernel": "node scripts/pack-kernel.mjs",
+    "check:embed": "tsx scripts/check-embed.ts",
+    "perf": "tsx scripts/perf.ts",
+    "assets": "tsx scripts/capture-assets.ts",
+    "video": "tsx scripts/record-demo-video.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
