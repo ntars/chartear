@@ -42,6 +42,7 @@
 | 30 例合成透视压力集（`pnpm bench:perspective`，keystone/oblique 各 15） | 分类 100.0%、结构 100.0%、数值误差中位 0.0% / P90 1.8%、误报 0.0%、问答 100.0%；中位 766 ms / P90 1162 ms；**0 例未通过**（已启用浏览器内透视校正与斜拍饼图椭圆参数角采样）；本集为合成单应变形，不等同真实手机翻拍 |
 | 对照实验（`pnpm bench:compare`，`docs/bench-compare.md`） | 有核验层 0 例未通过 vs 无核验层 64 例（合成 61 + 降质 3）；注入故障召回/可解释率 100% vs 0%；干净图 240 张误报 0.0%、故障图 60 张 warn 10 / fail 50 |
 | 外部真实照片子集（`pnpm bench:chartarena`，ChartArena 中文 72 张，2026-12-29） | 管线成功产出 IR 75.0%、图型分类 54.2%、宽松数值召回 micro 9.6% / macro 13.3%、核验 pass 9 / warn 32 / fail 13 / 无 18（带金标数值的 pass 例 5/9 预测值全部命中）；中位 1288 ms / P90 4016 ms；外部数据集只报聚合指标、图片/标注不入库、不进 CI；外部真实照片口径，不与合成/降质/透视集混报 |
+| 虚拟读屏器冒烟（`pnpm check:screenreader`，2026-12-29） | `@guidepup/virtual-screen-reader` 0.36.0（MIT，仅 devDependency，自包含浏览器包注入离线包页面）从 `document.body` 逐节点遍历：概览态朗读 136 个短语并读到 `end of document`；概览摘要、三张示例按钮可访问名称、模式页签 tab 角色被读到；未命名按钮 0；读屏接管状态区播报文本可被读到；页面异常 0；**虚拟读屏器 ≠ 人工 VoiceOver / TalkBack 走查**（人工清单仍待填） |
 | 单元测试 | 24 个文件 141 条通过（新增 Tier 1 解析 11 条、透视压力集 1 条、透视校正 3 条、ChartArena 抽数/匹配 5 条；其中核验包含双轴/堆叠 3 条） |
 | 浏览器 E2E | `pnpm e2e`（PWA）与 `pnpm e2e:offline`（离线包）通过：三张示例图、规则问答、核验；交互控件均有可访问名称；模式页签方向键且焦点跟随；探索画布方向键与空格钉住；读屏接管常驻状态区非空；390×844 窄屏仿真无横向溢出且主按钮 ≥44px；非预期外网请求 0、页面异常 0 |
 | 构建产物 | PWA 首屏 JS 241.26 kB（gzip 82.83 kB）；单文件 `chartear.html` 248.74 kB（gzip 85.19 kB）；完整离线包 11 个文件 10.34 MB（zip 10.34 MB） |
@@ -82,6 +83,7 @@
 | `scripts/e2e.ts`、`scripts/package-offline.ts`、`scripts/fetch-ocr-assets.mjs` | 浏览器 E2E（含自动化无障碍与窄屏仿真）、离线包打包、OCR 资源准备 | 已实现 |
 | `scripts/pack-kernel.mjs`、`examples/npm-consumer/` | 把 8 个 `@chartear/*` 包编译为 ESM 并 `npm pack` 到 `dist-npm/*.tgz`；空项目只依赖三个 tarball 的独立安装 demo（`pnpm pack:kernel`） | 已实现并实测（规则 8/8） |
 | `examples/blank-embed.html`、`scripts/check-embed.ts` | 空白 HTML 一行 iframe 嵌入示例；离线包托管 + 无头 Chromium 冒烟（`pnpm check:embed`） | 已实现并实测通过 |
+| `scripts/screen-reader-smoke.ts` | 虚拟读屏器整树遍历冒烟（`pnpm check:screenreader`，CI 已纳入；前置 `pnpm package:offline`） | 已实现并实测 |
 | `scripts/perf.ts`、`docs/perf.md` | 浏览器内首句文本就绪与探索按键响应打点（`pnpm perf`） | 已实测（桌面无头口径） |
 | `scripts/capture-assets.ts`、`docs/assets/` | 5 张真实界面截图 + 10 秒 `demo.gif`（`pnpm assets`，需 ffmpeg） | 已生成 |
 | `scripts/record-demo-video.ts`、`docs/demo/` | 无头脚本截帧 + `say -v Tingting` 合成旁白 → `chartear-demo-1.0.0.mp4` / `.srt`（`pnpm video`）；`docs/demo/README.md` 写明口径与未完成项 | 已生成（底稿，非真机实拍） |
@@ -160,6 +162,7 @@ pnpm bench:perspective # 无头 Chromium 跑 30 例合成透视压力集，写 d
 pnpm bench:compare    # 有/无核验层对照实验，写 docs/bench-compare.md（约 2 分钟）
 pnpm bench:all        # 一次重跑三项基准 + 对照实验并归档 docs/bench/v1.0.0.md（四部分）
 pnpm bench:chartarena # 外部 ChartArena 中文 72 张真实照片子集（本地按需下载到 .cache/chartarena，不进 CI），写 docs/bench-chartarena.md
+pnpm check:screenreader  # 前置 pnpm package:offline；虚拟读屏器整树遍历离线包（@guidepup/virtual-screen-reader，非人工走查）
 pnpm pack:kernel      # 8 个 @chartear/* 包 → dist-npm/*.tgz（不污染源码入口）
 (cd examples/npm-consumer && npm install && npm start)  # 空项目只装 tarball：校验 → 核验 8/8 → 播报 → 问答
 pnpm check:embed      # 前置 pnpm package:offline；一行 iframe 嵌入冒烟（无头 Chromium）

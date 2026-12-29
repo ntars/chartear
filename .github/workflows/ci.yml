@@ -67,6 +67,9 @@ jobs:
       - name: One-line iframe embed smoke
         run: pnpm check:embed
 
+      - name: Virtual screen-reader smoke
+        run: pnpm check:screenreader
+
       - name: Kernel pack and standalone npm consumer demo
         run: pnpm pack:kernel && cd examples/npm-consumer && npm install --silent && npm start
 

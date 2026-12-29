@@ -4,6 +4,17 @@
 
 ## [Unreleased]
 
+### 1.0.0 虚拟读屏器冒烟（2026-12-29，版本仍固定 `1.0.0`）
+
+### Added
+
+- **虚拟读屏器冒烟**（`scripts/screen-reader-smoke.ts`，`pnpm check:screenreader`）：`@guidepup/virtual-screen-reader` 0.36.0（MIT，新增根 devDependency，仅用其自包含浏览器包 `index.browser.js`，不进产品包；该包声明 `engines node >= 24`，仓库 Node 22 下 pnpm 仅提示引擎不匹配，节点侧不导入它，实测可跑）。本地静态托管离线包 `apps/web/dist-offline/`（前置 `pnpm package:offline`），无头 Chromium 注入 `/__vsr.browser.js` 后从 `document.body` 起 `next()` 到 `end of document`，记录朗读短语并断言：概览摘要被读到、三张示例按钮可访问名称被朗读、模式页签为 tab 角色、无未命名按钮、切到读屏接管并点「重听概览」后状态区播报文本可被读到、页面异常 0；`--verbose` 打印全部短语。**口径：虚拟读屏器是按无障碍树模拟朗读顺序的无硬件实现，不等于人工 VoiceOver / TalkBack 走查（人工清单仍待填）。**
+- `.github/workflows/ci.yml` 在 `check:embed` 后新增 `pnpm check:screenreader`；`THIRD-PARTY.md`、`scripts/README.md`、`docs/a11y-walkthrough.md` 顶部说明同步。
+
+### Verified
+
+- `pnpm check:screenreader`：概览态朗读 136 个短语并读到 `end of document`；概览摘要、`示例柱状图` / `示例折线图` / `示例饼图` 可访问名称、模式页签 `tab, 概览, selected` 等 4 个 tab 均被朗读；未命名按钮 0；读屏接管状态区文本「《2020-2024年营收(亿》是一张柱状图，共 5 根柱…」可被虚拟读屏器读到；页面异常 0。
+
 ### 1.0.0 外部真实照片子集评测（ChartArena，2026-12-29，版本仍固定 `1.0.0`）
 
 ### Added

@@ -28,6 +28,7 @@
 | prettier | `^3.10.3` | MIT | 代码格式化 | Prettier 贡献者 |
 | tsx | `^4.23.16` | MIT | 运行 TypeScript 脚本 | tsx 贡献者 |
 | playwright-core | `^1.66.1` | Apache-2.0 | 无头 Chromium 驱动真实管线评测（`pnpm bench:real` / `pnpm bench:degraded`）与浏览器 E2E（`pnpm e2e` / `pnpm e2e:offline`，仅开发/评测，不进产品包） | Microsoft Corporation |
+| @guidepup/virtual-screen-reader | `0.36.0` | MIT | 虚拟读屏器冒烟（`pnpm check:screenreader`，无硬件按无障碍树遍历；仅 devDependency，用其自包含浏览器包注入页面，不进产品包；该包声明 `engines node >= 24`，仓库 Node 22 下 pnpm 仅提示引擎不匹配，实测脚本可跑） | Guidepup 贡献者 |
 | @types/node | `^26.6.12` | MIT | Node.js 类型定义 | DefinitelyTyped 贡献者 |
 | tesseract.js | `^7.0.0` | Apache-2.0 | 浏览器内 OCR（Tier 0 B 路） | Tesseract.js 贡献者 |
 | tesseract.js-core（经 `pnpm fetch:ocr` 下载） | `7.0.0`（simd-lstm） | Apache-2.0 | Tesseract WASM 核心 | Tesseract.js 贡献者 |
