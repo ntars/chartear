@@ -4,6 +4,26 @@
 
 ## [Unreleased]
 
+### 1.0.0 Tier 1 真实 WebGPU 复测（2026-12-29，版本仍固定 `1.0.0`）
+
+### Added
+
+- **Tier 1 真实 WebGPU 探针**（`scripts/probe-vlm.ts`，`pnpm probe:vlm`）：开发机探针（非 CI）。拉起 `apps/web` 的 Vite dev（`cwd: apps/web`，否则 `/samples/bar.svg` 404），以持久化 profile（默认 `.cache/vlm-profile`，已 gitignore；`--profile` 可换）启动有头系统 Chrome（默认 `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`），打开页面经 `/@fs/<repo>/packages/extract-vlm/src/index.ts` 导入真实 `loadWebGpuVlm()`，对示例柱状图（金标 2020=20 / 2021=26 / 2022=32 / 2023=45 / 2024=38）跑一次 `backend.run(bitmap, VLM_PROMPT)`；支持 `--out` / `--no-write` / `--headless` / `--profile` / `--port`；写 `docs/bench-tier1.md`。页面上下文内加 `window.__name = (fn) => fn` 垫片，规避 tsx/esbuild `keepNames` 往函数体注入 `__name` 导致的 `ReferenceError`。
+- 根 `package.json` 新增 `probe:vlm`；文档同步：`README.md`、`README.en.md`、`PROJECT.md`、`docs/handbook.md`（v0.12：§1.2、§13.3、§20.4、附录 D）、`docs/one-pager.md`、`docs/weekly/2026-12-28.md`、`scripts/README.md`。
+
+### Verified
+
+- **有头 Chrome 159 + Apple Metal-3（`apple/metal-3`）**：缓存 profile 加载 14.2–15.1 s、单次推理 7.3–12.9 s（早期探针 5.0 s / 12.9 s）；**全新 profile 冷启动**（`/tmp/ce-vlm-cold`）加载成功 18979 ms（含权重下载，未再遇此前 429/CORS）。
+- **示例柱状图输出**：readings `2020=20、2021=26、2022=32、2023=38`（漏 2024；2023 错序：index 3 给 38，金标 2023=45）；`title` `2020-2024 (12)`、`axisSemantics` `{"x":"12","y":"12"}`（语义乱码）；数值命中金标 4/5、按序一致 3/5。
+- `--headless` 下 WebGPU 适配器退化为 `google/swiftshader`（软件），不可与硬件口径混比。
+
+### Known limitations
+
+- 仅单张示例图单次推理，未做多样本定量对照与 Tier 0 vs Tier 1 消融量化；`docs/bench-compare.md` 与版本归档仍标「Tier 0 vs Tier 1 未量化」。
+- 输出仍漏读/错序/标题与轴语义乱码，不足以接入自检；VLM 只作补缺参考（`vlm_only`、置信度 ≤0.6）、不覆盖几何/OCR、不参与主流程。
+- `hf-mirror.com` 307 重定向当前只带 `Access-Control-Allow-Origin: https://huggingface.co`（策略可能变化，可用 `VITE_VLM_HOST` 覆盖）；`huggingface.co` 直连 502。
+- 探针依赖桌面系统 Chrome 与硬件 WebGPU，不进 CI。
+
 ### 1.0.0 虚拟读屏器冒烟（2026-12-29，版本仍固定 `1.0.0`）
 
 ### Added
@@ -99,7 +119,7 @@
 - **30 例合成透视压力集**（`pnpm bench:perspective`，基线）：分类 100.0%、结构 96.7%、数值误差中位 3.9% / P90 100.0%、误报 50.0%、问答 96.7%；中位 722 ms / P90 1660 ms；20 例未通过（数值偏差 20、正常图误报 15、结构不一致 1、问答不一致 1）。现有纠偏仅 ±6° 小角度倾斜，**不做透视校正**；本集为合成单应变形，不等同真实手机翻拍。
 - **对照实验**（`pnpm bench:compare`）：有核验层 0 例未通过 vs 无核验层 64 例（合成 61 + 降质 3）；注入故障召回/可解释率 100% vs 0%；干净图误报 0.0%。
 - **E2E**（`pnpm e2e` / `pnpm e2e:offline`）：三张示例图、规则问答、核验；交互控件均有可访问名称；模式页签方向键切换且焦点跟随；探索画布方向键选中播报、空格钉住；读屏接管常驻状态区可读到播报；390×844 窄屏仿真无横向溢出、主按钮最小高度 44px；非预期外网请求 0、页面异常 0。
-- **Tier 1 真实 WebGPU 复测**：本轮**未完成**——`hf-mirror.com` 对模型配置请求返回限流 429 / CORS 拦截（`huggingface.co` 直连超时），未能取得新原始输出；提示词与解析器改进以单测锁定，真实设备输出留待有网络条件时复测。
+- **Tier 1 真实 WebGPU 复测**：本轮**未完成**——`hf-mirror.com` 对模型配置请求返回限流 429 / CORS 拦截（`huggingface.co` 直连超时），未能取得新原始输出；提示词与解析器改进以单测锁定，真实设备输出留待有网络条件时复测（2026-12-29 已用 `pnpm probe:vlm` 在有头 Chrome + Apple Metal-3 上复测，见上方 [Unreleased] Tier 1 块）。
 - **门禁**：`format:check`、`lint`、`typecheck`、`test`、`build`、`build:single`、`package:offline`、`e2e`、`e2e:offline`、`bench --no-write`（含三份快照离线复算）全部通过。
 - **未验证（需用户配合）**：真实手机翻拍/透视样本采集、iPhone VoiceOver / Android TalkBack 人工走查（按 `docs/a11y-walkthrough.md` 填表）、三设备真机 E2E。
 
@@ -113,7 +133,7 @@
 - **浏览器性能打点** `scripts/perf.ts`（`pnpm perf` → `docs/perf.md`）：打开 `apps/web/dist-offline/chartear.html`，MutationObserver 观测 `#overview-panel .summary` 得到首句文本就绪时间；探索在画布上派发 `keydown`（ArrowRight 预热一步后 ←/→ 交替 12 次）观测 `#explore-panel .transcript` 变化。实测（Apple M5 Max、无头 Chromium、桌面口径）：首句文本就绪 柱 956.5 / 折线 434.6 / 饼 396.7 ms；探索按键响应 n=33 中位 0.6 ms / P90 0.9 ms / 最大 1.1 ms。口径声明：不含系统 TTS 起播、Web Audio 起音与振动，不是中端 Android 真机。
 - **交付文档与素材**：`docs/one-pager.md`（1 页说明：问题/方案/创新/数据/路线/链接/未验证声明）；`docs/npm-kernel.md`（8 包表、打包方式、独立安装 demo 输出、一行嵌入与未做部分）；`scripts/capture-assets.ts`（`pnpm assets`）生成 `docs/assets/{overview,explore,ask,verify,mobile}.png` 与 10 秒 `docs/assets/demo.gif`（840 宽、8 fps、160 色、约 284 KB；ffmpeg 需 `DYLD_LIBRARY_PATH` 兜底 `/opt/homebrew/Cellar/x265/4.3/lib` 以避开本机 x265 动态库版本错配）；`scripts/record-demo-video.ts`（`pnpm video`）用 CDP `Page.startScreencast` 抓帧 + `say -v Tingting` 合成 7 段中文旁白 + ffmpeg 合成 `docs/demo/chartear-demo-1.0.0.mp4`（1280×720 H.264 + AAC，约 1′37″ / 96.5 s，1.8 MB）与外挂 `chartear-demo-1.0.0.srt`，`docs/demo/README.md` 写明口径：桌面无头脚本截帧、非真机实拍、无真人手指特写与真实读屏画面、旁白为合成语音、无真实播报音频、是手册 §24.3 2′30″ 的底稿。坏图段用示例柱状图改标签（2021 标签 26→63）演示核验「图上标注是 63，按坐标轴量出来是 26，更相信坐标轴……该点置信度已减半」。
 - **根 `package.json` 脚本**：新增 `pack:kernel`、`check:embed`、`perf`、`assets`、`video`；`.gitignore` 增加 `build/`、`dist-npm/`、`examples/npm-consumer/node_modules/`、`examples/npm-consumer/package-lock.json`。文档同步：`README.md`/`README.en.md`（徽章 `status-1.0.0`、顶部 `demo.gif`、补充交付段、8.5/8.6 节、§10/§11/§12/§15/§17）、`PROJECT.md`、`docs/handbook.md` v0.9（§1.2、§4.2 第 8 条与指标 2/3/6 现状、§9.4、§17、§21、§24.2、附录 D）、`docs/weekly/2026-12-28.md` 与 `docs/weekly/README.md`、`scripts/README.md`。
-- **未完成/需凭据或真人**：公共 npm registry 发布（需 npm 账号）、GitHub Release 资产上传（`gh` 未登录；标签已推）、`<chart-reader>` Web Component、中端 Android 真机性能打点、真人实拍版 2′30″ Demo 视频，以及既有的真实手机翻拍/透视校正、VoiceOver / TalkBack 人工走查、三设备真机、真实视障用户测试、Tier 1 真实 WebGPU 复测。
+- **未完成/需凭据或真人**：公共 npm registry 发布（需 npm 账号）、GitHub Release 资产上传（`gh` 未登录；标签已推）、`<chart-reader>` Web Component、中端 Android 真机性能打点、真人实拍版 2′30″ Demo 视频，以及既有的真实手机翻拍/透视校正、VoiceOver / TalkBack 人工走查、三设备真机、真实视障用户测试；Tier 1 真实 WebGPU 单样本复测已于 2026-12-29 完成（见上方 [Unreleased] 块），多样本定量对照仍未做。
 
 ## [1.0.0-alpha.7] - 2026-12-28
 

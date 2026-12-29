@@ -616,6 +616,7 @@ async function main(): Promise<void> {
       "",
       "- 本报告所有数字均为 Tier 0（几何 + Tesseract OCR → 融合 → 核验 → 规则问答），无头评测环境没有可用的 VLM 运行时，Tier 1 未启用，无法给出定量对比。",
       "- 代码层约束（单测覆盖）：`enrichWithVlm` 只补缺、不覆盖 A/B 结果，VLM 补出的标题/轴语义/点值置信度 ≤ 0.6 并产生 `vlm_only` 冲突；Tier 0 在当前 360 例（300 合成 + 60 降质）上已独立成立。",
+      "- 2026-12-29 仅有有头 Chrome + Apple Metal-3 单样本真实 WebGPU 复测（`pnpm probe:vlm`，`docs/bench-tier1.md`）：示例柱状图金标命中 4/5、按序 3/5；未做多样本定量对照，Tier 0 vs Tier 1 仍不作定量结论。",
       "",
     ];
 
