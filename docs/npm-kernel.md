@@ -1,4 +1,4 @@
-# 内核包独立安装与一行嵌入（1.0.0）
+# 内核包独立安装与嵌入（1.0.0）
 
 对应手册 §4.2 第 8 条「全仓 MIT，内核包可被第三方独立安装使用」与「嵌入件在空白 HTML 中一行可用」。
 
@@ -63,3 +63,17 @@ npm install && npm start
 把 `apps/web/dist-offline/` 里的 `chartear.html`（以及 `ocr/`、`samples/`，或直接放整个离线包目录）与这行 HTML 放在同一目录即可；也可把 `src` 换成在线地址 `https://ntars.github.io/chartear/`。
 
 验证：`pnpm check:embed`（`scripts/check-embed.ts`，前置 `pnpm package:offline`）把离线包与示例页放进临时目录托管，无头 Chromium 打开后在 iframe 内点「示例柱状图」，断言概览出现、页面异常 0、非预期外网请求 0（可选 Tier 1 请求被拦截并静默回退）。
+
+## `<chart-reader>` Web Component
+
+`examples/chart-reader.js`（无依赖 ES module，约 110 行，导入即 `customElements.define("chart-reader", ...)`）把离线单文件包封装成可嵌入元素；示例页 `examples/chart-reader.html`：
+
+```html
+<script type="module" src="./chart-reader.js"></script>
+<chart-reader src="./chartear.html" height="600" title="听图 ChartEar 图表阅读器"></chart-reader>
+```
+
+- 属性：`src`（离线包入口，默认 `./chartear.html`）、`height`（px，默认 640，同步为宿主内联高度）、`title`（iframe 可访问名称，默认「听图 ChartEar 图表阅读器」）；变化时同步到 Shadow DOM 内的 iframe。
+- 事件（`bubbles` + `composed`，从元素冒泡）：`chartear-ready`（iframe 加载完成，`detail.src`）、`chartear-result`（分析完成，`detail = { type: "chartear:result", chartType, pointCount, summary, verification: { status, overallConfidence, conflictCount } }`）、`chartear-error`（失败，`detail = { type: "chartear:error", message }`）。结果由离线包内 `window.parent.postMessage` 发出（仅在嵌入形态发送，独立打开不发；`targetOrigin` 为 `"*"`，父页面无需与离线包同源；若宿主拦截或移走 iframe 则无事件）。
+- 验证：`pnpm check:embed` 在同一轮里另开页面加载 `examples/chart-reader.html`，断言：Shadow DOM 存在、iframe `title` 为设定值、宿主高度 `height="600"` → 计算高度 600px、点示例柱状图后概览出现、收到 `chartear-result` 且 `chartType=bar` / `pointCount=5` / `summary` 含「柱状图」与「共 5 根」/ `verification.status=pass` / `overallConfidence=0.95` / `conflictCount=0`、页面异常 0、非预期外网请求 0。
+- 口径：当前是「包装离线包的 Web Component」（Shadow DOM iframe + 属性 + 事件回传），不是把内核重写成组件内直接调用；宿主可用 CSS 覆盖边框/圆角/高度。

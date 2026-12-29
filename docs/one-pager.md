@@ -35,9 +35,9 @@
 ## 链接
 
 - GitHub：<https://github.com/ntars/chartear> · Pages：<https://ntars.github.io/chartear/> · 标签：`v1.0.0`
-- 单文件：`pnpm build:single` → `apps/web/dist-single/chartear.html`（248.74 kB，可拷走离线用）
+- 单文件：`pnpm build:single` → `apps/web/dist-single/chartear.html`（249.15 kB，可拷走离线用）
 - 演示：[`docs/assets/demo.gif`](./assets/demo.gif)（10 秒动图）· [`docs/demo/chartear-demo-1.0.0.mp4`](./demo/chartear-demo-1.0.0.mp4)（约 1′37″ 脚本化录屏 + 合成旁白，视频底稿）
-- 内核：[`docs/npm-kernel.md`](./npm-kernel.md)（8 个 `@chartear/*` 包 tarball 独立安装 demo；一行 iframe 嵌入示例 `examples/blank-embed.html`）
+- 内核：[`docs/npm-kernel.md`](./npm-kernel.md)（8 个 `@chartear/*` 包 tarball 独立安装 demo；一行 iframe 与 `<chart-reader>` Web Component 嵌入示例 `examples/blank-embed.html` / `examples/chart-reader.html`，`pnpm check:embed` 自动验证）
 
 ## 如实声明（未验证项）
 

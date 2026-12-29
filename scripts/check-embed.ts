@@ -10,12 +10,14 @@ import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 
 import { tmpdir } from "node:os";
 import { dirname, extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright-core";
+import { chromium, type Route } from "playwright-core";
 import { findChromium } from "./lib/chromium";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const distDir = join(ROOT, "apps/web/dist-offline");
 const embedSrc = join(ROOT, "examples/blank-embed.html");
+const readerScript = join(ROOT, "examples/chart-reader.js");
+const readerDemo = join(ROOT, "examples/chart-reader.html");
 
 if (!existsSync(join(distDir, "chartear.html"))) {
   console.error(`找不到 ${distDir}/chartear.html，请先运行 pnpm package:offline`);
@@ -33,6 +35,8 @@ if (embedLines.length !== 1 || !embedLines[0]?.startsWith("<iframe")) {
 const siteDir = mkdtempSync(join(tmpdir(), "chartear-embed-"));
 cpSync(distDir, siteDir, { recursive: true });
 cpSync(embedSrc, join(siteDir, "blank.html"));
+cpSync(readerScript, join(siteDir, "chart-reader.js"));
+cpSync(readerDemo, join(siteDir, "chart-reader.html"));
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -104,7 +108,7 @@ try {
   const externalRequests: string[] = [];
   let tier1Requests = 0;
   page.on("pageerror", (error) => pageErrors.push(error.message));
-  await page.route("**/*", (route) => {
+  const routeHandler = (route: Route) => {
     const url = route.request().url();
     if (url.startsWith(origin) || url.startsWith("data:") || url.startsWith("blob:")) {
       return route.continue();
@@ -128,7 +132,8 @@ try {
       externalRequests.push(url);
     }
     return route.abort();
-  });
+  };
+  await page.route("**/*", routeHandler);
 
   await page.goto(`${origin}/blank.html`, { waitUntil: "domcontentloaded" });
   const frame = page.frameLocator("iframe");
@@ -151,6 +156,92 @@ try {
   console.log(
     `  ✓ 页面异常 0，非预期外网请求 0，可选 Tier 1 请求 ${tier1Requests}（已拦截，静默回退）`,
   );
+
+  // ② <chart-reader> Web Component：Shadow DOM iframe + 属性 + chartear-result 事件回传
+  const page2 = await context.newPage();
+  page2.on("pageerror", (error) => pageErrors.push(error.message));
+  await page2.route("**/*", routeHandler);
+  await page2.goto(`${origin}/chart-reader.html`, { waitUntil: "domcontentloaded" });
+  await page2.evaluate(() => {
+    const w = window as unknown as { __chartearEvent?: unknown };
+    const el = document.querySelector("chart-reader");
+    el?.addEventListener("chartear-result", (event) => {
+      w.__chartearEvent = (event as CustomEvent).detail;
+    });
+  });
+  const host = page2.locator("chart-reader");
+  await host.waitFor({ timeout: 5_000 });
+  const shadowInfo = await host.evaluate((el) => {
+    const root = (el as HTMLElement).shadowRoot;
+    const iframe = root?.querySelector("iframe");
+    return {
+      hasShadow: Boolean(root),
+      title: iframe?.getAttribute("title") ?? "",
+      height: Number.parseFloat(getComputedStyle(el as HTMLElement).height),
+    };
+  });
+  if (!shadowInfo.hasShadow) throw new Error("<chart-reader> 未挂载 Shadow DOM");
+  if (shadowInfo.title !== "听图 ChartEar 图表阅读器")
+    throw new Error(`<chart-reader> iframe 标题异常：${shadowInfo.title}`);
+  if (Math.abs(shadowInfo.height - 600) > 0.5)
+    throw new Error(`<chart-reader> 高度属性未生效：${shadowInfo.height}`);
+  const frame2 = page2.frameLocator("chart-reader iframe");
+  await frame2.locator("#app-title").waitFor({ timeout: 15_000 });
+  const tutorial2 = frame2.locator("#tutorial");
+  if (await tutorial2.isVisible().catch(() => false)) {
+    await frame2.getByRole("button", { name: "知道了" }).click();
+  }
+  await frame2.getByRole("button", { name: "示例柱状图", exact: true }).click();
+  await frame2
+    .locator("#overview-panel .summary")
+    .filter({ hasText: "柱状图" })
+    .waitFor({ timeout: 30_000 });
+  await page2.waitForFunction(
+    () => {
+      const w = window as unknown as { __chartearEvent?: { chartType?: string } };
+      return w.__chartearEvent?.chartType === "bar";
+    },
+    undefined,
+    { timeout: 10_000 },
+  );
+  const readerDetail = (await page2.evaluate(
+    () => (window as unknown as { __chartearEvent?: unknown }).__chartearEvent,
+  )) as
+    | {
+        type?: string;
+        chartType?: string;
+        pointCount?: number;
+        summary?: string;
+        verification?: { status?: string; overallConfidence?: number; conflictCount?: number };
+      }
+    | undefined;
+  if (
+    readerDetail?.type !== "chartear:result" ||
+    readerDetail.chartType !== "bar" ||
+    readerDetail.pointCount !== 5
+  ) {
+    throw new Error(`<chart-reader> 事件内容异常：${JSON.stringify(readerDetail)}`);
+  }
+  if (
+    !/柱状图/.test(readerDetail.summary ?? "") ||
+    !/共\s*5\s*根/.test(readerDetail.summary ?? "")
+  ) {
+    throw new Error(`<chart-reader> 事件摘要异常：${readerDetail.summary}`);
+  }
+  if (
+    readerDetail.verification?.status !== "pass" ||
+    typeof readerDetail.verification.overallConfidence !== "number" ||
+    typeof readerDetail.verification.conflictCount !== "number"
+  ) {
+    throw new Error(`<chart-reader> 核验字段异常：${JSON.stringify(readerDetail.verification)}`);
+  }
+  console.log(
+    `  ✓ <chart-reader> Web Component：Shadow DOM iframe（标题=${shadowInfo.title}、高 ${shadowInfo.height}px），chartear-result 回传 ${readerDetail.chartType} · ${readerDetail.pointCount} 点 · 核验 ${readerDetail.verification.status} / 置信度 ${readerDetail.verification.overallConfidence} / 冲突 ${readerDetail.verification.conflictCount}`,
+  );
+  if (pageErrors.length > 0) throw new Error(`页面异常：${pageErrors.join(" | ")}`);
+  if (externalRequests.length > 0)
+    throw new Error(`非预期外网请求：${externalRequests.join(", ")}`);
+  console.log("  ✓ 两种嵌入形态合计：页面异常 0，非预期外网请求 0");
 } catch (error) {
   exitCode = 1;
   console.error(error instanceof Error ? error.message : error);

@@ -4,6 +4,28 @@
 
 ## [Unreleased]
 
+### 1.0.0 `<chart-reader>` Web Component 嵌入（2026-12-29，版本仍固定 `1.0.0`）
+
+### Added
+
+- **`<chart-reader>` Web Component**（`examples/chart-reader.js`，无依赖 ES module，导入即 `customElements.define("chart-reader", …)`）：离线单文件包的可嵌入形态。Shadow DOM 内只有一个 iframe（`allow="microphone"`、`referrerpolicy="no-referrer"`）；属性 `src`（默认 `./chartear.html`）、`height`（px，默认 640，同步宿主内联高度）、`title`（iframe 可访问名称，默认「听图 ChartEar 图表阅读器」），变化时同步；事件 `chartear-ready`（iframe 加载完成）、`chartear-result` / `chartear-error`（从 iframe 内 `postMessage` 的 `chartear:*` 消息过滤 `event.source === iframe.contentWindow` 后转发，`bubbles` + `composed`）。
+- **示例页**（`examples/chart-reader.html`）：`<script type="module" src="./chart-reader.js"></script>` + `<chart-reader src="./chartear.html" height="600" title="听图 ChartEar 图表阅读器"></chart-reader>`，并把 `chartear-result` 打印到页面 `<pre>`。
+- **嵌入结果回传**（`apps/web/src/app.tsx`）：新增 `notifyEmbed`——仅 `window.parent !== window` 时 `postMessage`；分析完成后发 `{ type: "chartear:result", chartType, pointCount, summary, verification: { status, overallConfidence, conflictCount } }`，失败发 `{ type: "chartear:error", message }`；独立打开不发消息、不改变原行为。
+- **嵌入冒烟扩为双形态**（`scripts/check-embed.ts`，`pnpm check:embed`）：原有 `examples/blank-embed.html` 一行 iframe 断言保留；另开页加载 `examples/chart-reader.html`，断言 Shadow DOM 存在、iframe `title` 正确、宿主 computed 高度 600px、点示例柱状图后收到 `chartear-result` 且 `chartType=bar` / `pointCount=5` / `summary` 含「柱状图」「共 5 根」/ `verification.status=pass` / `overallConfidence=0.95` / `conflictCount=0`、页面异常 0、非预期外网请求 0。
+- 文档同步：`docs/npm-kernel.md`（新增 `<chart-reader>` 一节）、`README.md`、`README.en.md`、`PROJECT.md`、`docs/handbook.md`（v0.13：§1.2、§4.2 第 8 条、§17、§20.4、§21、§24.2、附录 D）、`docs/one-pager.md`、`docs/weekly/2026-12-28.md`、`scripts/README.md`。
+
+### Verified
+
+- `pnpm check:embed`：一行 iframe 通过；`<chart-reader>` 通过——Shadow DOM iframe（标题「听图 ChartEar 图表阅读器」、宿主高 600px），`chartear-result` 回传 `bar` · 5 点 · 核验 pass / 置信度 0.95 / 冲突 0；两种形态合计页面异常 0、非预期外网请求 0（可选 Tier 1 请求 1 次被拦截并静默回退）。
+- 构建体积（新增回传桥后）：PWA 首屏 JS 241.67 kB（gzip 82.97 kB）、CSS 6.92 kB（gzip 1.98 kB）、预缓存 8 项 243.68 KiB；单文件 `chartear.html` 249.15 kB（gzip 85.33 kB）；离线包 11 个文件 10.34 MB（zip 10.34 MB）。
+- 门禁：`format:check`、`lint`、`typecheck`、`test`（24 文件 141 条）、`build`、`package:offline`、`check:embed` 通过。
+
+### Known limitations
+
+- 组件当前是「包装离线包的 Web Component」（Shadow DOM iframe + 属性 + 事件），不是把内核重写成组件内直接调用；宿主可用 CSS 覆盖边框/圆角，高度由 `height` 属性写为内联样式。
+- 事件为 `postMessage` 的异步回传，payload 只含摘要与核验摘要（不含逐点值或 Chart-IR）；需要完整 IR 仍用页面内导出或内核包。
+- 未发布到公共 npm registry（需 npm 账号凭据）；未做 Safari/Firefox 真浏览器嵌入测试（仅无头 Chromium）。
+
 ### 1.0.0 Tier 1 真实 WebGPU 复测（2026-12-29，版本仍固定 `1.0.0`）
 
 ### Added
@@ -133,7 +155,7 @@
 - **浏览器性能打点** `scripts/perf.ts`（`pnpm perf` → `docs/perf.md`）：打开 `apps/web/dist-offline/chartear.html`，MutationObserver 观测 `#overview-panel .summary` 得到首句文本就绪时间；探索在画布上派发 `keydown`（ArrowRight 预热一步后 ←/→ 交替 12 次）观测 `#explore-panel .transcript` 变化。实测（Apple M5 Max、无头 Chromium、桌面口径）：首句文本就绪 柱 956.5 / 折线 434.6 / 饼 396.7 ms；探索按键响应 n=33 中位 0.6 ms / P90 0.9 ms / 最大 1.1 ms。口径声明：不含系统 TTS 起播、Web Audio 起音与振动，不是中端 Android 真机。
 - **交付文档与素材**：`docs/one-pager.md`（1 页说明：问题/方案/创新/数据/路线/链接/未验证声明）；`docs/npm-kernel.md`（8 包表、打包方式、独立安装 demo 输出、一行嵌入与未做部分）；`scripts/capture-assets.ts`（`pnpm assets`）生成 `docs/assets/{overview,explore,ask,verify,mobile}.png` 与 10 秒 `docs/assets/demo.gif`（840 宽、8 fps、160 色、约 284 KB；ffmpeg 需 `DYLD_LIBRARY_PATH` 兜底 `/opt/homebrew/Cellar/x265/4.3/lib` 以避开本机 x265 动态库版本错配）；`scripts/record-demo-video.ts`（`pnpm video`）用 CDP `Page.startScreencast` 抓帧 + `say -v Tingting` 合成 7 段中文旁白 + ffmpeg 合成 `docs/demo/chartear-demo-1.0.0.mp4`（1280×720 H.264 + AAC，约 1′37″ / 96.5 s，1.8 MB）与外挂 `chartear-demo-1.0.0.srt`，`docs/demo/README.md` 写明口径：桌面无头脚本截帧、非真机实拍、无真人手指特写与真实读屏画面、旁白为合成语音、无真实播报音频、是手册 §24.3 2′30″ 的底稿。坏图段用示例柱状图改标签（2021 标签 26→63）演示核验「图上标注是 63，按坐标轴量出来是 26，更相信坐标轴……该点置信度已减半」。
 - **根 `package.json` 脚本**：新增 `pack:kernel`、`check:embed`、`perf`、`assets`、`video`；`.gitignore` 增加 `build/`、`dist-npm/`、`examples/npm-consumer/node_modules/`、`examples/npm-consumer/package-lock.json`。文档同步：`README.md`/`README.en.md`（徽章 `status-1.0.0`、顶部 `demo.gif`、补充交付段、8.5/8.6 节、§10/§11/§12/§15/§17）、`PROJECT.md`、`docs/handbook.md` v0.9（§1.2、§4.2 第 8 条与指标 2/3/6 现状、§9.4、§17、§21、§24.2、附录 D）、`docs/weekly/2026-12-28.md` 与 `docs/weekly/README.md`、`scripts/README.md`。
-- **未完成/需凭据或真人**：公共 npm registry 发布（需 npm 账号）、GitHub Release 资产上传（`gh` 未登录；标签已推）、`<chart-reader>` Web Component、中端 Android 真机性能打点、真人实拍版 2′30″ Demo 视频，以及既有的真实手机翻拍/透视校正、VoiceOver / TalkBack 人工走查、三设备真机、真实视障用户测试；Tier 1 真实 WebGPU 单样本复测已于 2026-12-29 完成（见上方 [Unreleased] 块），多样本定量对照仍未做。
+- **未完成/需凭据或真人**：公共 npm registry 发布（需 npm 账号）、GitHub Release 资产上传（`gh` 未登录；标签已推）、`<chart-reader>` Web Component（2026-12-29 已实现，见上方 [Unreleased] 块）、中端 Android 真机性能打点、真人实拍版 2′30″ Demo 视频，以及既有的真实手机翻拍/透视校正、VoiceOver / TalkBack 人工走查、三设备真机、真实视障用户测试；Tier 1 真实 WebGPU 单样本复测已于 2026-12-29 完成（见上方 [Unreleased] 块），多样本定量对照仍未做。
 
 ## [1.0.0-alpha.7] - 2026-12-28
 

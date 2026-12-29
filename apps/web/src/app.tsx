@@ -59,6 +59,16 @@ function markTutorialDone(): void {
   }
 }
 
+/** 嵌入形态（iframe / <chart-reader>）下把分析结果回传给父页面；独立打开时不发送。 */
+function notifyEmbed(message: Record<string, unknown>): void {
+  if (window.parent === window) return;
+  try {
+    window.parent.postMessage(message, "*");
+  } catch {
+    // 跨域父页面不可达时忽略
+  }
+}
+
 export function App() {
   const [status, setStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const [progress, setProgress] = useState("");
@@ -260,10 +270,22 @@ export function App() {
           },
         });
         if (runIdRef.current !== runId) return;
+        const summary = overview(result.ir);
         setChart({ ...result, bitmap });
         setStatus("ready");
         setMode("overview");
-        speak(overview(result.ir));
+        speak(summary);
+        notifyEmbed({
+          type: "chartear:result",
+          chartType: result.ir.chartType,
+          pointCount: result.ir.series.reduce((n, series) => n + series.points.length, 0),
+          summary,
+          verification: {
+            status: result.ir.verification.status,
+            overallConfidence: result.ir.verification.overallConfidence,
+            conflictCount: result.ir.verification.conflicts.length,
+          },
+        });
         void (async () => {
           const thumbnail = await makeThumbnail(bitmap);
           const record = makeRecentRecord(result.ir, thumbnail);
@@ -278,6 +300,7 @@ export function App() {
         setError(message);
         setStatus("error");
         speak(message);
+        notifyEmbed({ type: "chartear:error", message });
       }
     },
     [refreshRecent, speak, stopSpeaking],

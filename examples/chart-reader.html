@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>听图 ChartEar · &lt;chart-reader&gt; 嵌入示例</title>
+    <style>
+      body {
+        margin: 16px;
+        font-family:
+          system-ui,
+          -apple-system,
+          "PingFang SC",
+          sans-serif;
+      }
+      chart-reader {
+        border: 1px solid #d0d7de;
+        border-radius: 8px;
+        overflow: hidden;
+      }
+      pre {
+        padding: 8px 12px;
+        background: #f6f8fa;
+        border-radius: 6px;
+        font-size: 13px;
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>听图 ChartEar · Web Component 嵌入</h1>
+    <p>
+      与 <code>blank-embed.html</code> 的一行 iframe 相比，这里用 &lt;chart-reader&gt;
+      元素：属性设高度与可访问名称，结果通过事件回传。
+    </p>
+    <chart-reader
+      src="./chartear.html"
+      height="600"
+      title="听图 ChartEar 图表阅读器"
+    ></chart-reader>
+    <pre id="event-log" aria-live="polite">等待 chartear-result 事件…</pre>
+    <script type="module" src="./chart-reader.js"></script>
+    <script>
+      const el = document.querySelector("chart-reader");
+      const log = document.querySelector("#event-log");
+      el.addEventListener("chartear-result", (event) => {
+        log.textContent = JSON.stringify(event.detail, null, 2);
+      });
+      el.addEventListener("chartear-error", (event) => {
+        log.textContent = `chartear-error: ${event.detail.message}`;
+      });
+    </script>
+  </body>
+</html>
