@@ -4,7 +4,7 @@
 >
 > 本文按「解决什么问题 → 怎么做的 → 用了哪些技术 → 做到哪一步 → 关键文件在哪 → 系统自检到哪一步 → 下一步验证什么」组织，供导师、评委与人工核对使用。开发周报见 [docs/weekly/](./docs/weekly/)。
 >
-> **2026-12-29 补充交付（版本仍固定 `1.0.0`）**：内核 8 包 tarball 独立安装 demo、一行 iframe 与 `<chart-reader>` Web Component 嵌入冒烟（`docs/npm-kernel.md`）、浏览器性能打点（`docs/perf.md`）、1 页说明（`docs/one-pager.md`）、5 张界面截图与 `docs/assets/demo.gif`、约 1′37″ 脚本化演示视频底稿（`docs/demo/`）、标签 `v1.0.0` 已推送。npm registry 公开发布与 GitHub Release 上传仍需账号凭据；视频为底稿非真机实拍。
+> **2026-12-29 补充交付（版本仍固定 `1.0.0`）**：内核 8 包 tarball 独立安装 demo、一行 iframe 与 `<chart-reader>` Web Component 嵌入冒烟（`docs/npm-kernel.md`）、浏览器性能打点（`docs/perf.md`）、1 页说明（`docs/one-pager.md`）、5 张界面截图与 `docs/assets/demo.gif`、约 1′37″ 脚本化演示视频底稿（`docs/demo/`）、标签 `v1.0.0` 已推送到当前 `main`，GitHub Release `v1.0.0` 已发布（单文件 / 离线包 / 内核 tarball 三资产）。npm registry 公开发布仍需账号凭据；视频为底稿非真机实拍。
 
 ## 1. 解决什么问题
 
@@ -54,7 +54,7 @@
 | 浏览器性能打点（2026-12-29，`pnpm perf` → `docs/perf.md`） | 桌面无头 Chromium（M5 Max）首句文本就绪：柱状图 956.5 ms、折线图 434.6 ms、饼图 396.7 ms；探索按键→transcript 文本更新 n=33：中位 0.6 ms / P90 0.9 ms / 最大 1.1 ms。**口径**：桌面机、键盘路径，不含系统 TTS 起播、Web Audio 起音与振动，**不是中端 Android 真机** |
 | 交付文档与演示素材（2026-12-29） | `docs/one-pager.md`（1 页说明）；`docs/npm-kernel.md`；`docs/assets/` 5 张真实界面截图（overview/explore/ask/verify/mobile）+ 10 秒 `demo.gif`（`pnpm assets`）；`docs/demo/chartear-demo-1.0.0.mp4`（约 1′37″、1.8 MB、无头脚本截帧 + 系统合成中文旁白）与 `.srt`（`pnpm video`，**底稿非真机实拍**，口径见 `docs/demo/README.md`）；标签 `v1.0.0` 已推送 |
 
-**还没有做到的**：真实手机翻拍与相机照片（目前是合成退化集与 30 例合成透视压力集，合成透视集已 30/30 通过但不等同真实翻拍）、Tier 1 多样本定量对照与 Tier 0 vs Tier 1 消融量化（2026-12-29 已做有头 Chrome + Apple Metal-3 单样本真实 WebGPU 复测，见 `docs/bench-tier1.md`，金标命中 4/5、按序 3/5）、读屏软件人工全流程走查（VoiceOver / TalkBack，清单见 `docs/a11y-walkthrough.md`，尚未人工走查）、三设备真机 E2E（自动化已含 390×844 窄屏仿真，非真机）、真实视障用户测试、Safari/Firefox 与移动端；双轴只检测并明示不支持、不解析右轴（堆叠柱已拆段求和）；npm 内核发布到公共 registry 与 GitHub Release 上传（tarball 独立安装与两种嵌入形态已验证，发布需 npm / GitHub 账号凭据）；中端 Android 真机的首句与探索手感打点（当前只有桌面无头口径）；真人实拍版 2′30″ Demo 视频（当前 1′37″ 脚本化底稿）。**以上均属 1.0 后续，不递增版本号。**
+**还没有做到的**：真实手机翻拍与相机照片（目前是合成退化集与 30 例合成透视压力集，合成透视集已 30/30 通过但不等同真实翻拍）、Tier 1 多样本定量对照与 Tier 0 vs Tier 1 消融量化（2026-12-29 已做有头 Chrome + Apple Metal-3 单样本真实 WebGPU 复测，见 `docs/bench-tier1.md`，金标命中 4/5、按序 3/5）、读屏软件人工全流程走查（VoiceOver / TalkBack，清单见 `docs/a11y-walkthrough.md`，尚未人工走查）、三设备真机 E2E（自动化已含 390×844 窄屏仿真，非真机）、真实视障用户测试、Safari/Firefox 与移动端；双轴只检测并明示不支持、不解析右轴（堆叠柱已拆段求和）；npm 内核发布到公共 registry（tarball 独立安装、两种嵌入形态与 GitHub Release `v1.0.0` 三资产均已验证，npm 发布需账号凭据）；中端 Android 真机的首句与探索手感打点（当前只有桌面无头口径）；真人实拍版 2′30″ Demo 视频（当前 1′37″ 脚本化底稿）。**以上均属 1.0 后续，不递增版本号。**
 
 ## 5. 关键文件与目录（方便人工核对）
 
@@ -135,7 +135,7 @@
 | 验证项 | 方法 | 判据 | 计划 |
 | --- | --- | --- | --- |
 | 降质集误报收敛 | 针对误读的标签/刻度做定向二次复核；只对低置信或存疑项触发 | 降质集误报 ≤ 10%、未通过 ≤ 5 例 | **已完成（alpha.7）**：误报 0.0%、0/60 未通过（alpha.6 误报 1.7%、4 例；剩余 4 例由刻度模型重建与饼图图例定向复核清零） |
-| 内核独立安装与嵌入（§4.2 第 8 条） | `pnpm pack:kernel` 打 8 个 tarball，空项目只装 tarball 跑校验/核验/播报/问答；`examples/blank-embed.html` 一行 iframe 嵌入；`examples/chart-reader.js` `<chart-reader>` Web Component 嵌入 | 不引用仓库源码即可跑通；iframe 内概览出现且无异常/非预期外网请求；组件事件回传正确 | **已完成 tarball 与两种嵌入验证（2026-12-29）**：规则 8/8，`pnpm check:embed` 通过（含组件 Shadow DOM/高度/标题/事件）；公共 npm registry 发布未做（需 npm 凭据，1.0 后续） |
+| 内核独立安装与嵌入（§4.2 第 8 条） | `pnpm pack:kernel` 打 8 个 tarball，空项目只装 tarball 跑校验/核验/播报/问答；`examples/blank-embed.html` 一行 iframe 嵌入；`examples/chart-reader.js` `<chart-reader>` Web Component 嵌入 | 不引用仓库源码即可跑通；iframe 内概览出现且无异常/非预期外网请求；组件事件回传正确 | **已完成 tarball 与两种嵌入验证（2026-12-29）**：规则 8/8，`pnpm check:embed` 通过（含组件 Shadow DOM/高度/标题/事件）；GitHub Release `v1.0.0` 已发布三资产；公共 npm registry 发布未做（需 npm 凭据，1.0 后续） |
 | 浏览器性能打点与演示素材 | `pnpm perf` 测首句文本就绪与探索按键响应；`pnpm assets` 截图与 GIF；`pnpm video` 录屏 + 合成旁白 | 可复现命令与数字；口径如实标注 | **已完成桌面无头口径（2026-12-29）**：首句 956.5/434.6/396.7 ms、按键中位 0.6 ms；5 图 + GIF；1′37″ 视频底稿；中端 Android 真机与真人实拍视频未做（1.0 后续） |
 | 真实手机翻拍样本 | 收集 20–30 张真实手机拍照/扫描件（含透视、反光、阴影），建独立样本集并跑真实管线 | 与降质集分开报告，不混口径 | 未完成（需用户提供样本）；1.0 后续（不递增版本号） |
 | 合成透视压力集 | 单应变形 keystone/oblique 各 15 张，跑真实管线 | 如实记录，不隐藏失败样本 | **已通过（1.0.0）**：30/30，0 例未通过；透视校正已实现 |
@@ -183,7 +183,7 @@ pnpm video            # 前置 pnpm package:offline；重录 docs/demo/chartear-
 - 读屏接管常驻状态区与窄屏仿真已自动化，但 VoiceOver / TalkBack 人工走查尚未进行（`docs/a11y-walkthrough.md` 记录表待填）；Tier 1 仅在 2026-12-29 做有头 Chrome + Apple Metal-3 单样本真实 WebGPU 复测（`docs/bench-tier1.md`：金标 4/5、按序 3/5，仍漏读/错序），未做多样本定量对照。
 - 核验只说明「多路证据是否一致」，不判断图表本身对错，不构成审计、医疗或财务结论。
 - 性能数字来自桌面无头 Chromium 的脚本打点（首句为「概览文本渲染到页面」、探索为按键→transcript 文本更新，不含系统 TTS 起播、Web Audio 起音与振动），不是中端 Android 真机实测；演示视频为无头脚本截帧 + 系统合成中文旁白，没有真人手指特写、真实读屏画面与真实播报音频，是 2′30″ 正式版的底稿。
-- npm 内核当前以 `dist-npm/*.tgz` tarball 独立安装验证，未发布到公共 npm registry；嵌入形态提供整页 iframe（`examples/blank-embed.html`）与 `<chart-reader>` Web Component（`examples/chart-reader.js`，Shadow DOM iframe + 属性 + 事件，仍是包装离线包而非内核重写），两者经 `pnpm check:embed` 自动验证；GitHub Release 尚未上传资产（标签 `v1.0.0` 已推送）。
+- npm 内核当前以 `dist-npm/*.tgz` tarball 独立安装验证，未发布到公共 npm registry；嵌入形态提供整页 iframe（`examples/blank-embed.html`）与 `<chart-reader>` Web Component（`examples/chart-reader.js`，Shadow DOM iframe + 属性 + 事件，仍是包装离线包而非内核重写），两者经 `pnpm check:embed` 自动验证；GitHub Release `v1.0.0` 已发布（标签 `v1.0.0` 指向当前 `main`，资产：`chartear-1.0.0.html`、`chartear-offline-1.0.0.zip`、`chartear-kernel-1.0.0.zip`）。
 - 全部识别、核验与语音在本机浏览器完成，不上传图片、无服务器、无账号；语音听写使用浏览器 `SpeechRecognition`（部分实现会把录音发往厂商服务），不点语音输入即不申请麦克风。
 - 当前版本固定为 `1.0.0`，此后不再递增版本号；未完成的真实设备/样本项均记为「1.0 后续」，接口与数值在 1.0 内保持稳定。
 

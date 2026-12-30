@@ -30,12 +30,12 @@
 ## 路线（2 行）
 
 - `1.0.0`（当前）：柱/折线/饼 Tier 0 全链路 + 核验 + 规则问答 + 可选 Tier 1 + 离线包 + 指标报告；版本固定不再递增。
-- 1.0 后续（不递增版本号）：真实手机翻拍样本、VoiceOver/TalkBack 人工走查、三设备真机、真实视障用户测试；更长期：6–10 类图、npm 内核发版、嵌入件与机构离线包。
+- 1.0 后续（不递增版本号）：真实手机翻拍样本、VoiceOver/TalkBack 人工走查、三设备真机、真实视障用户测试；更长期：6–10 类图、npm 公共 registry 发版、嵌入件与机构离线包。
 
 ## 链接
 
-- GitHub：<https://github.com/ntars/chartear> · Pages：<https://ntars.github.io/chartear/> · 标签：`v1.0.0`
-- 单文件：`pnpm build:single` → `apps/web/dist-single/chartear.html`（249.15 kB，可拷走离线用）
+- GitHub：<https://github.com/ntars/chartear> · Pages：<https://ntars.github.io/chartear/> · Release：<https://github.com/ntars/chartear/releases/tag/v1.0.0>（单文件 / 离线包 / 内核 tarball）
+- 单文件：`pnpm build:single` → `apps/web/dist-single/chartear.html`（275.48 kB，可拷走离线用；亦见 Release `chartear-1.0.0.html`）
 - 演示：[`docs/assets/demo.gif`](./assets/demo.gif)（10 秒动图）· [`docs/demo/chartear-demo-1.0.0.mp4`](./demo/chartear-demo-1.0.0.mp4)（约 1′37″ 脚本化录屏 + 合成旁白，视频底稿）
 - 内核：[`docs/npm-kernel.md`](./npm-kernel.md)（8 个 `@chartear/*` 包 tarball 独立安装 demo；一行 iframe 与 `<chart-reader>` Web Component 嵌入示例 `examples/blank-embed.html` / `examples/chart-reader.html`，`pnpm check:embed` 自动验证）
 

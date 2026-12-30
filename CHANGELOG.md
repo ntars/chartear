@@ -4,6 +4,17 @@
 
 ## [Unreleased]
 
+### 1.0.0 发布物：GitHub Release `v1.0.0` 与标签对齐当前 main（2026-12-30，版本仍固定 `1.0.0`）
+
+### Added
+
+- **GitHub Release `v1.0.0` 已发布**（<https://github.com/ntars/chartear/releases/tag/v1.0.0>），三个资产：`chartear-1.0.0.html`（单文件，275.48 kB）、`chartear-offline-1.0.0.zip`（完整离线包，10.37 MB）、`chartear-kernel-1.0.0.zip`（8 个 `@chartear/*` tarball，103 kB）。
+- **标签 `v1.0.0` 指向当前 `main`**（`6286991`），与 1.0.0 固定版本一致。
+
+### Known limitations
+
+- 公共 npm registry 发布仍需 npm 账号凭据（`npm publish dist-npm/*.tgz`）；Release 打包仍为手动步骤，自动打包脚本尚未实现。
+
 ### 1.0.0 核验层第十三轮：外部集核验 `pass` 口径收紧与未标定刻度栏定向复核（2026-12-30，版本仍固定 `1.0.0`）
 
 ### Added
@@ -24,7 +35,7 @@
 
 - 外部集 pass 中仍有 2 例（`line-随拍印刷-00f335ea`、`line-随拍印刷-072d9b35`）为折线标注误读/多系列只覆盖一条曲线；柱/折线在「已标定但完全无图上标签」时仍可判 pass（几何读数由刻度独立支撑）。
 - 双系列/多系列折线仍通常只提取一条曲线，手绘与随拍印刷的刻度/标注 OCR 召回仍低（折线宽松召回 11.6%、柱 32.1%）。
-- 真实手机翻拍样本、VoiceOver/TalkBack 人工走查、三设备真机 E2E、≥2 位视障用户试用、npm registry 发布与 GitHub Release 上传仍待人工/凭据。
+- 真实手机翻拍样本、VoiceOver/TalkBack 人工走查、三设备真机 E2E、≥2 位视障用户试用、npm registry 发布仍待人工/凭据（GitHub Release `v1.0.0` 已于 2026-12-30 发布，含单文件 / 离线包 / 内核 tarball 三资产）。
 
 ### 1.0.0 核验层第十二轮：双轴图右轴刻度解析与点位归属（2026-12-30，版本仍固定 `1.0.0`）
 
