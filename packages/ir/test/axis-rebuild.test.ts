@@ -165,3 +165,40 @@ describe("@chartear/ir rebuildTickModel", () => {
     expect(model?.exact).toBe(2);
   });
 });
+
+describe("@chartear/ir rebuildTickModel 对数（等比）刻度", () => {
+  it("十倍档刻度缺一个读数：按 ×0.1 等比补全（1000 / 乱码 / 10 / 1 → 1000/100/10/1）", () => {
+    const model = rebuildTickModel([
+      group(100, [1000]),
+      group(160, []),
+      group(220, [10]),
+      group(280, [1]),
+    ]);
+    expect(model?.log).toBe(true);
+    expect(model?.values).toEqual([1000, 100, 10, 1]);
+    expect(model?.step).toBeCloseTo(0.1, 6);
+  });
+
+  it("等比 ×2 刻度里一个刻度末位被截（20 读成 2）→ 补回 80/40/20/10", () => {
+    const model = rebuildTickModel([
+      group(100, [80]),
+      group(140, [40]),
+      group(180, [2]),
+      group(220, [10]),
+    ]);
+    expect(model?.log).toBe(true);
+    expect(model?.values).toEqual([80, 40, 20, 10]);
+    expect(model?.step).toBeCloseTo(0.5, 6);
+  });
+
+  it("读对的十倍档刻度重建结果与原值一致（仍然选等比模型）", () => {
+    const model = rebuildTickModel([
+      group(100, [1000]),
+      group(160, [100]),
+      group(220, [10]),
+      group(280, [1]),
+    ]);
+    expect(model?.log).toBe(true);
+    expect(model?.values).toEqual([1000, 100, 10, 1]);
+  });
+});

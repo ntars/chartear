@@ -4,6 +4,22 @@
 
 ## [Unreleased]
 
+### 1.0.0 核验层第十轮：对数（等比）刻度模型重建（2026-12-30，版本仍固定 `1.0.0`）
+
+### Added
+
+- **等比刻度重建**（`packages/ir/src/axis-rebuild.ts`）：`TickModel` 新增 `log?: boolean`；`rebuildTickModel` 在等差模型之外并行搜索相邻倍率恒定且圆整（×10 权重 2，×2 / ×2.5 / ×4 / ×5 权重 1）的等比模型——十倍档刻度（1 / 10 / 100 / 1000 或 1 / 2 / 4 / 8）里某个刻度被 OCR 读成乱码或末位截断（20 读成 2）时按等比补全；与原等差模型按同一评分公式取更优者，`step` 记录倍率（如 0.1）。配合既有 `fuse` 的 log/linear 回归择优（`log.r2 - linear.r2 > 0.05` 选 `kind: "log"`）与 `verify` 的 `axis_linear` 对数判据（只认对数回归 R² ≥ 0.98），对数轴读数在刻度个别误读时不再退化为 `tick_irregular`。
+- **新增 3 条单测**（`packages/ir/test/axis-rebuild.test.ts`）：十倍档缺一个读数补全、等比 ×2 刻度末位截断补回、读对的十倍档重建结果与原值一致且仍选等比模型。
+
+### Verified
+
+- 门禁：`format:check` / `lint` / `typecheck` / `test`（26 文件 170 条）/ `build` 通过；未动几何层，ChartArena 未重跑。
+
+### Known limitations
+
+- 只重建「相邻倍率恒定」的等比刻度；1 / 2 / 5 / 10 这种倍率交替的对数刻度依赖 `fuse` 的对数回归（刻度读错一个时不会重建）。
+- 横轴（时间/对数）不重标定；时间轴仍只做 `monotonic_time` 递增检查。
+
 ### 1.0.0 体验层第九轮：核验冲突点选 → 探索画布定位联动（2026-12-30，版本仍固定 `1.0.0`）
 
 ### Added

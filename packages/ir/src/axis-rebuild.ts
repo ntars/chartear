@@ -22,7 +22,10 @@ export interface TickCandidateGroup {
 export interface TickModel {
   /** 与输入分组同序（按 pixel 升序）的刻度值。 */
   values: number[];
+  /** 线性模型为相邻刻度步长（<0）；对数（等比）模型为相邻刻度倍率（0<step<1，如 0.1 表示每格 ÷10）。 */
   step: number;
+  /** 是否为对数（等比）刻度模型（1/10/100/1000 或 1/2/4/8 这类相邻倍率恒定的刻度）。 */
+  log?: boolean;
   /** 精确命中的位置数。 */
   exact: number;
   /** 经 ×10/÷10 截尾匹配命中的位置数。 */
@@ -42,6 +45,16 @@ function niceStepWeight(step: number): number {
 
 function close(a: number, b: number): boolean {
   return Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(a), Math.abs(b));
+}
+
+/** 对数刻度相邻倍率的圆整度：×10（十倍档）得 2 分，×2/×2.5/×4/×5 得 1 分；其余 0 分。 */
+function niceRatioWeight(mult: number): number {
+  if (!(mult > 1) || !Number.isFinite(mult)) return 0;
+  if (Math.abs(mult - 10) <= 0.02 * 10) return 2;
+  for (const t of [2, 2.5, 4, 5]) {
+    if (Math.abs(mult - t) <= 0.02 * t) return 1;
+  }
+  return 0;
 }
 
 function median(values: number[]): number {
@@ -174,6 +187,49 @@ export function rebuildTickModel(groups: TickCandidateGroup[]): TickModel | null
             best = {
               values: values.map((v) => Math.round(v * 1e6) / 1e6),
               step,
+              exact,
+              scaled,
+              score,
+            };
+          }
+        }
+      }
+    }
+  }
+
+  // 对数（等比）刻度模型：整页 OCR 常把 100 读成 109/1OO、把 1 000 读成 1ooo 之类，
+  // 等差模型解释不了十倍档刻度；这里搜索相邻倍率恒定且圆整（×10 或 ×2/×2.5/×4/×5）的等比模型。
+  for (let i = 0; i < n; i += 1) {
+    for (let j = i + 1; j < n; j += 1) {
+      for (const a of cands[i] ?? []) {
+        for (const b of cands[j] ?? []) {
+          if (!(a > 0) || !(b > 0) || !(b < a)) continue;
+          const mult = Math.pow(a / b, 1 / (j - i));
+          const ratioWeight = niceRatioWeight(mult);
+          if (ratioWeight === 0) continue;
+          const ratio = 1 / mult;
+          const values = Array.from({ length: n }, (_, k) => a * ratio ** (k - i));
+          if (!values.every((v) => Number.isFinite(v) && v > 0)) continue;
+          let exact = 0;
+          let scaled = 0;
+          for (let k = 0; k < n; k += 1) {
+            const v = values[k] as number;
+            const list = cands[k] ?? [];
+            if (list.some((c) => close(c, v))) {
+              exact += 1;
+            } else if (list.some((c) => c > 0 && (close(c * 10, v) || close(c / 10, v)))) {
+              scaled += 1;
+            }
+          }
+          const support = exact + scaled;
+          if (exact < 2) continue;
+          if (support < minSupport) continue;
+          const score = support * 10 + exact * 3 + ratioWeight + 0.5;
+          if (!best || score > best.score) {
+            best = {
+              values: values.map((v) => Math.round(v * 1e6) / 1e6),
+              step: ratio,
+              log: true,
               exact,
               scaled,
               score,
