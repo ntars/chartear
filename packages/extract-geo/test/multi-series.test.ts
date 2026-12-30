@@ -1,0 +1,111 @@
+import { describe, expect, it } from "vitest";
+import { analyzePixels } from "../src/index";
+
+function blank(width: number, height: number): Uint8ClampedArray {
+  return new Uint8ClampedArray(width * height * 4).fill(255);
+}
+
+function setPx(
+  data: Uint8ClampedArray,
+  width: number,
+  x: number,
+  y: number,
+  rgb: [number, number, number],
+) {
+  const o = (Math.round(y) * width + Math.round(x)) * 4;
+  data[o] = rgb[0];
+  data[o + 1] = rgb[1];
+  data[o + 2] = rgb[2];
+  data[o + 3] = 255;
+}
+
+function drawLine(
+  data: Uint8ClampedArray,
+  width: number,
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+  thickness: number,
+  rgb: [number, number, number],
+) {
+  const steps = Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) * 2);
+  for (let i = 0; i <= steps; i += 1) {
+    const t = i / steps;
+    const cx = a.x + (b.x - a.x) * t;
+    const cy = a.y + (b.y - a.y) * t;
+    for (let y = Math.floor(cy - thickness); y <= Math.ceil(cy + thickness); y += 1) {
+      for (let x = Math.floor(cx - thickness); x <= Math.ceil(cx + thickness); x += 1) {
+        if ((x - cx) ** 2 + (y - cy) ** 2 <= thickness * thickness) setPx(data, width, x, y, rgb);
+      }
+    }
+  }
+}
+
+function drawPolyline(
+  data: Uint8ClampedArray,
+  width: number,
+  pts: { x: number; y: number }[],
+  thickness: number,
+  rgb: [number, number, number],
+) {
+  for (let i = 1; i < pts.length; i += 1)
+    drawLine(data, width, pts[i - 1]!, pts[i]!, thickness, rgb);
+}
+
+const W = 480;
+const H = 320;
+const XS = [70, 150, 230, 310, 400];
+
+function coloredChart(): Uint8ClampedArray {
+  const data = blank(W, H);
+  drawPolyline(
+    data,
+    W,
+    XS.map((x, i) => ({ x, y: [240, 180, 210, 120, 160][i]! })),
+    2.2,
+    [30, 110, 185],
+  );
+  drawPolyline(
+    data,
+    W,
+    XS.map((x, i) => ({ x, y: [120, 200, 140, 220, 100][i]! })),
+    2.2,
+    [220, 120, 30],
+  );
+  drawPolyline(
+    data,
+    W,
+    XS.map((x, i) => ({ x, y: [200, 130, 250, 170, 230][i]! })),
+    2.2,
+    [40, 160, 90],
+  );
+  return data;
+}
+
+describe("@chartear/extract-geo 多系列折线拆分", () => {
+  it("三条不同颜色折线 → analyzePixels 返回 ≥2 条 series 且各有点", () => {
+    const geo = analyzePixels(coloredChart(), W, H);
+    expect(geo.chartType).toBe("line");
+    expect(geo.series?.length ?? 0).toBeGreaterThanOrEqual(2);
+    for (const s of geo.series!) {
+      expect(s.points.length).toBeGreaterThanOrEqual(3);
+      expect(s.trace.length).toBeGreaterThan(20);
+      expect(s.color).toHaveLength(3);
+    }
+    const colors = geo.series!.map((s) => s.color.join(","));
+    expect(new Set(colors).size).toBe(geo.series!.length);
+  });
+
+  it("单条彩色折线不拆系列（避免把抗锯齿边拆成多条）", () => {
+    const data = blank(W, H);
+    drawPolyline(
+      data,
+      W,
+      XS.map((x, i) => ({ x, y: [240, 180, 210, 120, 160][i]! })),
+      2.2,
+      [30, 110, 185],
+    );
+    const geo = analyzePixels(data, W, H);
+    expect(geo.chartType).toBe("line");
+    expect(geo.series).toBeUndefined();
+  });
+});

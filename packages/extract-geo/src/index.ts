@@ -65,6 +65,17 @@ export interface GeoResult {
   horizontal?: boolean;
   /** 折线图：逐列中心线（x 递增，已向两侧续接），供融合层按横轴类目位置重采样。 */
   trace?: GeoPoint[];
+  /** 折线图：多系列拆分结果（颜色/灰度聚类，至少 2 条才给出）。 */
+  series?: GeoLineSeries[];
+}
+
+/** 折线图的一条系列（多系列拆分时使用）：图像像素坐标。 */
+export interface GeoLineSeries {
+  points: GeoPoint[];
+  /** 逐列中心线（x 递增，已向两侧续接）。 */
+  trace: GeoPoint[];
+  /** 线条主色（RGB 0–255）。 */
+  color: [number, number, number];
 }
 
 interface Component {
@@ -510,6 +521,7 @@ function pickLinePoints(
   data: Uint8ClampedArray | Uint8Array,
   minSeedWidth?: number,
   minAspectRatio?: number,
+  maxGapPx?: number,
 ): { points: GeoPoint[]; trace: GeoPoint[] } | null {
   const minW = minSeedWidth ?? Math.max(36, width * 0.08);
   const minAspect = minAspectRatio ?? 1.2;
@@ -589,7 +601,7 @@ function pickLinePoints(
   if (trace.length < 8) return null;
 
   // 从一段 trace 向外续接：按近期斜率预测 y，在窗口里找同色像素；允许最多 maxGap 列的遮挡缺口
-  const maxGap = Math.max(4, Math.round(width * 0.02));
+  const maxGap = maxGapPx ?? Math.max(4, Math.round(width * 0.02));
   const extend = (dir: 1 | -1): GeoPoint[] => {
     const out = dir === 1 ? [...trace] : [...trace].reverse();
     const startX = dir === 1 ? comp.x1 + 1 : comp.x0 - 1;
@@ -2043,6 +2055,574 @@ function emptyGeo(width: number, height: number): GeoResult {
   };
 }
 
+interface InkColorMode {
+  r: number;
+  g: number;
+  b: number;
+  weight: number;
+}
+
+const INK_COLOR_RADIUS = 22;
+
+/**
+ * 墨迹颜色聚类（饱和色 + 中性灰墨迹两类样本）：
+ * 饱和色只用「核心像素」——饱和度 ≥40 且不低于 5×5 邻域最大饱和度的 75%，压掉与白底混合的抗锯齿浅边；
+ * 中性墨迹（饱和度 <30、灰度 50–215）同样入样，覆盖灰/黑折线（黑字/坐标轴灰度更低，不抢主色）。
+ * 量化到 16 级色箱后按箱重降序贪心并簇（簇心距离 < 半径），再做一遍簇间合并。返回按权重降序。
+ */
+function clusterInkColors(
+  data: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+): InkColorMode[] {
+  const total = width * height;
+  const chroma = new Float32Array(total);
+  const lum = new Float32Array(total);
+  for (let i = 0; i < total; i += 1) {
+    const o = i * 4;
+    if (data[o + 3]! < 16) continue;
+    const r = data[o]!;
+    const g = data[o + 1]!;
+    const b = data[o + 2]!;
+    chroma[i] = Math.max(r, g, b) - Math.min(r, g, b);
+    lum[i] = 0.299 * r + 0.587 * g + 0.114 * b;
+  }
+  // 5×5 局部最大饱和度（可分离：先横向窗口再纵向窗口）
+  const rowMax = new Float32Array(total);
+  for (let y = 0; y < height; y += 1) {
+    const row = y * width;
+    for (let x = 0; x < width; x += 1) {
+      let m = chroma[row + x]!;
+      if (x > 0 && chroma[row + x - 1]! > m) m = chroma[row + x - 1]!;
+      if (x > 1 && chroma[row + x - 2]! > m) m = chroma[row + x - 2]!;
+      if (x + 1 < width && chroma[row + x + 1]! > m) m = chroma[row + x + 1]!;
+      if (x + 2 < width && chroma[row + x + 2]! > m) m = chroma[row + x + 2]!;
+      rowMax[row + x] = m;
+    }
+  }
+  const BINS = 16 * 16 * 16;
+  const binW = new Float64Array(BINS);
+  const binR = new Float64Array(BINS);
+  const binG = new Float64Array(BINS);
+  const binB = new Float64Array(BINS);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const i = y * width + x;
+      const c = chroma[i]!;
+      let sample = false;
+      if (c >= 40) {
+        let lm = c;
+        for (let dy = -2; dy <= 2; dy += 1) {
+          const yy = y + dy;
+          if (yy < 0 || yy >= height) continue;
+          const v = rowMax[yy * width + x]!;
+          if (v > lm) lm = v;
+        }
+        sample = c >= lm * 0.75;
+      } else if (c < 30) {
+        const l = lum[i]!;
+        sample = l >= 50 && l <= 215;
+      }
+      if (!sample) continue;
+      const o = i * 4;
+      const r = data[o]!;
+      const g = data[o + 1]!;
+      const b = data[o + 2]!;
+      const key = (r >> 4) * 256 + (g >> 4) * 16 + (b >> 4);
+      binW[key] = binW[key]! + 1;
+      binR[key] = binR[key]! + r;
+      binG[key] = binG[key]! + g;
+      binB[key] = binB[key]! + b;
+    }
+  }
+  const order: number[] = [];
+  for (let k = 0; k < BINS; k += 1) if (binW[k]! >= 4) order.push(k);
+  order.sort((a, b) => binW[b]! - binW[a]!);
+  const modes: InkColorMode[] = [];
+  const radiusSq = INK_COLOR_RADIUS * INK_COLOR_RADIUS;
+  for (const k of order) {
+    const w = binW[k]!;
+    const cr = binR[k]! / w;
+    const cg = binG[k]! / w;
+    const cb = binB[k]! / w;
+    let best = -1;
+    let bestD = radiusSq;
+    for (let m = 0; m < modes.length; m += 1) {
+      const md = modes[m]!;
+      const d = (cr - md.r) ** 2 + (cg - md.g) ** 2 + (cb - md.b) ** 2;
+      if (d < bestD) {
+        bestD = d;
+        best = m;
+      }
+    }
+    if (best >= 0) {
+      const md = modes[best]!;
+      const nw = md.weight + w;
+      md.r = (md.r * md.weight + cr * w) / nw;
+      md.g = (md.g * md.weight + cg * w) / nw;
+      md.b = (md.b * md.weight + cb * w) / nw;
+      md.weight = nw;
+    } else if (modes.length < 48) {
+      modes.push({ r: cr, g: cg, b: cb, weight: w });
+    }
+  }
+  modes.sort((a, b) => b.weight - a.weight);
+  // 二次合并：贪心聚类会把同一色系拉成多个簇，簇心相距 < 0.85 倍半径的合并
+  const mergeSq = (INK_COLOR_RADIUS * 0.85) ** 2;
+  const merged: InkColorMode[] = [];
+  for (const md of modes) {
+    let target: InkColorMode | null = null;
+    let bestD = mergeSq;
+    for (const km of merged) {
+      const d = (md.r - km.r) ** 2 + (md.g - km.g) ** 2 + (md.b - km.b) ** 2;
+      if (d < bestD) {
+        bestD = d;
+        target = km;
+      }
+    }
+    if (target) {
+      const nw = target.weight + md.weight;
+      target.r = (target.r * target.weight + md.r * md.weight) / nw;
+      target.g = (target.g * target.weight + md.g * md.weight) / nw;
+      target.b = (target.b * target.weight + md.b * md.weight) / nw;
+      target.weight = nw;
+    } else {
+      merged.push({ ...md });
+    }
+  }
+  merged.sort((a, b) => b.weight - a.weight);
+  return merged;
+}
+
+function traceMeanByX(points: GeoPoint[]): Map<number, number> {
+  const acc = new Map<number, [number, number]>();
+  for (const p of points) {
+    const key = Math.round(p.x);
+    const cur = acc.get(key);
+    if (cur) {
+      cur[0] += p.y;
+      cur[1] += 1;
+    } else {
+      acc.set(key, [p.y, 1]);
+    }
+  }
+  const out = new Map<number, number>();
+  for (const [key, val] of acc) out.set(key, val[0] / val[1]);
+  return out;
+}
+
+/** 两条逐列中心线是否几乎重合（同一系列被拆成多个近似色簇时去重用）。 */
+function tracesCoincide(a: GeoPoint[], b: GeoPoint[]): boolean {
+  if (a.length < 8 || b.length < 8) return false;
+  const am = traceMeanByX(a);
+  const bm = traceMeanByX(b);
+  if (am.size === 0 || bm.size === 0) return false;
+  let overlap = 0;
+  let sum = 0;
+  for (const [x, yb] of bm) {
+    const ya = am.get(x);
+    if (ya === undefined) continue;
+    overlap += 1;
+    sum += Math.abs(ya - yb);
+  }
+  const shorter = Math.min(am.size, bm.size);
+  if (overlap < shorter * 0.5) return false;
+  return sum / overlap <= 5;
+}
+
+/**
+ * 多系列折线拆分：把相互交叉/粘连的多条折线按主色拆成各自独立的系列。
+ * 对每个主色候选建掩膜 → 连通域 → 复用 pickLinePoints（跨缺口续接、圆点标记、RDP 简化），
+ * 过滤掉横向跨度不足 / 点数过少 / 与更强候选轨迹重合的候选；至少剩 2 条才返回。
+ */
+
+/** 按「沿白底混合方向」的色相射线归属：抗锯齿/扫描变浅的同色线像素仍归同一主色。 */
+function rayFit(r: number, g: number, b: number, p: InkColorMode): { t: number; res: number } {
+  const vr = p.r - 255;
+  const vg = p.g - 255;
+  const vb = p.b - 255;
+  const lenSq = vr * vr + vg * vg + vb * vb;
+  if (lenSq < 1) return { t: 0, res: Infinity };
+  const dr = r - 255;
+  const dg = g - 255;
+  const db = b - 255;
+  const t = (dr * vr + dg * vg + db * vb) / lenSq;
+  const rr = dr - t * vr;
+  const rg = dg - t * vg;
+  const rb = db - t * vb;
+  return { t, res: Math.sqrt(rr * rr + rg * rg + rb * rb) };
+}
+
+/** 用整张颜色掩膜沿列追踪补全轨迹：交叉/转折处不会像单段续接那样丢失后半条线。 */
+function buildMaskTrace(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+  seed: GeoPoint[],
+): GeoPoint[] {
+  if (seed.length < 2) return seed;
+  const seedSorted = [...seed].sort((a, b) => a.x - b.x);
+  const seedAt = new Map<number, number>();
+  for (const p of seedSorted) seedAt.set(Math.round(p.x), p.y);
+  const runsAt = (x: number): number[] => {
+    const out: number[] = [];
+    let start = -1;
+    let sum = 0;
+    let n = 0;
+    for (let y = 0; y < height; y += 1) {
+      if (mask[y * width + x]) {
+        if (start < 0) start = y;
+        sum += y;
+        n += 1;
+      } else if (start >= 0) {
+        out.push(sum / n);
+        start = -1;
+        sum = 0;
+        n = 0;
+      }
+    }
+    if (start >= 0) out.push(sum / n);
+    return out;
+  };
+  const track = (
+    startX: number,
+    startY: number,
+    slope0: number,
+    dir: 1 | -1,
+    stopX: number,
+  ): GeoPoint[] => {
+    const seg: GeoPoint[] = [];
+    let lastX = startX;
+    let lastY = startY;
+    let slope = slope0;
+    const limit = dir === 1 ? width : -1;
+    for (let x = startX; x !== limit; x += dir) {
+      if (dir === 1 ? x > stopX : x < stopX) break;
+      const runs = runsAt(x);
+      if (runs.length === 0) continue;
+      const pred = lastY + slope * (x - lastX);
+      const tol = Math.min(90, 24 + Math.abs(x - lastX) * 2.2);
+      let best = -1;
+      let bestD = tol;
+      for (const ry of runs) {
+        const d = Math.abs(ry - pred);
+        if (d < bestD) {
+          bestD = d;
+          best = ry;
+        }
+      }
+      if (best < 0) continue;
+      seg.push({ x, y: best });
+      if (seg.length >= 2) {
+        const back = seg[Math.max(0, seg.length - 10)]!;
+        const dx = x - back.x;
+        if (dx >= 4) slope = Math.max(-3, Math.min(3, (best - back.y) / dx));
+      }
+      lastX = x;
+      lastY = best;
+    }
+    return seg;
+  };
+  const x0 = Math.round(seedSorted[0]!.x);
+  const x1 = Math.round(seedSorted[seedSorted.length - 1]!.x);
+  const out: GeoPoint[] = [];
+  for (let x = x0; x <= x1; x += 1) {
+    const sy = seedAt.get(x);
+    if (sy !== undefined) out.push({ x, y: sy });
+  }
+  let slope0 = 0;
+  if (seedSorted.length >= 2) {
+    const a = seedSorted[Math.max(0, seedSorted.length - 6)]!;
+    const b = seedSorted[seedSorted.length - 1]!;
+    if (b.x !== a.x) slope0 = Math.max(-3, Math.min(3, (b.y - a.y) / (b.x - a.x)));
+  }
+  out.push(...track(x1 + 1, seedSorted[seedSorted.length - 1]!.y, slope0, 1, width - 1));
+  let slopeL = 0;
+  if (seedSorted.length >= 2) {
+    const a = seedSorted[0]!;
+    const b = seedSorted[Math.min(seedSorted.length - 1, 5)]!;
+    if (b.x !== a.x) slopeL = Math.max(-3, Math.min(3, (b.y - a.y) / (b.x - a.x)));
+  }
+  out.push(...track(x0 - 1, seedSorted[0]!.y, slopeL, -1, 0));
+  // 右侧远端若被转折甩开：从最右掩膜列反向追踪回来，与正向轨迹会合
+  let rightMost = -1;
+  for (let x = width - 1; x > x1 + 4; x -= 1) {
+    if (runsAt(x).length > 0) {
+      rightMost = x;
+      break;
+    }
+  }
+  const fwdEnd = out.filter((p) => p.x > x1).reduce((m, p) => (p.x > m ? p.x : m), x1);
+  if (rightMost > fwdEnd + 4) {
+    const runs = runsAt(rightMost);
+    // 取最靠近正向轨迹末端的 run（避免图例色块）
+    const endY =
+      out.filter((p) => p.x > x1).slice(-1)[0]?.y ?? seedSorted[seedSorted.length - 1]!.y;
+    let anchor = runs[0]!;
+    for (const ry of runs) if (Math.abs(ry - endY) < Math.abs(anchor - endY)) anchor = ry;
+    const backSeg = track(rightMost - 1, anchor, 0, -1, fwdEnd + 2);
+    out.push({ x: rightMost, y: anchor }, ...backSeg);
+  }
+  const byX = new Map<number, number>();
+  for (const p of out) {
+    const k = Math.round(p.x);
+    const cur = byX.get(k);
+    byX.set(k, cur === undefined ? p.y : (cur + p.y) / 2);
+  }
+  return [...byX.entries()].sort((a, b) => a[0] - b[0]).map(([x, y]) => ({ x, y }));
+}
+
+function extractColorLineSeries(
+  data: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+): GeoLineSeries[] {
+  const modes = clusterInkColors(data, width, height);
+  const maxWeight = modes[0]?.weight ?? 0;
+  if (maxWeight < 120) return [];
+  const chromaOf = (m: InkColorMode) => Math.max(m.r, m.g, m.b) - Math.min(m.r, m.g, m.b);
+  const lumOf = (m: InkColorMode) => 0.299 * m.r + 0.587 * m.g + 0.114 * m.b;
+  // 同色系的近邻簇（同一颜色的深浅变体）先合并成主色，避免把一条线拆成多段
+  const dedupe = (list: InkColorMode[], sep: number): InkColorMode[] => {
+    const out: InkColorMode[] = [];
+    for (const m of list) {
+      const near = out.find((o) => {
+        if ((o.r - m.r) ** 2 + (o.g - m.g) ** 2 + (o.b - m.b) ** 2 < sep * sep) return true;
+        // 同色相的深浅变体：像素落在对方「白底混合射线」上（残差小、混合比同量级）
+        const fit = rayFit(m.r, m.g, m.b, o);
+        const tf = rayFit(o.r, o.g, o.b, m);
+        return (
+          fit.res <= 32 &&
+          tf.res <= 32 &&
+          fit.t >= 0.4 &&
+          fit.t <= 1.6 &&
+          tf.t >= 0.5 &&
+          tf.t <= 1.4
+        );
+      });
+      if (near) {
+        const nw = near.weight + m.weight;
+        near.r = (near.r * near.weight + m.r * m.weight) / nw;
+        near.g = (near.g * near.weight + m.g * m.weight) / nw;
+        near.b = (near.b * near.weight + m.b * m.weight) / nw;
+        near.weight = nw;
+      } else {
+        out.push({ ...m });
+      }
+    }
+    return out;
+  };
+  const colored = dedupe(
+    modes.filter((m) => chromaOf(m) >= 50),
+    40,
+  );
+  const coloredMax = colored[0]?.weight ?? 0;
+  const minColorWeight = Math.max(90, coloredMax * 0.03);
+  const coloredProtos = colored.filter((m) => m.weight >= minColorWeight).slice(0, 12);
+  const grayProtos = dedupe(
+    modes.filter((m) => {
+      if (chromaOf(m) > 25) return false;
+      const l = lumOf(m);
+      return l >= 110 && l <= 185 && m.weight >= Math.max(200, maxWeight * 0.1);
+    }),
+    30,
+  ).slice(0, 4);
+  const total = width * height;
+  // owner：彩色主色按射线残差归属（t∈[0.3,1.4]、残差≤42），灰主色按灰度就近（chroma<28、|Δlum|≤28）
+  const owner = new Int16Array(total).fill(-1);
+  const assignColored = (protos: InkColorMode[]) => {
+    owner.fill(-1);
+    const k = protos.length;
+    for (let i = 0; i < total; i += 1) {
+      const o = i * 4;
+      if (data[o + 3]! < 16) continue;
+      const r = data[o]!;
+      const g = data[o + 1]!;
+      const b = data[o + 2]!;
+      let best = -1;
+      let bestRes = 42;
+      for (let m = 0; m < k; m += 1) {
+        const fit = rayFit(r, g, b, protos[m]!);
+        if (fit.t < 0.3 || fit.t > 1.4) continue;
+        const res = fit.res + Math.abs(fit.t - 1) * 10;
+        if (res < bestRes) {
+          bestRes = res;
+          best = m;
+        }
+      }
+      owner[i] = best;
+    }
+  };
+  const assignGray = (protos: InkColorMode[]) => {
+    owner.fill(-1);
+    const k = protos.length;
+    for (let i = 0; i < total; i += 1) {
+      const o = i * 4;
+      if (data[o + 3]! < 16) continue;
+      const r = data[o]!;
+      const g = data[o + 1]!;
+      const b = data[o + 2]!;
+      if (Math.max(r, g, b) - Math.min(r, g, b) > 28) continue;
+      const l = 0.299 * r + 0.587 * g + 0.114 * b;
+      let best = -1;
+      let bestD = 28;
+      for (let m = 0; m < k; m += 1) {
+        const d = Math.abs(l - lumOf(protos[m]!));
+        if (d < bestD) {
+          bestD = d;
+          best = m;
+        }
+      }
+      owner[i] = best;
+    }
+  };
+  const minW = Math.max(20, Math.round(width * 0.05));
+  const traceOf = (m: number, proto: InkColorMode): (GeoLineSeries & { weight: number }) | null => {
+    const mask = new Uint8Array(total);
+    for (let i = 0; i < total; i += 1) {
+      if (owner[i] === m) mask[i] = 1;
+    }
+    // 交叉处被别的线覆盖会把同一条线切成多段：先按「横向缺口小且端点纵向偏移合理」把线段桥接成整条
+    const first = labelComponents(mask, width, height);
+    const edgeY = (id: number, x: number, y0: number, y1: number, labels: Int32Array): number => {
+      let sum = 0;
+      let n = 0;
+      for (let y = y0; y <= y1; y += 1) {
+        if (labels[y * width + x] === id) {
+          sum += y;
+          n += 1;
+        }
+      }
+      return n > 0 ? sum / n : NaN;
+    };
+    const segs = first.comps
+      .filter((c) => c.x1 - c.x0 + 1 >= 6 && c.area >= 24)
+      .sort((a, b) => a.x0 - b.x0);
+    const bridgeGap = Math.max(10, Math.round(width * 0.08));
+    const bridged = new Uint8Array(mask);
+    for (let i = 0; i < segs.length; i += 1) {
+      const a = segs[i]!;
+      if (a.x1 <= 1 || a.x1 >= width - 2) continue;
+      const ay = edgeY(a.id, a.x1, a.y0, a.y1, first.labels);
+      if (Number.isNaN(ay)) continue;
+      // 找右端之后最近的下一段（允许多段重叠时取缺口最小、端点最接近的）
+      let bestB: Component | null = null;
+      let bestScore = Infinity;
+      for (let j = i + 1; j < segs.length; j += 1) {
+        const b = segs[j]!;
+        const gap = b.x0 - a.x1;
+        if (gap < 1) continue;
+        if (gap > bridgeGap) break;
+        if (b.x0 >= width - 2) continue;
+        const by = edgeY(b.id, b.x0, b.y0, b.y1, first.labels);
+        if (Number.isNaN(by)) continue;
+        const dy = Math.abs(by - ay);
+        if (dy > Math.max(26, gap * 1.6)) continue;
+        const score = gap + dy * 0.5;
+        if (score < bestScore) {
+          bestScore = score;
+          bestB = b;
+        }
+      }
+      if (!bestB) continue;
+      const by = edgeY(bestB.id, bestB.x0, bestB.y0, bestB.y1, first.labels);
+      for (let x = a.x1 + 1; x < bestB.x0; x += 1) {
+        const t = (x - a.x1) / (bestB.x0 - a.x1);
+        const y = Math.round(ay + (by - ay) * t);
+        for (let dy = -1; dy <= 1; dy += 1) {
+          const yy = y + dy;
+          if (yy >= 0 && yy < height) bridged[yy * width + x] = 1;
+        }
+      }
+    }
+    const labeled = labelComponents(bridged, width, height);
+    // 按横向跨度从大到小试候选连通域：图例色条可能比两交叉点之间的线段更宽，
+    // 单次 pick 会被它骗走；逐个试到能向两侧续接出足够宽的轨迹为止
+    const comps = [...labeled.comps].sort((a, b) => b.x1 - b.x0 - (a.x1 - a.x0)).slice(0, 8);
+    for (const comp of comps) {
+      const pick = pickLinePoints(
+        [comp],
+        labeled.labels,
+        width,
+        height,
+        data,
+        minW,
+        0.5,
+        Math.max(12, Math.round(width * 0.06)),
+      );
+      if (!pick || pick.points.length < 3 || pick.points.length > 26) continue;
+      let minX = Infinity;
+      let maxX = -Infinity;
+      for (const p of pick.trace) {
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+      }
+      // 用整张掩膜补全轨迹（跨转折/交叉），再在补全轨迹上重简化出拐点
+      const trace = buildMaskTrace(bridged, width, height, pick.trace);
+      let pts = pick.points;
+      if (trace.length >= 8) {
+        let simplified: GeoPoint[] = [];
+        for (const epsilon of [
+          Math.max(2, height * 0.008),
+          Math.max(3, height * 0.014),
+          height * 0.024,
+        ]) {
+          simplified = simplifyPath(trace, epsilon);
+          if (simplified.length <= 26) break;
+        }
+        if (simplified.length >= 3 && simplified.length <= 26) pts = simplified;
+      }
+      let spanMin = Infinity;
+      let spanMax = -Infinity;
+      for (const p of trace) {
+        if (p.x < spanMin) spanMin = p.x;
+        if (p.x > spanMax) spanMax = p.x;
+      }
+      if (spanMax - spanMin < width * 0.45) continue;
+      return {
+        points: pts,
+        trace,
+        color: [Math.round(proto.r), Math.round(proto.g), Math.round(proto.b)],
+        weight: proto.weight,
+      };
+    }
+    return null;
+  };
+  const run = (
+    protos: InkColorMode[],
+    assign: (protos: InkColorMode[]) => void,
+    kept: (GeoLineSeries & { weight: number })[],
+  ) => {
+    assign(protos);
+    for (let m = 0; m < protos.length; m += 1) {
+      const proto = protos[m]!;
+      if (
+        kept.some(
+          (s) =>
+            (s.color[0] - proto.r) ** 2 +
+              (s.color[1] - proto.g) ** 2 +
+              (s.color[2] - proto.b) ** 2 <
+            42 * 42,
+        )
+      ) {
+        continue;
+      }
+      const c = traceOf(m, proto);
+      if (!c) continue;
+      if (kept.some((s) => tracesCoincide(s.trace, c.trace))) {
+        continue;
+      }
+      kept.push(c);
+    }
+  };
+  const kept: (GeoLineSeries & { weight: number })[] = [];
+  run(coloredProtos, assignColored, kept);
+  if (kept.length >= 2 && grayProtos.length > 0) run(grayProtos, assignGray, kept);
+  if (kept.length < 2) return [];
+  kept.sort((a, b) => b.weight - a.weight);
+  return kept.map(({ points, trace, color }) => ({ points, trace, color }));
+}
+
 /**
  * 纯像素分析：在 RGBA 缓冲上识别柱状图 / 饼图 / 折线图。
  * 先按饱和度（chroma ≥ 40）分割，避免与灰网格/坐标轴粘连；柱与线/饼无彩色结果时退回深色分割。
@@ -2281,6 +2861,7 @@ export function analyzePixels(
     const plotX1 = Math.max(...xs);
     const plotY0 = Math.min(...ys);
     const plotY1 = Math.max(...ys);
+    const colorSeries = extractColorLineSeries(data, width, height);
     return {
       chartType: "line",
       imageWidth: width,
@@ -2291,6 +2872,7 @@ export function analyzePixels(
       slices: [],
       axisPixels: [],
       trace: linePick.trace,
+      ...(colorSeries.length >= 2 ? { series: colorSeries } : {}),
     };
   }
 
@@ -2322,3 +2904,5 @@ export async function extractGeometry(img: ImageBitmap): Promise<GeoResult> {
   }
   return analyzePixels(data, width, height);
 }
+
+/** TEMP DIAG */

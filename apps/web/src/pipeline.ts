@@ -178,6 +178,14 @@ async function analyzeBitmap(bitmap: ImageBitmap, options: AnalyzeOptions): Prom
           plotBox: geo.plotBox,
           points: geo.points,
           ...(geo.trace ? { trace: geo.trace } : {}),
+          ...(geo.series && geo.series.length >= 2
+            ? {
+                series: geo.series.map((s) => ({
+                  points: s.points,
+                  trace: s.trace,
+                })),
+              }
+            : {}),
         },
         ocr: observed,
       });

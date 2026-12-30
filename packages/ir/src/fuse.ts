@@ -76,6 +76,8 @@ export interface FuseLineGeo {
   points: FuseLinePointGeo[];
   /** 逐列中心线（几何层给出时用于按横轴类目重采样）。 */
   trace?: FuseLinePointGeo[];
+  /** 多系列拆分结果（几何层按颜色/灰度拆出至少 2 条折线时给出）。 */
+  series?: { points: FuseLinePointGeo[]; trace?: FuseLinePointGeo[] }[];
 }
 
 export interface FuseLineInput {
@@ -1045,13 +1047,19 @@ export function resampleLineByCategoryTicks(input: {
   ocr: FuseOcrItem[];
   imageWidth: number;
   imageHeight: number;
+  /** 多系列：点数与类目数接近时也强制重采样，让各系列对齐到同一组类目位置。 */
+  force?: boolean;
+  /** 多系列：横轴刻度数字等距但隔点标注（0/2/4/6…）时，补回中间未标注的类目位置。 */
+  expandCategories?: boolean;
+  /** 多系列：统一的绘图区最低点（像素 y），避免各系列因自身最低点不同而漏掉横轴刻度行。 */
+  bottom?: number;
 }): FuseLinePointGeo[] | null {
-  const { points, trace, ocr, imageWidth, imageHeight } = input;
+  const { points, trace, ocr, imageWidth, imageHeight, force, expandCategories } = input;
   if (!trace || trace.length < 8) return null;
   const sortedTrace = [...trace].sort((a, b) => a.x - b.x);
   const tMinX = sortedTrace[0]!.x;
   const tMaxX = sortedTrace[sortedTrace.length - 1]!.x;
-  const bottom = Math.max(...points.map((p) => p.y));
+  const bottom = input.bottom ?? Math.max(...points.map((p) => p.y));
   const left = Math.min(...points.map((p) => p.x));
   const right = Math.max(...points.map((p) => p.x));
   const usable = ocr.filter((item) => item.confidence >= MIN_OCR_CONF);
@@ -1059,7 +1067,7 @@ export function resampleLineByCategoryTicks(input: {
     const cx = item.bbox.x + item.bbox.width / 2;
     const cy = item.bbox.y + item.bbox.height / 2;
     if (item.bbox.height > Math.max(34, imageHeight * 0.09)) return false;
-    if (cy <= bottom + Math.max(4, imageHeight * 0.01)) return false;
+    if (cy <= bottom + Math.max(2, imageHeight * 0.004)) return false;
     return cx >= left - imageWidth * 0.25 && cx <= right + imageWidth * 0.25;
   });
   const rows: { cy: number; items: FuseOcrItem[] }[] = [];
@@ -1096,15 +1104,20 @@ export function resampleLineByCategoryTicks(input: {
     const cx = item.bbox.x + item.bbox.width / 2;
     const last = ticks[ticks.length - 1];
     if (last === undefined || cx - last > Math.max(8, imageWidth * 0.012)) {
+      // 同一数值重复（常见：纵轴原点 0 被当成横轴刻度混进来）：保留更靠右的那个
+      if (tickValues.length > 0 && Number(item.text.trim()) === tickValues[tickValues.length - 1]) {
+        ticks[ticks.length - 1] = cx;
+        continue;
+      }
       ticks.push(cx);
       tickValues.push(Number(item.text.trim()));
     }
   }
-  const n = ticks.length;
+  let n = ticks.length;
   if (n < 2 || n > 30) return null;
-  if (!(n * 1.5 < points.length || points.length * 1.5 < n)) return null;
+  if (!force && !(n * 1.5 < points.length || points.length * 1.5 < n)) return null;
   // 刻度可能被 OCR 稀疏抽样（如 0..10 只读出 0/2/4/6/8/10）：点数远超类目数时不替换
-  if (points.length > n * 2.5) return null;
+  if (points.length > n * (force ? 6 : 2.5)) return null;
   // 类目值应随 x 单调（年份被 OCR 误读成 1982/1981/1996/1988 时不重采样）
   const dir = Math.sign(tickValues[n - 1]! - tickValues[0]!);
   if (dir === 0) return null;
@@ -1113,6 +1126,31 @@ export function resampleLineByCategoryTicks(input: {
     if (Math.sign(tickValues[i]! - tickValues[i - 1]!) !== dir) violations += 1;
   }
   if (violations > Math.floor((n - 1) * 0.25)) return null;
+  if (expandCategories && n >= 2) {
+    const stepVal = (tickValues[n - 1]! - tickValues[0]!) / (n - 1);
+    const stepInt = Math.round(stepVal);
+    if (
+      stepInt >= 2 &&
+      stepInt <= 4 &&
+      Math.abs(stepVal - stepInt) < 1e-6 &&
+      tickValues.every((v, i) => Math.abs(v - (tickValues[0]! + i * stepInt)) < 1e-6) &&
+      (n - 1) * stepInt + 1 <= 31
+    ) {
+      const exTicks: number[] = [ticks[0]!];
+      const exVals: number[] = [tickValues[0]!];
+      for (let i = 1; i < n; i += 1) {
+        for (let k = 1; k <= stepInt; k += 1) {
+          exTicks.push(ticks[i - 1]! + ((ticks[i]! - ticks[i - 1]!) * k) / stepInt);
+          exVals.push(tickValues[i - 1]! + ((tickValues[i]! - tickValues[i - 1]!) * k) / stepInt);
+        }
+      }
+      ticks.length = 0;
+      ticks.push(...exTicks);
+      tickValues.length = 0;
+      tickValues.push(...exVals);
+      n = ticks.length;
+    }
+  }
   const gaps: number[] = [];
   for (let i = 1; i < n; i += 1) gaps.push(ticks[i]! - ticks[i - 1]!);
   const sortedGaps = [...gaps].sort((a, b) => a - b);
@@ -1153,23 +1191,46 @@ export function fuseLineChart(input: FuseLineInput): ChartIR {
   const { geo, ocr } = input;
   const { imageWidth, imageHeight } = geo;
   if (imageWidth <= 0 || imageHeight <= 0) throw new Error("fuseLineChart: 图像尺寸无效");
-  let rawPoints = [...geo.points].sort((a, b) => a.x - b.x);
-  if (rawPoints.length < 2) throw new Error("fuseLineChart: 至少需要 2 个数据点");
+  // 多系列（几何层按颜色/灰度拆出的多条折线）：每条系列独立成 IR series；否则沿用单系列路径
+  const multiSeries = Boolean(geo.series && geo.series.length >= 2);
+  const rawSeries: { points: FuseLinePointGeo[]; trace?: FuseLinePointGeo[] }[] =
+    geo.series && geo.series.length >= 2
+      ? geo.series.map((s) => ({
+          points: [...s.points].sort((a, b) => a.x - b.x),
+          ...(s.trace ? { trace: s.trace } : {}),
+        }))
+      : [
+          {
+            points: [...geo.points].sort((a, b) => a.x - b.x),
+            ...(geo.trace ? { trace: geo.trace } : {}),
+          },
+        ];
+  if (rawSeries.length === 0 || rawSeries.some((s) => s.points.length < 2)) {
+    throw new Error("fuseLineChart: 至少需要 2 个数据点");
+  }
   const usable = ocr.filter((item) => item.confidence >= MIN_OCR_CONF);
-  // 几何点数与横轴类目数明显不符时（如 10 个年份读出 20 个拐点），按类目位置在 trace 上重采样
-  const resampled = resampleLineByCategoryTicks({
-    points: rawPoints,
-    ...(geo.trace ? { trace: geo.trace } : {}),
-    ocr,
-    imageWidth,
-    imageHeight,
+  const rawAll = rawSeries.flatMap((s) => s.points);
+  const globalBottom = Math.max(...rawAll.map((p) => p.y));
+  // 几何点数与横轴类目数明显不符时（如 10 个年份读出 20 个拐点），每条系列各自按类目位置在 trace 上重采样
+  const seriesPoints: FuseLinePointGeo[][] = rawSeries.map((s) => {
+    const resampled = resampleLineByCategoryTicks({
+      points: s.points,
+      ...(s.trace ? { trace: s.trace } : {}),
+      ocr,
+      imageWidth,
+      imageHeight,
+      ...(multiSeries ? { force: true, expandCategories: true, bottom: globalBottom } : {}),
+    });
+    return resampled ?? s.points;
   });
-  if (resampled) rawPoints = resampled;
+  const rawPoints = seriesPoints[0]!;
+  if (rawPoints.length < 2) throw new Error("fuseLineChart: 至少需要 2 个数据点");
+  const allPoints = seriesPoints.flat();
 
-  const top = Math.min(...rawPoints.map((p) => p.y));
-  const bottom = Math.max(...rawPoints.map((p) => p.y));
-  const left = Math.min(...rawPoints.map((p) => p.x));
-  const right = Math.max(...rawPoints.map((p) => p.x));
+  const top = Math.min(...allPoints.map((p) => p.y));
+  const bottom = Math.max(...allPoints.map((p) => p.y));
+  const left = Math.min(...allPoints.map((p) => p.x));
+  const right = Math.max(...allPoints.map((p) => p.x));
 
   const tickBand = (item: FuseOcrItem): boolean => {
     const cy = item.bbox.y + item.bbox.height / 2;
@@ -1184,7 +1245,7 @@ export function fuseLineChart(input: FuseLineInput): ChartIR {
     cal &&
     calibrationPlausible(
       cal,
-      rawPoints.map((p) => p.y),
+      allPoints.map((p) => p.y),
     )
       ? cal
       : null;
@@ -1216,10 +1277,9 @@ export function fuseLineChart(input: FuseLineInput): ChartIR {
     return cy > xMinY && cy < imageHeight;
   });
 
+  const maxLen = Math.max(...seriesPoints.map((s) => s.length));
   const spacing =
-    rawPoints.length >= 2
-      ? (right - left) / Math.max(1, rawPoints.length - 1)
-      : Math.max(20, imageWidth * 0.1);
+    maxLen >= 2 ? (right - left) / Math.max(1, maxLen - 1) : Math.max(20, imageWidth * 0.1);
   const xTolerance = Math.max(18, spacing * 0.45);
 
   const labels: (string | undefined)[] = rawPoints.map((point) => {
@@ -1251,87 +1311,147 @@ export function fuseLineChart(input: FuseLineInput): ChartIR {
   }
 
   // 数据标签候选：带数字、位于绘图区附近（不在横轴标签区）
+  // 多系列时横轴刻度标签会贴着最低点下方：数据标注必须在绘图区内（不高于最低点 + 4px），
+  // 否则横轴刻度数字会被错当成某条线最低点的图上标注
+  const labelMaxY = multiSeries ? Math.min(xMinY, bottom - 6) : xMinY;
   const labelItems = usable.filter((item) => {
     if (item.value === null) return false;
     const cx = item.bbox.x + item.bbox.width / 2;
     const cy = item.bbox.y + item.bbox.height / 2;
     // 折线没有数据标签时，纵轴刻度数字紧挨最左点，不能当成该点的图上标注
     if (cx < left - 10) return false;
-    return cx <= right + 24 && cy >= top - 56 && cy <= xMinY && /[\d０-９]/.test(item.text);
+    return cx <= right + 24 && cy >= top - 56 && cy <= labelMaxY && /[\d０-９]/.test(item.text);
   });
 
-  const points: PointIR[] = rawPoints.map((point, index) => {
-    let label: FuseOcrItem | null = null;
-    let bestScore = Infinity;
-    for (const item of labelItems) {
-      const icx = item.bbox.x + item.bbox.width / 2;
-      const icy = item.bbox.y + item.bbox.height / 2;
-      const dx = Math.abs(icx - point.x);
-      // 数据标签画在点上方（约 10–20px）；不用对称距离，避免把点下方/侧面的 OCR 噪声当标签
-      const dy = icy - point.y;
-      if (dx > Math.max(18, spacing * 0.42) || dy > -2 || dy < -28) continue;
-      const score = dx + Math.abs(dy + 10);
-      if (score < bestScore) {
-        bestScore = score;
-        label = item;
-      }
+  // 多系列：图上标注在全局范围内一对一分配（同一个数字气泡不能同时算给两条线的点）
+  const labelMaps: Map<number, FuseOcrItem>[] = seriesPoints.map(() => new Map());
+  // 纵轴标定后的数值范围：落在范围外的「标注」不可能是数据值（多为 OCR 碎片/误读）
+  let calLo = -Infinity;
+  let calHi = Infinity;
+  if (calibrated) {
+    const vals = calibrated.ticks.map((t) => t.value);
+    const lo = Math.min(...vals);
+    const hi = Math.max(...vals);
+    const pad = (hi - lo) * 0.15;
+    calLo = lo - pad;
+    calHi = hi + pad;
+  }
+  const plausibleLabelValue = (item: FuseOcrItem): boolean =>
+    item.value === null || (item.value >= calLo && item.value <= calHi);
+  if (multiSeries) {
+    const cands: { si: number; pi: number; item: FuseOcrItem; score: number }[] = [];
+    seriesPoints.forEach((pts, si) => {
+      pts.forEach((point, pi) => {
+        for (const item of labelItems) {
+          if (!plausibleLabelValue(item)) continue;
+          const icx = item.bbox.x + item.bbox.width / 2;
+          const icy = item.bbox.y + item.bbox.height / 2;
+          const dx = Math.abs(icx - point.x);
+          const dy = icy - point.y;
+          if (dx > Math.max(14, spacing * 0.32)) continue;
+          if (dy > 4 || dy < -24) continue;
+          cands.push({ si, pi, item, score: dx + Math.abs(dy) * 0.6 });
+        }
+      });
+    });
+    cands.sort((a, b) => a.score - b.score);
+    const usedPoint = new Set<string>();
+    const usedItem = new Set<FuseOcrItem>();
+    for (const c of cands) {
+      const key = `${c.si}:${c.pi}`;
+      if (usedPoint.has(key) || usedItem.has(c.item)) continue;
+      usedPoint.add(key);
+      usedItem.add(c.item);
+      labelMaps[c.si]!.set(c.pi, c.item);
     }
+  }
 
-    const flags: string[] = [];
-    let value: number | null = null;
-    let source: PointIR["source"] = "geometry";
-    let confidence = 0.5;
-
-    if (calibrated) {
-      const geoValue = roundToStep(applyCalibration(calibrated.reg, point.y), calibrated.step);
-      value = geoValue;
-      source = "geometry";
-      confidence = 0.85;
-      if (label && label.value !== null) {
-        const diff = Math.abs(geoValue - label.value);
-        const rel = diff / Math.max(Math.abs(label.value), Math.abs(geoValue), 1e-6);
-        // 同柱状图：末位精度内（|差| ≤ 1 个标注单位）或 2% 内采信印刷标签
-        if (diff <= labelPrecisionUnit(label.text) + 1e-9 || rel <= 0.02) {
-          value = label.value;
-          source = "fused";
-          confidence = Math.min(CONFIDENCE_MAX, 0.85 + 0.1);
-        } else if (rel <= 0.08) {
-          flags.push("label_soft");
-          confidence = 0.68;
-        } else {
-          flags.push("label_mismatch");
-          confidence = 0.425;
+  const toPoints = (pts: FuseLinePointGeo[], si = 0): PointIR[] =>
+    pts.map((point, index) => {
+      let label: FuseOcrItem | null = multiSeries ? (labelMaps[si]?.get(index) ?? null) : null;
+      let bestScore = Infinity;
+      for (const item of multiSeries ? [] : labelItems) {
+        const icx = item.bbox.x + item.bbox.width / 2;
+        const icy = item.bbox.y + item.bbox.height / 2;
+        const dx = Math.abs(icx - point.x);
+        const dy = icy - point.y;
+        if (dx > Math.max(14, spacing * 0.32)) continue;
+        if (multiSeries) {
+          // 多系列的数据标注压在圆点中心（气泡内数字）或紧贴点上方
+          if (dy > 4 || dy < -24) continue;
+        } else if (dy > -2 || dy < -28) {
+          // 单系列：数据标签画在点上方（约 10–20px）；不用对称距离，避免把点下方/侧面的 OCR 噪声当标签
+          continue;
+        }
+        const score = multiSeries ? dx + Math.abs(dy) * 0.6 : dx + Math.abs(dy + 10);
+        if (score < bestScore) {
+          bestScore = score;
+          label = item;
         }
       }
-    } else {
-      flags.push("no_calibration");
-      if (label && label.value !== null) {
-        value = label.value;
-        source = "ocr";
-        confidence = Math.min(0.45, 0.8 * label.confidence);
-      } else {
-        value = null;
-        source = "geometry";
-        confidence = 0.3;
-      }
-    }
 
-    const pointIr: PointIR = {
-      index,
-      value,
-      pixel: {
-        x: Math.min(1, Math.max(0, point.x / imageWidth)),
-        y: Math.min(1, Math.max(0, point.y / imageHeight)),
-      },
-      source,
-      confidence,
-    };
-    const textLabel = labels[index];
-    if (textLabel) pointIr.label = textLabel;
-    if (label) pointIr.valueText = label.text;
-    if (flags.length) pointIr.flags = flags;
-    return pointIr;
-  });
+      const flags: string[] = [];
+      let value: number | null = null;
+      let source: PointIR["source"] = "geometry";
+      let confidence = 0.5;
+
+      if (calibrated) {
+        const geoValue = roundToStep(applyCalibration(calibrated.reg, point.y), calibrated.step);
+        value = geoValue;
+        source = "geometry";
+        confidence = 0.85;
+        if (label && label.value !== null) {
+          const diff = Math.abs(geoValue - label.value);
+          const rel = diff / Math.max(Math.abs(label.value), Math.abs(geoValue), 1e-6);
+          // 同柱状图：末位精度内（|差| ≤ 1 个标注单位）或 2% 内采信印刷标签
+          if (diff <= labelPrecisionUnit(label.text) + 1e-9 || rel <= 0.02) {
+            value = label.value;
+            source = "fused";
+            confidence = Math.min(CONFIDENCE_MAX, 0.85 + 0.1);
+          } else if (rel <= 0.08) {
+            flags.push("label_soft");
+            confidence = 0.68;
+          } else {
+            flags.push("label_mismatch");
+            confidence = 0.425;
+          }
+        }
+      } else {
+        flags.push("no_calibration");
+        if (label && label.value !== null) {
+          value = label.value;
+          source = "ocr";
+          confidence = Math.min(0.45, 0.8 * label.confidence);
+        } else {
+          value = null;
+          source = "geometry";
+          confidence = 0.3;
+        }
+      }
+
+      const pointIr: PointIR = {
+        index,
+        value,
+        pixel: {
+          x: Math.min(1, Math.max(0, point.x / imageWidth)),
+          y: Math.min(1, Math.max(0, point.y / imageHeight)),
+        },
+        source,
+        confidence,
+      };
+      const textLabel = labels[index];
+      if (textLabel) pointIr.label = textLabel;
+      if (label) pointIr.valueText = label.text;
+      if (flags.length) pointIr.flags = flags;
+      return pointIr;
+    });
+
+  const points = toPoints(rawPoints);
+  const series = seriesPoints.map((pts, i) => ({
+    id: `s${i + 1}`,
+    kind: "line" as const,
+    points: i === 0 ? points : toPoints(pts, i),
+  }));
 
   let yAxis: AxisIR;
   if (calibrated) {
@@ -1366,7 +1486,7 @@ export function fuseLineChart(input: FuseLineInput): ChartIR {
     typeConfidence: 0.88,
     xAxis,
     yAxis,
-    series: [{ id: "s1", kind: "line", points }],
+    series,
     verification: {
       status: "pass",
       checks: [],

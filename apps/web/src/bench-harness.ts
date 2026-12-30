@@ -300,12 +300,14 @@ async function runCase(
       ...(options?.verification === false ? { verification: false } : {}),
     });
     bitmap.close();
-    const points = (ir.series[0]?.points ?? []).map((p) => ({
-      label: p.label ?? null,
-      value: p.value,
-      source: p.source,
-      ...(p.flags ? { flags: p.flags } : {}),
-    }));
+    const points = ir.series
+      .flatMap((s) => s.points)
+      .map((p) => ({
+        label: p.label ?? null,
+        value: p.value,
+        source: p.source,
+        ...(p.flags ? { flags: p.flags } : {}),
+      }));
     const ms = Math.round(performance.now() - t0);
     return {
       ok: true,
@@ -371,12 +373,14 @@ async function runRasterCase(dataUrl: string, question: string): Promise<BenchCa
     const bitmap = await createImageBitmap(canvas);
     const { ir } = await analyzeChart(bitmap, { assetBase: "/ocr" });
     bitmap.close();
-    const points = (ir.series[0]?.points ?? []).map((p) => ({
-      label: p.label ?? null,
-      value: p.value,
-      source: p.source,
-      ...(p.flags ? { flags: p.flags } : {}),
-    }));
+    const points = ir.series
+      .flatMap((s) => s.points)
+      .map((p) => ({
+        label: p.label ?? null,
+        value: p.value,
+        source: p.source,
+        ...(p.flags ? { flags: p.flags } : {}),
+      }));
     const ms = Math.round(performance.now() - t0);
     return {
       ok: true,

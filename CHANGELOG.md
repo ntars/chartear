@@ -4,6 +4,32 @@
 
 ## [Unreleased]
 
+### 1.0.0 几何/融合第十五轮：多系列折线按主色/中性灰拆分与全链路多 `series` 适配（2026-12-30，版本仍固定 `1.0.0`）
+
+### Added
+
+- **多系列折线按主色拆分**（`packages/extract-geo`）：新增 `clusterInkColors`（饱和色核心像素 + 中性墨迹，16 级色箱累计、权重≥4 贪心入簇 + 0.85×半径二次合并，`INK_COLOR_RADIUS=22`）、`rayFit`（沿白底混合射线 `(p−255)` 投影归类，抗锯齿/扫描变浅像素归主色）、`extractColorLineSeries`（同色系去重：欧氏距 < sep 或双向射线残差 ≤32 且 t 合理；彩色主色 chroma≥50、sep 40、前 12 条；中性灰 chroma≤25、lum 110–185、sep 30、前 4 条，且仅当彩色已拆出 ≥2 条时参与）、`traceOf`（掩膜连通域 → 交叉处断开的同色线段按缺口 ≤ `max(10, 0.08W)`、纵向偏移 ≤ `max(26, gap*1.6)` 桥接 → 跨度降序试前 8 连通域 → `pickLinePoints` 新增可选 `maxGapPx` → `buildMaskTrace` 整张掩膜逐列追踪补全 → 简化 3–26 拐点）、`tracesCoincide`（重叠 ≥50% 且平均 y 差 ≤5 去重）。仅当拆出 ≥2 条（跨度 ≥0.45W 且色距 ≥42 去重）才写入 `GeoResult.series`，否则保持原单序列路径。
+- **融合层多系列适配**（`packages/ir/src/fuse.ts`）：`FuseLineGeo` 增 `series?: { points; trace? }[]`；`resampleLineByCategoryTicks` 新增可选 `force`（跳过 1.5 倍点数差门槛，上限 `n×6`）、`expandCategories`（横轴刻度数值等差步长 2–4 且严格等距时线性插值补回中间类目，总数 ≤31）、`bottom`（统一绘图区最低点，`below` 过滤阈降为 `max(2, 0.004H)`；相邻重复刻度值保留更靠右者，防纵轴原点 `0` 混入横轴刻度）；`fuseLineChart` 多系列时每条系列按同一横轴类目重采样并输出 `series: s1..sN`；多系列标注（`labelMaxY = min(xMinY, bottom − 6)`、`plausibleLabelValue` 过滤超出纵轴标定范围的 OCR 碎片）改为全局一对一贪心分配（`dx ≤ max(14, spacing×0.32)`、`dy ∈ (−24, 4]`、score `dx+|dy|×0.6`）。
+- **核验/播报多系列**（`packages/verify`、`packages/narrate`）：`value_agree`/`data_label_agree` 逐系列遍历，冲突带 `target.seriesId`；`point_count` 要求每条系列点数都等于横轴刻度数，失败指向首个不一致系列并报「横轴有 N 个刻度，但第 K 条折线读到 M 个数据点，可能漏了一个；建议听逐点数据核对。」；`overview` 报「共 N 条折线，每条 M 个点。」、最高/最低在全部系列中查找并标「第 X 条线」、`answer` 多系列前缀「图里有 N 条线，以下按第 1 条线回答：」。
+- **管线透传与评测**（`apps/web/src/pipeline.ts`、`apps/web/src/bench-harness.ts`、`scripts/bench-chartarena.ts`）：管线把 `geo.series` 传入 `fuseLineChart`；基准夹具数值匹配改为 `ir.series.flatMap(s => s.points)`；报告局限文案与图型召回百分比改为动态计算。
+- **新增 8 条单测**（4 文件）：几何 2（三条彩线拆多系列且去重 / 单条彩线不输出 `series`）；融合 2（两条系列按 4 类目对齐、走向相反且 `parseChartIR` 通过 / `force+expandCategories` 把 0/2/4 补回 5 类目）；核验 2（两条 3 点对各 3 刻度通过 / `[3,4]` 报 `point_count` 失败且 `target.seriesId === "s2"`）；播报 2（`overview` 多系列文案 / `answer` 最高年带多线前缀），合计 30 文件 198 条。
+
+### Changed
+
+- **`pickLinePoints` 新增可选第 6 参数 `maxGapPx`**（默认 `max(4, round(width×0.02))`），单系列调用不受影响。
+
+### Verified
+
+- ChartArena 72 张复跑（`pnpm bench:chartarena`）：管线成功产出 IR 100.0%、图型分类 100.0%、核验 pass 13 / warn 36 / fail 23 / 无 0（前 14 / 36 / 22 / 0）、宽松数值召回 micro 30.4% / macro 26.4%（前 19.3% / 23.4%）、中位 1560 ms / P90 4614 ms；带金标数值的 pass 例 8/13 预测值全中。折线 24 例：召回 31.3%（前 12.6%）、pass/warn/fail 6/12/6（前 7/12/5）；场景：扫描印刷 44.2%（前 22.8%）、随拍印刷 19.3%、随拍手绘 10.0%；柱 32.1%、饼 24.7% 零回归。逐例：`102774a8`（三系列）pass 10/33 → pass 30/33；`0e654ac0`（五系列）fail 6/30 → pass 24/30；`20de364c`（气泡折线）预测值 24/24 但因气泡标注与几何冲突仍 fail；`17c79247`（14 系列）预测值 15/224 → 72/224，因各系列点数不一且横轴刻度 OCR 缺失仍 fail。
+- 门禁 `format:check` / `lint` / `typecheck` / `test`（30 文件 198 条）/ `build` 与 `pnpm e2e` 全通过。
+
+### Known limitations
+
+- 多系列只拆彩色主色与中性灰（且灰线仅在 ≥2 条彩色时启用）：`0e654ac0` 灰线未拆出、4 条彩线其余三条归到同一组值；黑白印刷靠线型/线宽区分的多线（`072d9b35`、`1d4955bc`、双轴 `160a072d`）与暗底/手绘多线仍未拆分。
+- `20de364c` 数值 24/24 但气泡数字标注与几何读数冲突（`value_mismatch`/`ocr_lowconf`）仍 fail；`17c79247` 14 系列只拆 9 条、点数不齐且横轴刻度 OCR 缺失（72/224）。
+- `recheckDisputedLabels`/`recheckUncalibratedAxis`、Web 验证/探索/问答面板（`VerifyPanel`/`ExplorePanel`/`AskPanel`）、`packages/media` 与导出仍主要按 `series[0]`。
+- 真实手机翻拍样本、VoiceOver/TalkBack 人工走查、三设备真机 E2E、≥2 位视障用户试用、npm registry 发布仍待人工/凭据。
+
 ### 1.0.0 几何/融合第十四轮：多系列折线合并域、图框排除与按横轴类目重采样（2026-12-30，版本仍固定 `1.0.0`）
 
 ### Added

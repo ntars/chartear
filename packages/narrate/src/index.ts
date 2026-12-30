@@ -108,16 +108,40 @@ export function overview(ir: ChartIR): string {
   const points = pointsOf(ir);
   if (points.length === 0) return "这张图里没读出数据，建议换一张更清晰的图。";
   const countedPoints = counted(ir);
+  const multi = ir.series.length > 1;
   const head = ir.title?.text
     ? `《${ir.title.text}》是一张${TYPE_NAME[ir.chartType]}，`
     : `这是一张${TYPE_NAME[ir.chartType]}，`;
-  const countPart = `共 ${points.length} ${countUnit(ir)}。`;
+  const countPart = multi
+    ? `共 ${ir.series.length} 条折线，每条 ${points.length} 个点。`
+    : `共 ${points.length} ${countUnit(ir)}。`;
   if (countedPoints.length === 0) {
     return `${head}${countPart}我没能读出具体数值，可以滑动感受位置，或换一张更清晰的图。`;
   }
-  const { max, min } = extremes(countedPoints);
-  const maxText = `最高是 ${labelOf(ir, max)}，${valueText(ir, max)}`;
-  const minText = `最低是 ${labelOf(ir, min)}，${valueText(ir, min)}`;
+  // 多系列：最高/最低在全部折线里找，标注「第 N 条线」以免指向不明
+  let maxText: string;
+  let minText: string;
+  if (multi) {
+    const all: { p: PointIR; s: number }[] = [];
+    ir.series.forEach((s, si) => {
+      for (const p of s.points) if (p.value !== null) all.push({ p, s: si });
+    });
+    if (all.length === 0) {
+      return `${head}${countPart}我没能读出具体数值，可以滑动感受位置，或换一张更清晰的图。`;
+    }
+    let hi = all[0]!;
+    let lo = all[0]!;
+    for (const item of all) {
+      if ((item.p.value as number) > (hi.p.value as number)) hi = item;
+      if ((item.p.value as number) < (lo.p.value as number)) lo = item;
+    }
+    maxText = `全部折线里最高是第 ${hi.s + 1} 条线的${labelOf(ir, hi.p)}，${valueText(ir, hi.p)}`;
+    minText = `最低是第 ${lo.s + 1} 条线的${labelOf(ir, lo.p)}，${valueText(ir, lo.p)}`;
+  } else {
+    const { max, min } = extremes(countedPoints);
+    maxText = `最高是 ${labelOf(ir, max)}，${valueText(ir, max)}`;
+    minText = `最低是 ${labelOf(ir, min)}，${valueText(ir, min)}`;
+  }
   let trend = "";
   const first = countedPoints[0]!;
   const last = countedPoints[countedPoints.length - 1]!;
@@ -129,7 +153,7 @@ export function overview(ir: ChartIR): string {
     first.value !== last.value
   ) {
     const dir = last.value > first.value ? "升" : "降";
-    trend = `整体从 ${labelOf(ir, first)} 的 ${valueText(ir, first)} ${dir}到 ${labelOf(ir, last)} 的 ${valueText(ir, last)}。`;
+    trend = `${multi ? "第 1 条线" : ""}整体从 ${labelOf(ir, first)} 的 ${valueText(ir, first)} ${dir}到 ${labelOf(ir, last)} 的 ${valueText(ir, last)}。`;
   }
   const conf = confidenceWord(ir.verification.overallConfidence);
   const unc =
@@ -189,8 +213,20 @@ function mentionedPoints(ir: ChartIR, q: string): PointIR[] {
     );
 }
 
-/** 手册 §10.5：规则问答（Tier 0，10 类意图；答不了不编）。 */
+/** 多系列图（多条折线）：主问答按第 1 条线作答，开头点明共有几条线，避免听者误以为是全部。 */
 export function answer(ir: ChartIR, question: string): Answer {
+  const res = answerCore(ir, question);
+  if (ir.series.length > 1) {
+    return {
+      text: `图里有 ${ir.series.length} 条线，以下按第 1 条线回答：${res.text}`,
+      cites: res.cites,
+    };
+  }
+  return res;
+}
+
+/** 手册 §10.5：规则问答（Tier 0，10 类意图；答不了不编）。 */
+function answerCore(ir: ChartIR, question: string): Answer {
   const q = question.trim();
   const all = pointsOf(ir);
   const pts = counted(ir);

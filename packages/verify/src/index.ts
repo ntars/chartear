@@ -179,32 +179,34 @@ export function verify(ir: ChartIR): VerificationReport {
   // 2. value_agree：几何 vs 图上标签（柱 5%、折线 8%、饼 5 个百分点）
   let valueFail = 0;
   let valueChecked = 0;
-  for (const p of points) {
-    const labelVal = parseValueText(p.valueText, type);
-    if (p.value === null || labelVal === null) continue;
-    valueChecked += 1;
-    const diff = difference(p.value, labelVal, type);
-    if (diff > tol.hard) {
-      valueFail += 1;
-      const basis =
-        type === "pie"
-          ? `按扇形角度量出来是 ${fmt(p.value)}%，我更相信扇形角度。`
-          : type === "line"
-            ? `按折线位置量出来是 ${fmt(p.value)}，我更相信折线位置。`
-            : `按坐标轴量出来是 ${fmt(p.value)}，我更相信坐标轴。`;
-      conflicts.push({
-        target: { seriesId, pointIndex: p.index },
-        kind: "value_mismatch",
-        sources: [
-          { path: "geometry", value: p.value },
-          { path: "ocr_label", value: labelVal },
-        ],
-        messageToUser: `${pointName(ir, p)}：图上标注是 ${p.valueText ?? labelVal}，${basis}`,
-        resolution:
+  for (const s of ir.series) {
+    for (const p of s.points) {
+      const labelVal = parseValueText(p.valueText, type);
+      if (p.value === null || labelVal === null) continue;
+      valueChecked += 1;
+      const diff = difference(p.value, labelVal, type);
+      if (diff > tol.hard) {
+        valueFail += 1;
+        const basis =
           type === "pie"
-            ? "采信几何角度；该点置信度已减半"
-            : "采信几何测量值（刻度标定）；该点置信度已减半",
-      });
+            ? `按扇形角度量出来是 ${fmt(p.value)}%，我更相信扇形角度。`
+            : type === "line"
+              ? `按折线位置量出来是 ${fmt(p.value)}，我更相信折线位置。`
+              : `按坐标轴量出来是 ${fmt(p.value)}，我更相信坐标轴。`;
+        conflicts.push({
+          target: { seriesId: s.id, pointIndex: p.index },
+          kind: "value_mismatch",
+          sources: [
+            { path: "geometry", value: p.value },
+            { path: "ocr_label", value: labelVal },
+          ],
+          messageToUser: `${pointName(ir, p)}：图上标注是 ${p.valueText ?? labelVal}，${basis}`,
+          resolution:
+            type === "pie"
+              ? "采信几何角度；该点置信度已减半"
+              : "采信几何测量值（刻度标定）；该点置信度已减半",
+        });
+      }
     }
   }
   const hardDesc = type === "pie" ? `${tol.hard} 个百分点` : `${tol.hard * 100}%`;
@@ -218,23 +220,25 @@ export function verify(ir: ChartIR): VerificationReport {
 
   // 3. data_label_agree：几何 vs 图上标签（软阈值 2%，仅记录不阻断）
   let softFail = 0;
-  for (const p of points) {
-    const labelVal = parseValueText(p.valueText, type);
-    if (p.value === null || labelVal === null) continue;
-    const diff = difference(p.value, labelVal, type);
-    if (diff > tol.soft && diff <= tol.hard) {
-      softFail += 1;
-      const basis = type === "pie" ? "按扇形角度量出来的" : "按坐标轴量出来的";
-      conflicts.push({
-        target: { seriesId, pointIndex: p.index },
-        kind: "ocr_lowconf",
-        sources: [
-          { path: "geometry", value: p.value },
-          { path: "ocr_label", value: labelVal },
-        ],
-        messageToUser: `${pointName(ir, p)}：图上标注和${basis}数有点对不上，我更相信几何读数。`,
-        resolution: "采信几何测量值；标签视为低可信",
-      });
+  for (const s of ir.series) {
+    for (const p of s.points) {
+      const labelVal = parseValueText(p.valueText, type);
+      if (p.value === null || labelVal === null) continue;
+      const diff = difference(p.value, labelVal, type);
+      if (diff > tol.soft && diff <= tol.hard) {
+        softFail += 1;
+        const basis = type === "pie" ? "按扇形角度量出来的" : "按坐标轴量出来的";
+        conflicts.push({
+          target: { seriesId: s.id, pointIndex: p.index },
+          kind: "ocr_lowconf",
+          sources: [
+            { path: "geometry", value: p.value },
+            { path: "ocr_label", value: labelVal },
+          ],
+          messageToUser: `${pointName(ir, p)}：图上标注和${basis}数有点对不上，我更相信几何读数。`,
+          resolution: "采信几何测量值；标签视为低可信",
+        });
+      }
     }
   }
   pushCheck("data_label_agree", softFail === 0, `容差 2%；${softFail} 处标签轻微不一致`);
@@ -375,12 +379,13 @@ export function verify(ir: ChartIR): VerificationReport {
   }
 
   // 7. point_count：点数非空，且与横轴刻度数一致（漏读/多读一个点时能报警）
+  // 多系列（如多条折线）：每条系列的点数各自都应等于横轴刻度数，而不是所有系列相加
   // 且至少有一个点读出了数值（全为 null 不能算 pass）
   const pointCount = points.length;
   const xTickCount = ir.xAxis?.ticks.length ?? 0;
   const valuedCount = points.filter((p) => p.value !== null && Number.isFinite(p.value)).length;
-  const countOk =
-    pointCount > 0 && valuedCount > 0 && (xTickCount === 0 || xTickCount === pointCount);
+  const perSeriesOk = xTickCount === 0 || ir.series.every((s) => s.points.length === xTickCount);
+  const countOk = pointCount > 0 && valuedCount > 0 && perSeriesOk;
   let hasNoValues = false;
   pushCheck(
     "point_count",
@@ -390,20 +395,28 @@ export function verify(ir: ChartIR): VerificationReport {
   if (!countOk) {
     const noValues = pointCount > 0 && valuedCount === 0;
     hasNoValues = noValues;
+    const badIdx = xTickCount > 0 ? ir.series.findIndex((s) => s.points.length !== xTickCount) : -1;
+    const badSeries = badIdx >= 0 ? ir.series[badIdx]! : null;
+    const leadCount = badSeries ? badSeries.points.length : pointCount;
+    const mismatchMsg = badSeries
+      ? ir.series.length > 1
+        ? `横轴有 ${xTickCount} 个刻度，但第 ${badIdx + 1} 条折线读到 ${leadCount} 个数据点，可能漏了一个；建议听逐点数据核对。`
+        : `横轴有 ${xTickCount} 个刻度，但只读到 ${leadCount} 个数据点，可能漏了一个；建议听逐点数据核对。`
+      : `横轴有 ${xTickCount} 个刻度，但只读到 ${leadCount} 个数据点，可能漏了一个；建议听逐点数据核对。`;
     conflicts.push({
-      target: { seriesId },
+      target: { seriesId: badSeries?.id ?? seriesId },
       kind: noValues ? "label_missing" : "value_mismatch",
       sources: noValues
         ? [{ path: "series.points", value: valuedCount }]
         : [
-            { path: "series.points", value: pointCount },
+            { path: "series.points", value: leadCount },
             { path: "xAxis.ticks", value: xTickCount },
           ],
       messageToUser: noValues
         ? "这张图里我没读出一个有把握的数值，建议换一张更清晰的图。"
         : pointCount === 0
           ? "这张图里我没读到任何数据点，建议换一张更清晰的图。"
-          : `横轴有 ${xTickCount} 个刻度，但只读到 ${pointCount} 个数据点，可能漏了一个；建议听逐点数据核对。`,
+          : mismatchMsg,
       resolution: noValues ? "保留空读数；整体置信度上限 0.4" : "保留已读点并标注数量不一致",
     });
   }

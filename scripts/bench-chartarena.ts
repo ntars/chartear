@@ -448,7 +448,7 @@ try {
 | 管线成功产出 IR | ${(okRate * 100).toFixed(1)}% | 未抛异常即计入 |
 | 图型分类准确率 | ${(classAcc * 100).toFixed(1)}% | 预测 bar/line/pie vs 数据集 chart_type |
 | 核验状态 pass / warn / fail / 无 | ${statusCount.pass} / ${statusCount.warn} / ${statusCount.fail} / ${statusCount.none} | 真实照片上的自检状态分布 |
-| pass 中「分类正确且预测值全部命中金标」 | ${passClean} / ${passWithGold.length} | 有金标数值的 pass 例里，没有一条预测值落在金标 ±5% 之外；其余 pass 为折线多系列/标注误读（pass 只表示有对照证据且未触发冲突，不等于完整正确） |
+| pass 中「分类正确且预测值全部命中金标」 | ${passClean} / ${passWithGold.length} | 有金标数值的 pass 例里，没有一条预测值落在金标 ±5% 之外；其余 pass 为折线标注误读/多系列未覆盖全部曲线（pass 只表示有对照证据且未触发冲突，不等于完整正确） |
 | 宽松数值召回（micro） | ${(microRecall * 100).toFixed(1)}% | anno 表格跳过首列类别后抽纯数值单元，同值 ±5%（下限 0.02）贪心一对一匹配 |
 | 宽松数值召回（macro 平均） | ${(macroRecall * 100).toFixed(1)}% | 每张图召回率的平均值 |
 | 单例耗时（中位 / P90） | ${medianMs} ms / ${p90Ms} ms | 桌面无头 Chromium 客户端口径 |
@@ -482,7 +482,21 @@ ${failures.length > 0 ? failures.join("\n") : "无"}
 - 本产品只支持柱/折线/饼，ChartArena 的雷达图/箱线图/组合图/流程图/思维导图不在范围内；未启用 Tier 1 VLM。
 - 核验层 \`pass\` 口径已收紧为「至少有一路独立对照证据且未触发冲突」：柱/折线须刻度标定（未标定报 \`no_calibration\`），饼图须全部扇区都有百分比图注且合计 100±2（缺图注的饼图不再按几何角度恒为 100% 判过，改报 \`label_missing\` 警告），所有点都没读出数值也报 \`label_missing\`、置信度上限 0.4；本次 ${passWithGold.length} 个带金标数值的 pass 例中有 ${passClean} 个预测值全部命中、${passMismatch} 个连图型都分错，其余 ${passWithGold.length - passClean - passMismatch} 个为折线标注误读/多系列只覆盖一条曲线（几何与标注同向一致但金标另有其值）。pass 仍不等于完整正确，与合成集的 300/300 不能等同。
 - 结果未人工逐图核验；真实手机翻拍与 ChartArena 的扫描/印刷照片仍非同一分布。
-- 几何层图型分类 ${(classAcc * 100).toFixed(1)}%，但仍有残留问题：紫边手绘斜线柱（\`2181436b\`）经基线切分后已判为柱并分出 4 根，第 4 根右侧被照片裁掉（柱顶 71，估值约 200），核验与数值匹配仍不完整；深蓝背景渐变亮柱（\`07158db1\`）已判为柱但 10 根只分出 8 根（\`419–448\` 漏检、\`339–393\` 相邻两根并成一块）；三系列交叉折线（\`102774a8\`）经每列多段合并域放宽与图框排除已恢复到 21 点并 pass（10/33），20 拐点按年份目录重采样把 \`143ac331\` 从 fail 10/10 转 pass 8/10；但多系列折线仍只输出合并域上的一条轨迹（21 点含三条曲线交错拐点），未按颜色拆分成多条曲线；手绘折线 \`0c6cf721\` 在几何选种调整后失去标定（fail 3/8 → warn 0/8），手绘 8 例仍全部未标定；手绘与随拍印刷的刻度/标注 OCR 召回仍低（折线宽松召回 12.6%、柱 32.1%），多系列折线拆分是召回最大瓶颈。
+- 几何层图型分类 ${(classAcc * 100).toFixed(1)}%，但仍有残留问题：紫边手绘斜线柱（\`2181436b\`）经基线切分后已判为柱并分出 4 根，第 4 根右侧被照片裁掉（柱顶 71，估值约 200），核验与数值匹配仍不完整；深蓝背景渐变亮柱（\`07158db1\`）已判为柱但 10 根只分出 8 根（\`419–448\` 漏检、\`339–393\` 相邻两根并成一块）；多系列折线已支持按主色/中性灰拆分：三系列 \`102774a8\` 拆出 3 条按隔点刻度补回 11 个类目后 pass（30/33），五系列 \`0e654ac0\` 拆出 4 条彩色 pass（24/30，灰线未拆出），气泡折线 \`20de364c\` 拆出 3 条（含灰线）数值 24/24 但因气泡标注与几何冲突仍 fail，14 系列 \`17c79247\` 拆出 9 条（72/224）因各系列点数不一且横轴刻度 OCR 缺失仍 fail；黑白印刷靠线型/线宽区分的多线（\`072d9b35\` \`1d4955bc\` 双轴 \`160a072d\`）与暗底/手绘多线仍未拆分；手绘折线失去标定与手绘/随拍印刷的刻度/标注 OCR 召回仍低（折线宽松召回 ${(
+    (outcomes.filter((o) => o.chartType === "line").reduce((s, o) => s + o.matchedCount, 0) /
+      Math.max(
+        1,
+        outcomes.filter((o) => o.chartType === "line").reduce((s, o) => s + o.goldCount, 0),
+      )) *
+    100
+  ).toFixed(1)}%、柱 ${(
+    (outcomes.filter((o) => o.chartType === "bar").reduce((s, o) => s + o.matchedCount, 0) /
+      Math.max(
+        1,
+        outcomes.filter((o) => o.chartType === "bar").reduce((s, o) => s + o.goldCount, 0),
+      )) *
+    100
+  ).toFixed(1)}%），黑白线型拆分、灰线与图内数字标注归组是下一步主要瓶颈。
 `;
 
   if (writeReport) {
