@@ -4,6 +4,29 @@
 
 ## [Unreleased]
 
+### 1.0.0 体验层第八轮：探索画布冲突点高亮与三路证据芯片（2026-12-30，版本仍固定 `1.0.0`）
+
+### Added
+
+- **探索画布冲突逐点高亮**（`packages/media/src/index.ts`）：新增 `drawExplorerOverlay(ctx, ir, state)`、`conflictPointIndices(ir, conflicts)`、`overlayRingRadius(width, height)`、`OVERLAY_COLORS`。在已画好的底图上叠同心圈，三种状态半径错开、同一像素三态共存不遮挡：内圈蓝 = 当前指向（半径 r）、中圈绿 = 已钉住（r+6）、外圈红 = 核验冲突（r+12）；每圈先白边衬底再彩色圈；只有带 `target.pointIndex` 且不越界的冲突才画圈，系列级冲突不画点（`no_calibration` / `dual_axis` / `stacked_chart` 等）。`createExplorer` 新增可选 `bitmap` 与 `conflicts`：提供底图后在初始化、悬停变化、钉住切换、键盘选点、离开画布时重绘「底图 + 高亮层」；无 2D 上下文的环境静默跳过。
+- **探索面板**（`apps/web/src/ui/ExplorePanel.tsx`）：传入底图与冲突；画布下新增图例（红圈「核验有冲突的点（N 个）」/ 蓝圈「当前指向」/ 绿圈「已钉住」，仅在存在冲突点时显示并进 `aria-describedby`）；当前指向或钉住的点有冲突时状态行追加「该点核验有冲突，图上红圈标出」。
+- **核验面板「三路芯片」**（`apps/web/src/verify/index.ts` 新增 `conflictChips(conflict)`，`VerifyPanel.tsx` 每条冲突下渲染证据芯片）：把 `conflict.sources` 按 几何 / 图上标注 / 模型 / 合计 / 角度合计 / 纵轴刻度 等来源拆成芯片，系统最终采信的一路描边高亮（`value_mismatch` / `ocr_lowconf` → 几何，`vlm_only` → 模型，`no_calibration` → 图上标注），并写入 `aria-label`「证据：…（采信）」；有哪路显示哪路，不凭空补第三路。
+- **样式**（`apps/web/src/styles.css`）：`.overlay-legend` / `.swatch`（红/蓝/绿）、`.src-chips` / `.src-chip(.adopted)`。
+- **新增 8 条单测**：`packages/media/test/overlay.test.ts` 4 条（索引过滤去重与越界、同心圈位置/半径/线宽、无冲突不画、`createExplorer` 带 `bitmap` 时悬停重绘底图并出现蓝圈）；`apps/web/src/verify/verify.test.ts` 4 条（数值冲突两枚芯片采信几何、仅模型读数、缺刻度/堆叠无采信芯片与 `null` 显示 `—`、摘要话术）。
+- 文档同步：`docs/handbook.md`（v0.21：§1.2、§14.3、§17 相关计数、附录 D）、`CHANGELOG.md`、`README.md`、`README.en.md`、`PROJECT.md`（§4 测试计数、§6.2 该设想转为已完成）、`docs/one-pager.md`、`docs/weekly/2026-12-28.md`。
+
+### Verified
+
+- 无头 Chromium + 构建产物（`apps/web/dist`）端到端（本地脚本上传一张把 2022 柱标签改为 50、柱高实为 32 的柱子图）：核验 `fail` 1 条 `value_mismatch`，核验面板渲染「几何 32（采信）」「图上标注 50」两枚芯片；探索面板出现图例「红圈：核验有冲突的点（1 个）」，指向该柱时画布同时出现外红内蓝同心圈，状态行显示「第 3 根（该点核验有冲突，图上红圈标出）」。
+- `pnpm e2e`（PWA 构建：三张示例图、概览、规则问答、核验、探索画布方向键与空格钉住、读屏接管、窄屏仿真）通过。
+- 门禁：`format:check`、`lint`、`typecheck`、`test`（26 文件 166 条）、`build` 通过。几何层未改动，ChartArena 指标同第七轮（IR 100.0%、分类 100.0%、核验 14/34/24/0、宽松召回 15.1% / 19.2%，未重跑）。
+
+### Known limitations
+
+- 高亮画在探索页签的画布上；未做「在核验面板点一条冲突 → 跳回探索画布定位该点」的联动。
+- 红圈与图例只对低视力用户可见；读屏用户仍由状态行文字「该点核验有冲突」与冲突列表的话术承担。
+- 外部集核验 `pass` 口径偏宽松与 S1 OCR 标签/数值召回问题未在本轮处理。
+
 ### 1.0.0 几何层第七轮：手绘斜线柱基线切分（2026-12-30，版本仍固定 `1.0.0`）
 
 ### Changed

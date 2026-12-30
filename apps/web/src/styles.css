@@ -259,6 +259,63 @@ body {
   margin: 0;
 }
 
+/* 探索画布图例：红=核验冲突点，蓝=当前指向，绿=已钉住（与 Canvas 高亮同色） */
+.overlay-legend {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.overlay-legend .swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 3px solid currentColor;
+  margin-right: 2px;
+  vertical-align: -1px;
+}
+
+.overlay-legend .swatch.conflict {
+  color: #b91c1c;
+}
+
+.overlay-legend .swatch.hover {
+  color: #1d4ed8;
+}
+
+.overlay-legend .swatch.pinned {
+  color: #0f766e;
+  background: rgba(15, 118, 110, 0.22);
+}
+
+/* 冲突列表里的证据芯片：几何 / 图上标注 / 模型，采信的一路高亮描边 */
+.src-chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-left: 6px;
+  vertical-align: middle;
+}
+
+.src-chip {
+  font-size: 0.8rem;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.src-chip.adopted {
+  color: var(--fg);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
 .muted {
   color: var(--muted);
   font-size: 0.9em;

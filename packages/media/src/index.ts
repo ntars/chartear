@@ -1,4 +1,4 @@
-import type { ChartIR } from "@chartear/ir";
+import type { ChartIR, Conflict } from "@chartear/ir";
 
 /** 手册 §18 的参数常量（实现时直接引用，避免魔法数）。 */
 export const PITCH_MIN_MIDI = 60; // C4
@@ -58,12 +58,88 @@ export interface ExplorerOptions {
   pitchMaxMidi?: number;
   /** 某点的播报文本（由 narrate.point 提供）。 */
   describePoint?: (seriesIndex: number, pointIndex: number) => string;
+  /** 底图（可选）：提供后悬停/钉住/冲突变化时重绘底图并叠高亮层。 */
+  bitmap?: CanvasImageSource;
+  /** 核验冲突（可选）：带点位索引的冲突在图上画红圈（手册 §14.3 图上高亮）。 */
+  conflicts?: Conflict[];
 }
 
 export interface Explorer {
   destroy(): void;
   /** 键盘或外部直接定位到某个点。 */
   focusPoint(index: number): void;
+}
+
+/** 图上高亮配色：冲突红、当前指向蓝、已钉住绿，白边做衬底保证深/浅底图都看得见。 */
+export const OVERLAY_COLORS = {
+  conflict: "#b91c1c",
+  hover: "#1d4ed8",
+  pinned: "#0f766e",
+  halo: "#ffffff",
+} as const;
+
+export interface ExplorerOverlayState {
+  conflicts?: Conflict[];
+  hover?: number | null;
+  pinned?: number | null;
+}
+
+/** 冲突里有明确点位且不越界的点索引（去重、升序）；系列级冲突不画点。 */
+export function conflictPointIndices(ir: ChartIR, conflicts: Conflict[] | undefined): number[] {
+  const count = ir.series[0]?.points.length ?? 0;
+  const set = new Set<number>();
+  for (const c of conflicts ?? []) {
+    const idx = c.target.pointIndex;
+    if (typeof idx === "number" && Number.isInteger(idx) && idx >= 0 && idx < count) set.add(idx);
+  }
+  return [...set].sort((a, b) => a - b);
+}
+
+/** 高亮圈半径（像素）：随短边缩放，下限 10px 保证小图上仍可辨认。 */
+export function overlayRingRadius(width: number, height: number): number {
+  return Math.max(10, Math.round(Math.min(width, height) * 0.028));
+}
+
+/**
+ * 手册 §14.3 图上高亮：在已画好的底图上叠同心圈，三种状态半径错开，同一个点上同时出现也不互相盖住。
+ * 内圈蓝 = 当前指向（半径 r）；中圈绿 = 已钉住（r+6）；外圈红 = 核验冲突（r+12）。
+ * 每圈先描白边再描彩色圈；只画圈，不改动底图其他像素（r 按短边 2.8%，下限 10px）。
+ */
+export function drawExplorerOverlay(
+  ctx: CanvasRenderingContext2D,
+  ir: ChartIR,
+  state: ExplorerOverlayState = {},
+): void {
+  const points = ir.series[0]?.points ?? [];
+  const w = ir.source.width;
+  const h = ir.source.height;
+  const base = overlayRingRadius(w, h);
+  const ring = (index: number, color: string, radius: number, lineWidth: number): void => {
+    const p = points[index];
+    if (!p) return;
+    const x = p.pixel.x * w;
+    const y = p.pixel.y * h;
+    ctx.save();
+    // 白边衬底：先粗白圈再细彩色圈
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.lineWidth = lineWidth + 2;
+    ctx.strokeStyle = OVERLAY_COLORS.halo;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.lineWidth = lineWidth;
+    ctx.strokeStyle = color;
+    ctx.stroke();
+    ctx.restore();
+  };
+  for (const idx of conflictPointIndices(ir, state.conflicts)) {
+    ring(idx, OVERLAY_COLORS.conflict, base + 12, 3);
+  }
+  if (typeof state.hover === "number") ring(state.hover, OVERLAY_COLORS.hover, base, 3);
+  if (typeof state.pinned === "number") {
+    ring(state.pinned, OVERLAY_COLORS.pinned, base + 6, 4);
+  }
 }
 
 function midiToHz(midi: number): number {
@@ -334,6 +410,21 @@ export function createExplorer(
 
   let hover: number | null = null;
   let pinned: number | null = null;
+
+  // 重绘：底图 + 高亮层（仅在提供 bitmap 时启用；无 2D 上下文的环境静默跳过）
+  function paint(): void {
+    if (!options.bitmap) return;
+    if (typeof canvas.getContext !== "function") return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const w = ir.source.width;
+    const h = ir.source.height;
+    if (canvas.width !== w) canvas.width = w;
+    if (canvas.height !== h) canvas.height = h;
+    ctx.drawImage(options.bitmap, 0, 0, w, h);
+    drawExplorerOverlay(ctx, ir, { conflicts: options.conflicts, hover, pinned });
+  }
+
   let dwellTimer: ReturnType<typeof setTimeout> | null = null;
   let lastMoveX = 0;
   let lastMoveY = 0;
@@ -344,6 +435,8 @@ export function createExplorer(
   let lastSpokenAt = 0;
   let lastSpokenIndex = -1;
   let wasInsidePlot = false;
+
+  paint();
 
   function clearDwell(): void {
     if (dwellTimer !== null) {
@@ -396,12 +489,14 @@ export function createExplorer(
     if (v !== null) audio.setPitch(pitchForValue(v));
     audio.setPan(panFor(nx, hit));
 
+    const prevHover = hover;
     if (hit !== null && hit !== hover) {
       hover = hit;
       announce(hit);
     } else if (hit === null) {
       hover = null;
     }
+    if (hover !== prevHover) paint();
 
     if (hit !== null) {
       if (dwellTimer === null) {
@@ -460,6 +555,7 @@ export function createExplorer(
       pinned = pinned === hit ? null : hit;
       callbacks?.onPin?.(pinned === null ? null : { seriesIndex: 0, pointIndex: pinned });
       if (pinned !== null) speak(pinned, true);
+      paint();
     } else if (hit !== null) {
       // 抬手重复最后一点
       const now = Date.now();
@@ -471,6 +567,7 @@ export function createExplorer(
   function onPointerLeave(): void {
     clearDwell();
     hover = null;
+    paint();
     audio.silence?.();
   }
 
@@ -489,6 +586,7 @@ export function createExplorer(
       pinned = target;
       callbacks?.onPin?.({ seriesIndex: 0, pointIndex: target });
       speak(target, true);
+      paint();
     }
   }
 
@@ -501,6 +599,7 @@ export function createExplorer(
     audio.setPan(panFor(p.pixel.x, index));
     announce(index);
     speak(index, true);
+    paint();
   }
 
   canvas.addEventListener("pointerdown", onPointerDown);

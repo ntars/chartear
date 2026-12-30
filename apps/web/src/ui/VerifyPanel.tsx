@@ -1,5 +1,5 @@
 import type { ChartIR, VerificationReport } from "@chartear/ir";
-import { summarizeVerification } from "../verify";
+import { conflictChips, summarizeVerification } from "../verify";
 
 interface VerifyPanelProps {
   ir: ChartIR;
@@ -79,6 +79,20 @@ export function VerifyPanel({ ir, onSpeak, onExportJson, onExportHtml }: VerifyP
               <span class="muted">
                 {KIND_LABEL[c.kind] ?? c.kind} · 处理：{c.resolution}
               </span>
+              {c.sources.length > 0 && (
+                <span
+                  class="src-chips"
+                  aria-label={`证据：${conflictChips(c)
+                    .map((ch) => `${ch.label} ${ch.value}${ch.adopted ? "（采信）" : ""}`)
+                    .join("，")}`}
+                >
+                  {conflictChips(c).map((ch) => (
+                    <span key={ch.path} class={`src-chip${ch.adopted ? " adopted" : ""}`}>
+                      {ch.label} <strong>{ch.value}</strong>
+                    </span>
+                  ))}
+                </span>
+              )}
             </li>
           ))}
         </ul>

@@ -1,5 +1,10 @@
 import { useEffect, useRef } from "preact/hooks";
-import { createExplorer, type AudioEngine, type Explorer } from "@chartear/media";
+import {
+  conflictPointIndices,
+  createExplorer,
+  type AudioEngine,
+  type Explorer,
+} from "@chartear/media";
 import { point as narratePoint } from "@chartear/narrate";
 import type { Settings } from "../settings";
 import type { ChartState } from "../types";
@@ -41,6 +46,7 @@ export function ExplorePanel(props: ExplorePanelProps) {
   const explorerRef = useRef<Explorer | null>(null);
   const ir = chart.ir;
   const type = ir.chartType;
+  const conflictPoints = conflictPointIndices(ir, ir.verification.conflicts);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -58,6 +64,8 @@ export function ExplorePanel(props: ExplorePanelProps) {
       dwellMs: settings.dwellMs,
       pitchMinMidi: settings.pitchMinMidi,
       pitchMaxMidi: settings.pitchMaxMidi,
+      bitmap: chart.bitmap,
+      conflicts: ir.verification.conflicts,
       callbacks: {
         onSpeak: (text) => props.onSpeak(text),
         onHover: (info) => props.onHoverChange(info.pointIndex),
@@ -86,6 +94,8 @@ export function ExplorePanel(props: ExplorePanelProps) {
       : hoverIndex !== null
         ? `第 ${hoverIndex + 1} ${COUNT_WORD[type]}`
         : "未选中";
+  const activeIndex = pinnedIndex ?? hoverIndex;
+  const activeHasConflict = activeIndex !== null && conflictPoints.includes(activeIndex);
 
   return (
     <section id="explore-panel" class="panel result" role="tabpanel" aria-labelledby="mode-explore">
@@ -100,9 +110,21 @@ export function ExplorePanel(props: ExplorePanelProps) {
           tabIndex={0}
           role="application"
           aria-label={`${TYPE_LABEL[type]}探索区域：用方向键在${type === "pie" ? "块" : "点"}之间移动，空格钉住并朗读`}
-          aria-describedby="explore-hint"
+          aria-describedby={
+            conflictPoints.length > 0 ? "explore-hint explore-legend" : "explore-hint"
+          }
         />
       </div>
+      {conflictPoints.length > 0 && (
+        <p class="overlay-legend" id="explore-legend">
+          <span class="swatch conflict" aria-hidden="true" />
+          红圈：核验有冲突的点（{conflictPoints.length} 个）
+          <span class="swatch hover" aria-hidden="true" />
+          蓝圈：当前指向
+          <span class="swatch pinned" aria-hidden="true" />
+          绿圈：已钉住
+        </p>
+      )}
       <div class="toolbar">
         <button type="button" class="action small" onClick={props.onReplayOverview}>
           重听概览
@@ -124,6 +146,7 @@ export function ExplorePanel(props: ExplorePanelProps) {
           ? "从本机历史记录打开"
           : `总耗时 ${chart.timings.totalMs} ms（几何 ${chart.timings.geoMs} ms · OCR ${chart.timings.ocrMs} ms · 融合核验 ${chart.timings.fuseMs} ms）`}
         {" · "}当前：{current}
+        {activeHasConflict && <span class="note warn">（该点核验有冲突，图上红圈标出）</span>}
       </p>
       {chart.ocrError && (
         <p class="note warn">文字识别未完成：{chart.ocrError}（已降级为仅几何，数值可能缺失）</p>
