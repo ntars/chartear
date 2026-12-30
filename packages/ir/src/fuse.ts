@@ -13,6 +13,8 @@ export interface FuseBar {
   x1: number;
   yTop: number;
   yBottom: number;
+  /** 堆叠柱各段（自上而下，图像像素）。 */
+  segments?: { yTop: number; yBottom: number }[];
 }
 
 export interface FuseGeo {
@@ -592,6 +594,16 @@ export function fuseBarChart(input: FuseBarInput): ChartIR {
     if (catLabel) point.label = catLabel;
     if (label) point.valueText = label.text;
     if (flags.length) point.flags = flags;
+    // 堆叠柱：按段顶/段底标定值之差算各段读数（自上而下），供核验做各段之和 vs 整柱比对
+    if (bar.segments && bar.segments.length >= 2) {
+      point.segments = bar.segments.map((seg) => {
+        if (!calibrated) return { value: null };
+        const top = applyCalibration(calibrated.reg, seg.yTop);
+        const bottom = applyCalibration(calibrated.reg, seg.yBottom);
+        const v = Math.max(0, top - bottom);
+        return { value: roundToStep(v, calibrated.step) };
+      });
+    }
     return point;
   });
 
@@ -663,7 +675,9 @@ export function fuseBarChart(input: FuseBarInput): ChartIR {
     },
   };
   const unsupported: string[] = [];
-  if (geo.stacked) unsupported.push("stacked");
+  // 每根堆叠柱都拆出了各段 → 可按段求和核验，不再标 stacked 兜底；否则保持旧行为
+  const segmented = geo.stacked === true && points.every((p) => (p.segments?.length ?? 0) >= 2);
+  if (geo.stacked && !segmented) unsupported.push("stacked");
   if (rightAxis) unsupported.push("dual-axis");
   if (unsupported.length > 0) result.unsupported = unsupported;
   if (title) result.title = title;

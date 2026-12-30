@@ -45,6 +45,8 @@ export const PointSchema = z.strictObject({
   source: z.enum(["geometry", "ocr", "vlm", "fused"]),
   confidence: z.number().min(0).max(CONFIDENCE_MAX),
   flags: z.array(z.string()).optional(),
+  /** 堆叠柱各段读数（自上而下）；单段柱/折线/饼图无此字段。 */
+  segments: z.array(z.strictObject({ value: z.number().nullable() })).optional(),
 });
 export type PointIR = z.infer<typeof PointSchema>;
 

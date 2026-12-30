@@ -20,6 +20,7 @@ const SOURCE_PATH_LABEL: Record<string, string> = {
   vlm: "模型",
   sum: "合计",
   geometry_sum: "角度合计",
+  segment_sum: "各段合计",
   yAxis: "纵轴刻度",
   unsupported: "图表类型",
   "series.points": "读到的点数",
@@ -34,7 +35,8 @@ function chipValue(v: string | number | null): string {
 
 /** 按核验规则的 resolution 文案判定采信哪一路（与 verify 包的措辞一一对应）。 */
 function adoptedPath(c: Conflict): string | null {
-  if (c.kind === "value_mismatch" || c.kind === "ocr_lowconf") return "geometry";
+  if (c.kind === "value_mismatch" || c.kind === "ocr_lowconf" || c.kind === "sum_mismatch")
+    return "geometry";
   if (c.kind === "vlm_only") return "vlm";
   if (c.kind === "no_calibration") return "ocr_label";
   return null;

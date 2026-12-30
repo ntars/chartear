@@ -214,6 +214,54 @@ describe("@chartear/ir 双轴检测与堆叠标注", () => {
     });
     expect(ir.unsupported).toEqual(["stacked"]);
   });
+
+  it("堆叠柱每根带各段 → 拆出 segments、不再标 stacked；段值之和等于整柱", () => {
+    const ir = fuseBarChart({
+      imageHash: "sha256:seg",
+      geo: {
+        ...baseGeo,
+        stacked: true,
+        bars: [
+          {
+            x0: 60,
+            x1: 110,
+            yTop: 80,
+            yBottom: 330,
+            segments: [
+              { yTop: 80, yBottom: 180 },
+              { yTop: 180, yBottom: 330 },
+            ],
+          },
+          {
+            x0: 160,
+            x1: 210,
+            yTop: 130,
+            yBottom: 330,
+            segments: [
+              { yTop: 130, yBottom: 230 },
+              { yTop: 230, yBottom: 330 },
+            ],
+          },
+          {
+            x0: 260,
+            x1: 310,
+            yTop: 80,
+            yBottom: 330,
+            segments: [
+              { yTop: 80, yBottom: 130 },
+              { yTop: 130, yBottom: 330 },
+            ],
+          },
+        ],
+      },
+      ocr: baseOcr,
+    });
+    expect(ir.unsupported ?? []).not.toContain("stacked");
+    const p0 = ir.series[0]!.points[0]!;
+    // 刻度 0@330、50@80 → 每像素 0.2：段 50→30 = 20，段 30→0 = 30，整柱 50
+    expect(p0.value).toBe(50);
+    expect(p0.segments).toEqual([{ value: 20 }, { value: 30 }]);
+  });
 });
 
 describe("@chartear/ir fuseBarChart 横向条形图", () => {

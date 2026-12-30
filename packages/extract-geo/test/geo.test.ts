@@ -95,6 +95,15 @@ describe("@chartear/extract-geo 堆叠柱识别", () => {
     // 同色饱和度掩膜把相邻分段并成一个连通域，几何读到整柱高度
     expect(geo.bars.map((b) => b.yTop)).toEqual([90, 110, 100]);
     expect(geo.stacked).toBe(true);
+    // 中轴颜色分层切出各段（自上而下）
+    expect(geo.bars[0]!.segments).toEqual([
+      { yTop: 90, yBottom: 150 },
+      { yTop: 150, yBottom: 250 },
+    ]);
+    expect(geo.bars[1]!.segments).toEqual([
+      { yTop: 110, yBottom: 180 },
+      { yTop: 180, yBottom: 250 },
+    ]);
   });
 
   it("普通单段柱 → 不标 stacked", () => {
@@ -111,5 +120,6 @@ describe("@chartear/extract-geo 堆叠柱识别", () => {
     );
     expect(geo.chartType).toBe("bar");
     expect(geo.stacked).toBeUndefined();
+    expect(geo.bars[0]!.segments).toBeUndefined();
   });
 });

@@ -7,11 +7,20 @@ export interface PixelBox {
   height: number;
 }
 
+export interface GeoBarSegment {
+  /** 段顶（图像像素，y 向下）。 */
+  yTop: number;
+  /** 段底（图像像素，y 向下，不含）。 */
+  yBottom: number;
+}
+
 export interface GeoBar {
   x0: number;
   x1: number;
   yTop: number;
   yBottom: number;
+  /** 堆叠柱各段（自上而下）；普通单段柱无此字段。 */
+  segments?: GeoBarSegment[];
 }
 
 export interface GeoPoint {
@@ -179,25 +188,48 @@ function pickBars(
         .sort((a, b) => b.length - a.length || meanBottom(b) - meanBottom(a))
         .find(isBarCluster) ?? [];
     if (best.length < 2) continue;
-    // 堆叠柱：底段同底线成柱簇，上方各段与底段同 x 范围、紧贴在底段顶边之上（是另一个实心块）
+    // 堆叠柱：底段同底线成柱簇，上方各段与底段同 x 范围、紧贴在底段顶边之上（是另一个实心块）。
+    // 逐根柱沿上方把各段串起来，重建整柱外框并记录自上而下的各段。
     const bestIds = new Set(best.map((c) => c.id));
-    let stackedCount = 0;
+    const chains = new Map<number, Component[]>();
     for (const c of best) {
       const cw = c.x1 - c.x0 + 1;
-      const hasUpper = solids.some((s) => {
-        if (s.id === c.id || bestIds.has(s.id)) return false;
-        const overlap = Math.min(c.x1, s.x1) - Math.max(c.x0, s.x0) + 1;
-        if (overlap < cw * 0.65) return false;
-        // 上方段的底边 s.y1 应紧贴底段顶边 c.y0（允许 0–8px 缝隙/描边）
-        const gap = c.y0 - s.y1;
-        return gap >= -2 && gap <= 8;
-      });
-      if (hasUpper) stackedCount += 1;
+      const chain: Component[] = [c];
+      const used = new Set<number>([c.id]);
+      let top = c.y0;
+      for (;;) {
+        const upper = solids
+          .filter((s) => {
+            if (used.has(s.id) || bestIds.has(s.id)) return false;
+            const overlap = Math.min(c.x1, s.x1) - Math.max(c.x0, s.x0) + 1;
+            if (overlap < cw * 0.65) return false;
+            // 上方段的底边 s.y1 紧贴当前段顶边 top（允许 0–8px 缝隙/描边）
+            const gap = top - s.y1;
+            return gap >= -2 && gap <= 8;
+          })
+          .sort((a, b) => b.y1 - a.y1)[0];
+        if (!upper) break;
+        chain.push(upper);
+        used.add(upper.id);
+        top = upper.y0;
+      }
+      chains.set(c.id, chain);
     }
+    const stackedCount = [...chains.values()].filter((chain) => chain.length >= 2).length;
     const stacked = stackedCount >= Math.max(2, Math.ceil(best.length * 0.5));
     return {
       bars: best
-        .map((c) => ({ x0: c.x0, x1: c.x1 + 1, yTop: c.y0, yBottom: c.y1 + 1 }))
+        .map((c) => {
+          const chain = stacked ? (chains.get(c.id) ?? [c]) : [c];
+          const top = Math.min(...chain.map((s) => s.y0));
+          const bar: GeoBar = { x0: c.x0, x1: c.x1 + 1, yTop: top, yBottom: c.y1 + 1 };
+          if (stacked && chain.length >= 2) {
+            bar.segments = [...chain]
+              .sort((a, b) => a.y0 - b.y0)
+              .map((s) => ({ yTop: s.y0, yBottom: s.y1 + 1 }));
+          }
+          return bar;
+        })
         .sort((a, b) => a.x0 - b.x0),
       stacked,
     };
@@ -393,9 +425,38 @@ function pickHorizontalBars(comps: Component[], width: number, height: number): 
 }
 
 /**
- * 通过柱身中轴的颜色分层识别堆叠柱：同一根柱从顶到底出现两段以上明显不同的颜色，
- * 每段高度至少占柱高 12% 且 ≥4px，视为堆叠分段（各段常紧贴被饱和度掩膜并成一个连通域）。
+ * 通过柱身中轴的颜色分层切分堆叠柱：同一根柱从顶到底出现两段以上明显不同的颜色，
+ * 每段高度至少占柱高 12% 且 ≥4px，视为一段（各段常紧贴被饱和度掩膜并成一个连通域）。
+ * 返回自上而下的各段；不足两段返回 null。
  */
+function stackedSegmentsByColor(
+  bar: GeoBar,
+  data: Uint8ClampedArray | Uint8Array,
+  width: number,
+): GeoBarSegment[] | null {
+  const height = bar.yBottom - bar.yTop;
+  if (height < 24) return null;
+  const cx = Math.min(width - 1, Math.max(0, Math.round((bar.x0 + bar.x1 - 1) / 2)));
+  const minRun = Math.max(4, Math.floor(height * 0.12));
+  const segs: GeoBarSegment[] = [];
+  let ref: [number, number, number] | null = null;
+  let runStart = bar.yTop;
+  const flush = (endY: number): void => {
+    if (ref && endY - runStart >= minRun) segs.push({ yTop: runStart, yBottom: endY });
+  };
+  for (let y = bar.yTop; y < bar.yBottom; y += 1) {
+    const o = (y * width + cx) * 4;
+    const c: [number, number, number] = [data[o] ?? 255, data[o + 1] ?? 255, data[o + 2] ?? 255];
+    if (!ref || Math.hypot(c[0] - ref[0], c[1] - ref[1], c[2] - ref[2]) > 60) {
+      flush(y);
+      ref = c;
+      runStart = y;
+    }
+  }
+  flush(bar.yBottom);
+  return segs.length >= 2 ? segs : null;
+}
+
 function detectStackedByColor(
   bars: GeoBar[],
   data: Uint8ClampedArray | Uint8Array,
@@ -403,27 +464,7 @@ function detectStackedByColor(
 ): boolean {
   let stackedCount = 0;
   for (const bar of bars) {
-    const height = bar.yBottom - bar.yTop;
-    if (height < 24) continue;
-    const cx = Math.min(width - 1, Math.max(0, Math.round((bar.x0 + bar.x1 - 1) / 2)));
-    const minRun = Math.max(4, Math.floor(height * 0.12));
-    let runs = 0;
-    let ref: [number, number, number] | null = null;
-    let runStart = bar.yTop;
-    const flush = (endY: number): void => {
-      if (ref && endY - runStart >= minRun) runs += 1;
-    };
-    for (let y = bar.yTop; y < bar.yBottom; y += 1) {
-      const o = (y * width + cx) * 4;
-      const c: [number, number, number] = [data[o] ?? 255, data[o + 1] ?? 255, data[o + 2] ?? 255];
-      if (!ref || Math.hypot(c[0] - ref[0], c[1] - ref[1], c[2] - ref[2]) > 60) {
-        flush(y);
-        ref = c;
-        runStart = y;
-      }
-    }
-    flush(bar.yBottom);
-    if (runs >= 2) stackedCount += 1;
+    if (stackedSegmentsByColor(bar, data, width)) stackedCount += 1;
   }
   return stackedCount >= Math.max(2, Math.ceil(bars.length * 0.5));
 }
@@ -2117,6 +2158,16 @@ export function analyzePixels(
     if (bars.length >= 2) closedBars = true;
   }
   if (bars.length >= 2) {
+    const stacked =
+      !horizontal && !closedBars && (picked.stacked || detectStackedByColor(bars, data, width));
+    // 堆叠柱：按中轴颜色切出各段（几何层按独立连通域串段时已带 segments，这里补颜色分层路径）
+    if (stacked) {
+      bars = bars.map((b) => {
+        if (b.segments && b.segments.length >= 2) return b;
+        const segs = stackedSegmentsByColor(b, data, width);
+        return segs ? { ...b, segments: segs } : b;
+      });
+    }
     const plotX0 = Math.min(...bars.map((b) => b.x0));
     const plotX1 = Math.max(...bars.map((b) => b.x1));
     const plotY0 = Math.min(...bars.map((b) => b.yTop));
@@ -2130,9 +2181,7 @@ export function analyzePixels(
       points: [],
       slices: [],
       axisPixels: [],
-      ...(!horizontal && !closedBars && (picked.stacked || detectStackedByColor(bars, data, width))
-        ? { stacked: true }
-        : {}),
+      ...(stacked ? { stacked: true } : {}),
       ...(horizontal ? { horizontal: true } : {}),
     };
   }

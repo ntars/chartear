@@ -4,6 +4,26 @@
 
 ## [Unreleased]
 
+### 1.0.0 核验层第十一轮：堆叠柱分段解析与求和核验（2026-12-30，版本仍固定 `1.0.0`）
+
+### Added
+
+- **几何层拆段**（`packages/extract-geo/src/index.ts`）：`GeoBar` 新增 `segments?: { yTop, yBottom }[]`（自上而下）；`pickBars` 堆叠分支沿上方把同宽紧贴（间隙 −2–8px、横向重叠 ≥65%）的实心块串成各段，并重建整柱外框（此前只取底段）；中轴颜色分层拆为 `stackedSegmentsByColor`，为合并连通域的堆叠柱补出各段。
+- **融合层分段读数**（`packages/ir`）：`PointSchema` 新增 `segments: [{ value }]`；`FuseBar` 新增 `segments`；`fuseBarChart` 用段顶/段底标定值之差算各段读数（自上而下，未标定时为 `null`）；每根堆叠柱都拆出段时不再写 `unsupported: ["stacked"]`，整柱读数改为整柱外框（总量），标签匹配随柱顶对齐。
+- **核验层求和比对**（`packages/verify`）：`stacked_sum` 规则对有 `segments` 的点逐根比对「各段之和 vs 整柱（阈值 5%）」，超阈值报 `sum_mismatch`（`sources`: `segment_sum` / `geometry`，指向该点，判 fail）；仍标 `stacked` 但未拆段的保持不通过 + `stacked_chart` + 置信度封顶 0.5；无堆叠则「不适用」。Web 证据芯片新增 `segment_sum` =「各段合计」，`sum_mismatch` 采信 `geometry`。
+- **新增 4 条单测**（融合 1、核验 2、Web 芯片 1；几何层堆叠用例扩断言），合计 26 文件 174 条。
+
+### Verified
+
+- 无头 Chromium 上传堆叠柱 SVG（3 根各两段，A 50 / B 40 / C 55）：概览「最高是 C，55；最低是 B，40」、整体置信度 95% · 未发现冲突；核验明细「通过 · 堆叠总和：拆出 3 根堆叠柱，3 根各段之和与整柱比对，0 处冲突（阈值 5%）」，逐点 50 / 40 / 55。
+- 门禁 `format:check` / `lint` / `typecheck` / `test`（26 文件 174 条）/ `build` 与 `pnpm e2e` 全通过；ChartArena 未重跑。
+
+### Known limitations
+
+- 分段求和依赖标定刻度与段边界；未标定时分段为 `null`，规则只报「拆出 N 根但缺刻度无法核验」。
+- 仅垂直堆叠柱；横向堆叠条与跨基线的正负段不拆段。
+- 双轴右轴刻度解析、外部集核验 `pass` 口径与 S1 OCR 召回仍未处理。
+
 ### 1.0.0 核验层第十轮：对数（等比）刻度模型重建（2026-12-30，版本仍固定 `1.0.0`）
 
 ### Added
@@ -13,7 +33,7 @@
 
 ### Verified
 
-- 门禁：`format:check` / `lint` / `typecheck` / `test`（26 文件 170 条）/ `build` 通过；未动几何层，ChartArena 未重跑。
+- 门禁：`format:check` / `lint` / `typecheck` / `test`（26 文件 174 条）/ `build` 通过；未动几何层，ChartArena 未重跑。
 
 ### Known limitations
 

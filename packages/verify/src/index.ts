@@ -237,15 +237,17 @@ export function verify(ir: ChartIR): VerificationReport {
   }
   pushCheck("data_label_agree", softFail === 0, `容差 2%；${softFail} 处标签轻微不一致`);
 
-  // 4. stacked_sum：检测到堆叠柱 → 明确不通过（只读底段，无法核验堆叠总和）；否则规则不适用
+  // 4. stacked_sum：堆叠柱拆出了各段 → 各段之和 vs 整柱高度（阈值 5%）；
+  // 标了 stacked 但没拆出段（缺刻度/几何未给段）→ 保持不通过；否则不适用
   const unsupported = new Set(ir.unsupported ?? []);
   const hasStacked = !isPie && unsupported.has("stacked");
   const hasDualAxis = !isPie && unsupported.has("dual-axis");
+  const segmentedPoints = isPie ? [] : points.filter((p) => (p.segments?.length ?? 0) >= 2);
   if (hasStacked) {
     pushCheck(
       "stacked_sum",
       false,
-      "检测到堆叠柱：本版本不拆分各段，只按整柱/底段读值，不做堆叠总和核验",
+      "检测到堆叠柱：没能拆出各段，只按整柱/底段读值，不做堆叠总和核验",
     );
     conflicts.push({
       target: { seriesId },
@@ -254,8 +256,39 @@ export function verify(ir: ChartIR): VerificationReport {
       messageToUser: "这张图看起来是堆叠柱状图，我只能读出整根柱子的高度，各段分别是多少读不出来。",
       resolution: "不拆分各段、不核验堆叠总和；整体置信度上限 0.5",
     });
+  } else if (segmentedPoints.length > 0) {
+    let sumFail = 0;
+    let compared = 0;
+    for (const p of segmentedPoints) {
+      const total = p.value;
+      const vals = (p.segments ?? []).map((seg) => seg.value);
+      if (total === null || vals.length === 0 || vals.some((v) => v === null)) continue;
+      compared += 1;
+      const sum = vals.reduce<number>((acc, v) => acc + (v ?? 0), 0);
+      const diff = Math.abs(sum - total) / Math.max(Math.abs(total), Math.abs(sum), 1e-6);
+      if (diff > 0.05) {
+        sumFail += 1;
+        conflicts.push({
+          target: { seriesId, pointIndex: p.index },
+          kind: "sum_mismatch",
+          sources: [
+            { path: "segment_sum", value: round(sum) },
+            { path: "geometry", value: round(total) },
+          ],
+          messageToUser: `${pointName(ir, p)}：各段加起来是 ${round(sum)}，整根柱量出来是 ${round(total)}，对不上，可能有一段没读准。`,
+          resolution: "保留整柱读数并标注冲突",
+        });
+      }
+    }
+    pushCheck(
+      "stacked_sum",
+      sumFail === 0,
+      compared === 0
+        ? `拆出 ${segmentedPoints.length} 根堆叠柱，但缺刻度无法核验总和`
+        : `拆出 ${segmentedPoints.length} 根堆叠柱，${compared} 根各段之和与整柱比对，${sumFail} 处冲突（阈值 5%）`,
+    );
   } else {
-    pushCheck("stacked_sum", true, "本版本不解析堆叠图（按单段柱读数），不适用");
+    pushCheck("stacked_sum", true, "非堆叠柱，不适用");
   }
   if (hasDualAxis) {
     conflicts.push({

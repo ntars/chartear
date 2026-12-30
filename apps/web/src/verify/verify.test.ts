@@ -78,3 +78,22 @@ describe("核验面板辅助：三路芯片与摘要", () => {
     expect(summarizeVerification(report)).toBe("这张图有 1 处不确定，建议听核验详情。");
   });
 });
+
+describe("conflictChips 堆叠总和不符", () => {
+  it("各段合计 vs 整柱：芯片标签「各段合计」「几何」，采信整柱读数", () => {
+    const chips = conflictChips({
+      target: { seriesId: "s1", pointIndex: 0 },
+      kind: "sum_mismatch",
+      sources: [
+        { path: "segment_sum", value: 13 },
+        { path: "geometry", value: 20 },
+      ],
+      messageToUser: "",
+      resolution: "",
+    });
+    expect(chips).toEqual([
+      { path: "segment_sum", label: "各段合计", value: "13", adopted: false },
+      { path: "geometry", label: "几何", value: "20", adopted: true },
+    ]);
+  });
+});

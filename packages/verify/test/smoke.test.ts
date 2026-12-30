@@ -137,10 +137,30 @@ describe("@chartear/verify 双轴/堆叠明示与降权", () => {
     const report = verify(ir);
     expect(report.status).toBe("warn");
     expect(report.checks.find((c) => c.id === "stacked_sum")?.passed).toBe(false);
-    expect(report.checks.find((c) => c.id === "stacked_sum")?.detail).toContain("不拆分各段");
+    expect(report.checks.find((c) => c.id === "stacked_sum")?.detail).toContain("没能拆出各段");
     const conflict = report.conflicts.find((c) => c.kind === "stacked_chart");
     expect(conflict).toBeDefined();
     expect(conflict?.messageToUser).toContain("堆叠柱状图");
     expect(report.overallConfidence).toBeLessThanOrEqual(0.5);
+  });
+
+  it("堆叠柱拆出各段：段和与整柱一致 → stacked_sum 通过、无 stacked_chart", () => {
+    const ir = makeIr();
+    ir.series[0]!.points[0]!.segments = [{ value: 8 }, { value: 12 }];
+    const report = verify(ir);
+    expect(report.status).toBe("pass");
+    expect(report.checks.find((c) => c.id === "stacked_sum")?.passed).toBe(true);
+    expect(report.conflicts.some((c) => c.kind === "stacked_chart")).toBe(false);
+  });
+
+  it("堆叠柱段和与整柱不符 → fail + sum_mismatch（指向该点）", () => {
+    const ir = makeIr();
+    ir.series[0]!.points[0]!.segments = [{ value: 8 }, { value: 5 }];
+    const report = verify(ir);
+    expect(report.status).toBe("fail");
+    const conflict = report.conflicts.find((c) => c.kind === "sum_mismatch");
+    expect(conflict?.target.pointIndex).toBe(0);
+    expect(conflict?.sources.map((s) => s.path)).toEqual(["segment_sum", "geometry"]);
+    expect(report.checks.find((c) => c.id === "stacked_sum")?.passed).toBe(false);
   });
 });

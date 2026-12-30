@@ -203,7 +203,7 @@
 | OCR | tesseract.js `^7.0.0`（本地资源，`eng 4.0.0_fast` + `chi_sim 4.0.0_fast`；`CHARTEAR_CHI_SIM_MODEL=best` 可切回 `4.0.0_best`） | 按 `apps/web/package.json` | 浏览器内 OCR |
 | VLM（可选） | `@huggingface/transformers@3.8.1`（CDN 运行时加载）+ `SmolVLM-500M-Instruct` q4 | 不随包分发 | Tier 1 懒加载增强 |
 | 评测与 E2E 驱动 | playwright-core | `^1.66.1`（devDependency） | `pnpm bench:real`、`pnpm bench:degraded` 与 `pnpm e2e` / `pnpm e2e:offline` 的无头 Chromium |
-| 测试 | Vitest | `^5.1.2` | 单元测试（26 文件 170 条测试） |
+| 测试 | Vitest | `^5.1.2` | 单元测试（26 文件 174 条测试） |
 | 静态检查 | ESLint `^10.17.0`、typescript-eslint `^8.77.0`、Prettier `^3.10.3` | 按根 `package.json` | lint 与格式 |
 | 脚本执行 | tsx | `^4.23.16` | 运行 `scripts/*.ts` |
 | 内核打包 | npm `pack`（随 Node 22）+ `tsc` | 本机 | `pnpm pack:kernel` 产出 `dist-npm/*.tgz` |
@@ -490,7 +490,7 @@ chartear/
 
 | 指标 | 数值 | 对比基线 |
 | --- | --- | --- |
-| 单元测试 | 26 个文件 / 170 条测试全部通过 | 无 |
+| 单元测试 | 26 个文件 / 174 条测试全部通过 | 无 |
 | PWA 首屏资源 | JS 241.67 kB（gzip 82.97 kB）、CSS 6.92 kB（gzip 1.98 kB） | 首屏 JS ≤ 500 kB |
 | 单文件离线包 | `chartear.html` 249.15 kB（gzip 85.33 kB） | 无 |
 | 完整离线包 | `dist-offline/` 11 个文件 10.34 MB；`dist-offline.zip` 10.34 MB（含 OCR 资源与示例图） | 无 |
