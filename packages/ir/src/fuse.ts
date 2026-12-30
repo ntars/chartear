@@ -74,6 +74,8 @@ export interface FuseLineGeo {
   imageHeight: number;
   plotBox: FuseBox | null;
   points: FuseLinePointGeo[];
+  /** 逐列中心线（几何层给出时用于按横轴类目重采样）。 */
+  trace?: FuseLinePointGeo[];
 }
 
 export interface FuseLineInput {
@@ -1032,6 +1034,118 @@ export function fillYearLabels(labels: (string | undefined)[]): void {
 }
 
 /**
+ * 折线数据点按横轴类目重采样：几何层在带圆点/手绘抖动/多系列合并的折线上常给出多于类目数的
+ * 拐点（如 10 个年份读出 20 个点），横轴标签也会被相邻点重复占用。此时取最低点下方同一行、
+ * 等距排列的类目标签（年份/数字优先）中心 x，在几何中心线 trace 上插值取 y，得到与类目
+ * 一一对应的数据点。仅当类目数 2..30、与现有点数相差 >1.5 倍、间距均匀、trace 覆盖 ≥80% 时替换。
+ */
+export function resampleLineByCategoryTicks(input: {
+  points: FuseLinePointGeo[];
+  trace?: FuseLinePointGeo[];
+  ocr: FuseOcrItem[];
+  imageWidth: number;
+  imageHeight: number;
+}): FuseLinePointGeo[] | null {
+  const { points, trace, ocr, imageWidth, imageHeight } = input;
+  if (!trace || trace.length < 8) return null;
+  const sortedTrace = [...trace].sort((a, b) => a.x - b.x);
+  const tMinX = sortedTrace[0]!.x;
+  const tMaxX = sortedTrace[sortedTrace.length - 1]!.x;
+  const bottom = Math.max(...points.map((p) => p.y));
+  const left = Math.min(...points.map((p) => p.x));
+  const right = Math.max(...points.map((p) => p.x));
+  const usable = ocr.filter((item) => item.confidence >= MIN_OCR_CONF);
+  const below = usable.filter((item) => {
+    const cx = item.bbox.x + item.bbox.width / 2;
+    const cy = item.bbox.y + item.bbox.height / 2;
+    if (item.bbox.height > Math.max(34, imageHeight * 0.09)) return false;
+    if (cy <= bottom + Math.max(4, imageHeight * 0.01)) return false;
+    return cx >= left - imageWidth * 0.25 && cx <= right + imageWidth * 0.25;
+  });
+  const rows: { cy: number; items: FuseOcrItem[] }[] = [];
+  for (const item of [...below].sort((a, b) => a.bbox.y - b.bbox.y)) {
+    const cy = item.bbox.y + item.bbox.height / 2;
+    const row = rows.find((r) => Math.abs(r.cy - cy) <= Math.max(7, imageHeight * 0.018));
+    if (row) {
+      row.items.push(item);
+      row.cy = row.items.reduce((s, i) => s + i.bbox.y + i.bbox.height / 2, 0) / row.items.length;
+    } else {
+      rows.push({ cy, items: [item] });
+    }
+  }
+  let best: { cy: number; items: FuseOcrItem[] } | null = null;
+  for (const row of rows) {
+    // 只接受数字类目（年份/序号/刻度值）；非数字行多为 OCR 噪声（如 "on"/"PF"），重采样会丢点
+    const numeric = row.items.filter((i) => /^\d{1,4}$/.test(i.text.trim()));
+    if (numeric.length < 2) continue;
+    if (
+      !best ||
+      numeric.length > best.items.length ||
+      (numeric.length === best.items.length && row.cy > best.cy)
+    ) {
+      best = { cy: row.cy, items: numeric };
+    }
+  }
+  if (!best) return null;
+  const sorted = [...best.items].sort(
+    (a, b) => a.bbox.x + a.bbox.width / 2 - (b.bbox.x + b.bbox.width / 2),
+  );
+  const ticks: number[] = [];
+  const tickValues: number[] = [];
+  for (const item of sorted) {
+    const cx = item.bbox.x + item.bbox.width / 2;
+    const last = ticks[ticks.length - 1];
+    if (last === undefined || cx - last > Math.max(8, imageWidth * 0.012)) {
+      ticks.push(cx);
+      tickValues.push(Number(item.text.trim()));
+    }
+  }
+  const n = ticks.length;
+  if (n < 2 || n > 30) return null;
+  if (!(n * 1.5 < points.length || points.length * 1.5 < n)) return null;
+  // 刻度可能被 OCR 稀疏抽样（如 0..10 只读出 0/2/4/6/8/10）：点数远超类目数时不替换
+  if (points.length > n * 2.5) return null;
+  // 类目值应随 x 单调（年份被 OCR 误读成 1982/1981/1996/1988 时不重采样）
+  const dir = Math.sign(tickValues[n - 1]! - tickValues[0]!);
+  if (dir === 0) return null;
+  let violations = 0;
+  for (let i = 1; i < n; i += 1) {
+    if (Math.sign(tickValues[i]! - tickValues[i - 1]!) !== dir) violations += 1;
+  }
+  if (violations > Math.floor((n - 1) * 0.25)) return null;
+  const gaps: number[] = [];
+  for (let i = 1; i < n; i += 1) gaps.push(ticks[i]! - ticks[i - 1]!);
+  const sortedGaps = [...gaps].sort((a, b) => a - b);
+  const med = sortedGaps[Math.floor(sortedGaps.length / 2)]!;
+  if (med < 6) return null;
+  if (gaps.some((g) => g < med * 0.45 || g > med * 1.9)) return null;
+  const inside = ticks.filter((x) => x >= tMinX - 2 && x <= tMaxX + 2).length;
+  if (inside < Math.ceil(n * 0.8)) return null;
+  const sampleY = (x: number): number | null => {
+    if (x < tMinX || x > tMaxX) return null;
+    let lo = 0;
+    let hi = sortedTrace.length - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (sortedTrace[mid]!.x <= x) lo = mid;
+      else hi = mid;
+    }
+    const a = sortedTrace[lo]!;
+    const b = sortedTrace[hi]!;
+    if (b.x === a.x) return a.y;
+    const t = (x - a.x) / (b.x - a.x);
+    return a.y + (b.y - a.y) * t;
+  };
+  const out: FuseLinePointGeo[] = [];
+  for (const x of ticks) {
+    const y = sampleY(x);
+    if (y === null) continue;
+    out.push({ x, y });
+  }
+  return out.length >= 2 ? out : null;
+}
+
+/**
  * A+B 融合（手册 §13.4）→ 折线图 Chart-IR。
  * 容差：图上标签与几何 ≤2% 记 fused；2%–8% 记 label_soft；>8% 记 label_mismatch（置信度减半）。
  */
@@ -1039,9 +1153,18 @@ export function fuseLineChart(input: FuseLineInput): ChartIR {
   const { geo, ocr } = input;
   const { imageWidth, imageHeight } = geo;
   if (imageWidth <= 0 || imageHeight <= 0) throw new Error("fuseLineChart: 图像尺寸无效");
-  const rawPoints = [...geo.points].sort((a, b) => a.x - b.x);
+  let rawPoints = [...geo.points].sort((a, b) => a.x - b.x);
   if (rawPoints.length < 2) throw new Error("fuseLineChart: 至少需要 2 个数据点");
   const usable = ocr.filter((item) => item.confidence >= MIN_OCR_CONF);
+  // 几何点数与横轴类目数明显不符时（如 10 个年份读出 20 个拐点），按类目位置在 trace 上重采样
+  const resampled = resampleLineByCategoryTicks({
+    points: rawPoints,
+    ...(geo.trace ? { trace: geo.trace } : {}),
+    ocr,
+    imageWidth,
+    imageHeight,
+  });
+  if (resampled) rawPoints = resampled;
 
   const top = Math.min(...rawPoints.map((p) => p.y));
   const bottom = Math.max(...rawPoints.map((p) => p.y));

@@ -725,3 +725,58 @@ describe("extract-geo 评测回归（ChartArena 第七轮：手绘斜线填充�
     });
   });
 });
+
+describe("extract-geo 评测回归（ChartArena 第十四轮：多系列折线合并域与图框排除）", () => {
+  it("深色图框（像素全在包围盒四边）被排除，折线取自框内轨迹", () => {
+    const w = 420;
+    const h = 320;
+    const data = blank(w, h);
+    const ink: [number, number, number] = [50, 55, 70];
+    // 2px 粗的空心矩形框：单连通域、低填充、perCol≈10，但像素全落在四边
+    for (let x = 40; x <= 380; x += 1) {
+      for (let t = 0; t < 2; t += 1) {
+        setPx(data, w, x, 40 + t, ink);
+        setPx(data, w, x, 279 - t, ink);
+      }
+    }
+    for (let y = 40; y <= 280; y += 1) {
+      for (let t = 0; t < 2; t += 1) {
+        setPx(data, w, 40 + t, y, ink);
+        setPx(data, w, 379 - t, y, ink);
+      }
+    }
+    const pts = [
+      { x: 80, y: 220 },
+      { x: 150, y: 130 },
+      { x: 220, y: 180 },
+      { x: 290, y: 110 },
+      { x: 340, y: 150 },
+    ];
+    for (let i = 1; i < pts.length; i += 1) drawLine(data, w, pts[i - 1]!, pts[i]!, 2.5, ink);
+    const geo = analyzePixels(data, w, h);
+    expect(geo.chartType).toBe("line");
+    expect(geo.points.length).toBeGreaterThanOrEqual(4);
+    // 取到的是框内折线而不是矩形四角
+    for (const p of geo.points) {
+      expect(p.x).toBeGreaterThan(60);
+      expect(p.x).toBeLessThan(360);
+      expect(p.y).toBeGreaterThan(80);
+      expect(p.y).toBeLessThan(240);
+    }
+  });
+
+  it("彩色多系列交叉合并域（跨大半图宽、每列多段、perCol≈20）放宽每列像素上限后仍判为折线", () => {
+    const w = 600;
+    const h = 300;
+    const data = blank(w, h);
+    const red: [number, number, number] = [220, 38, 38];
+    const blue: [number, number, number] = [37, 99, 235];
+    // 两条 10px 粗的交叉直线在中心相交，饱和掩膜里连成一个域：每列 2 段、约 20 px
+    drawLine(data, w, { x: 50, y: 60 }, { x: 550, y: 240 }, 10, red);
+    drawLine(data, w, { x: 50, y: 240 }, { x: 550, y: 60 }, 10, blue);
+    const geo = analyzePixels(data, w, h);
+    expect(geo.chartType).toBe("line");
+    expect(geo.points.length).toBeGreaterThanOrEqual(2);
+    expect(geo.trace?.length ?? 0).toBeGreaterThan(100);
+  });
+});

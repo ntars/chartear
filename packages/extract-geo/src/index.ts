@@ -63,6 +63,8 @@ export interface GeoResult {
   stacked?: boolean;
   /** 柱状图：横向条形图（条从左侧基线向右或从右侧基线向左伸出）。 */
   horizontal?: boolean;
+  /** 折线图：逐列中心线（x 递增，已向两侧续接），供融合层按横轴类目位置重采样。 */
+  trace?: GeoPoint[];
 }
 
 interface Component {
@@ -508,7 +510,7 @@ function pickLinePoints(
   data: Uint8ClampedArray | Uint8Array,
   minSeedWidth?: number,
   minAspectRatio?: number,
-): GeoPoint[] | null {
+): { points: GeoPoint[]; trace: GeoPoint[] } | null {
   const minW = minSeedWidth ?? Math.max(36, width * 0.08);
   const minAspect = minAspectRatio ?? 1.2;
   let best: { comp: Component; score: number } | null = null;
@@ -520,9 +522,39 @@ function pickLinePoints(
     if (cw < minW || cw < ch * minAspect) continue;
     const fill = comp.area / (cw * ch);
     if (fill > 0.35) continue;
+    // 多系列折线交叉相连时合并域的每列像素数可到 40（单条线约 3–10）；实心块已由 fill 排除。
+    // 放宽只对「跨大半图宽、每列多段」的合并域生效（多系列交叉）；手绘图局部墨迹团块会误选
     const perColumn = comp.area / cw;
-    if (perColumn > Math.max(18, height * 0.06)) continue;
+    const baseLimit = Math.max(18, height * 0.06);
+    if (perColumn > baseLimit) {
+      if (perColumn > Math.max(36, height * 0.1)) continue;
+      if (cw < width * 0.6) continue;
+      const runsPerCol: number[] = [];
+      for (let x = comp.x0; x <= comp.x1; x += 1) {
+        let runs = 0;
+        let prev = false;
+        for (let y = comp.y0; y <= comp.y1; y += 1) {
+          const cur = labels[y * width + x] === comp.id;
+          if (cur && !prev) runs += 1;
+          prev = cur;
+        }
+        runsPerCol.push(runs);
+      }
+      runsPerCol.sort((a, b) => a - b);
+      if ((runsPerCol[runsPerCol.length >> 1] ?? 0) < 2) continue;
+    }
     if (comp.x0 <= 1 || comp.x1 >= width - 2) continue;
+    // 图框/坐标轴外框：像素几乎全落在包围盒四边（折线轨迹在盒内，不沿四边分布）
+    let borderPix = 0;
+    for (let x = comp.x0; x <= comp.x1; x += 1) {
+      for (let y = comp.y0; y <= comp.y1; y += 1) {
+        if (labels[y * width + x] !== comp.id) continue;
+        if (x <= comp.x0 + 1 || x >= comp.x1 - 1 || y <= comp.y0 + 1 || y >= comp.y1 - 1) {
+          borderPix += 1;
+        }
+      }
+    }
+    if (borderPix > comp.area * 0.7) continue;
     const score = cw * (1 - fill);
     if (!best || score > best.score) best = { comp, score };
   }
@@ -822,11 +854,17 @@ function pickLinePoints(
       pts.push(...filled);
     }
     if (pts.length >= 2 && pts.length <= 30) {
-      return pts.map((p) => ({ x: Math.round(p.x), y: Math.round(p.y) }));
+      return {
+        points: pts.map((p) => ({ x: Math.round(p.x), y: Math.round(p.y) })),
+        trace: adjusted,
+      };
     }
   }
 
-  return filtered.map((p) => ({ x: Math.round(p.x), y: Math.round(p.y) }));
+  return {
+    points: filtered.map((p) => ({ x: Math.round(p.x), y: Math.round(p.y) })),
+    trace: adjusted,
+  };
 }
 
 function compMeanColor(
@@ -2187,24 +2225,31 @@ export function analyzePixels(
   }
 
   // 3) 折线图
-  let linePoints = pickLinePoints(satLabeled.comps, satLabeled.labels, width, height, data);
-  if (!linePoints) {
+  type LinePick = { points: GeoPoint[]; trace: GeoPoint[] };
+  let linePick: LinePick | null = pickLinePoints(
+    satLabeled.comps,
+    satLabeled.labels,
+    width,
+    height,
+    data,
+  );
+  if (!linePick) {
     const darkLabeled = labelComponents(darkMask, width, height);
-    linePoints = pickLinePoints(darkLabeled.comps, darkLabeled.labels, width, height, data);
+    linePick = pickLinePoints(darkLabeled.comps, darkLabeled.labels, width, height, data);
   }
-  if (!linePoints) {
+  if (!linePick) {
     // 深色折线图常带同色网格/坐标轴：抹掉长横竖线段后再找折线，缺口由颜色续接跨回
     const cleaned = stripGridLines(darkMask, width, height);
     const cleanedLabeled = labelComponents(cleaned, width, height);
-    linePoints = pickLinePoints(cleanedLabeled.comps, cleanedLabeled.labels, width, height, data);
+    linePick = pickLinePoints(cleanedLabeled.comps, cleanedLabeled.labels, width, height, data);
   }
-  if (!linePoints) {
+  if (!linePick) {
     // 真实照片/手绘网格线被抗锯齿、断笔打断成虚线：局部自适应墨迹掩膜 + 投影法抹网格，
     // 网格把折线切成短段，种子门槛相应放宽，缺口由颜色续接跨回
     const ink = localInkMask(data, width, height);
     const cleaned = stripGridByProjection(ink, width, height);
     const cleanedLabeled = labelComponents(cleaned, width, height);
-    linePoints = pickLinePoints(
+    linePick = pickLinePoints(
       cleanedLabeled.comps,
       cleanedLabeled.labels,
       width,
@@ -2213,12 +2258,12 @@ export function analyzePixels(
       Math.max(14, Math.round(width * 0.05)),
     );
   }
-  if (!linePoints) {
+  if (!linePick) {
     // 印刷/扫描折线图：网格线比折线浅，强墨迹掩膜把浅网格排除；陡峭折线片段宽高比小，
     // 种子放宽长宽比（≥0.5），选中后仍按颜色向两侧续接成整条折线
     const strong = strongInkMask(data, width, height);
     const strongLabeled = labelComponents(strong, width, height);
-    linePoints = pickLinePoints(
+    linePick = pickLinePoints(
       strongLabeled.comps,
       strongLabeled.labels,
       width,
@@ -2228,7 +2273,8 @@ export function analyzePixels(
       0.5,
     );
   }
-  if (linePoints && linePoints.length >= 2) {
+  if (linePick && linePick.points.length >= 2) {
+    const linePoints = linePick.points;
     const xs = linePoints.map((p) => p.x);
     const ys = linePoints.map((p) => p.y);
     const plotX0 = Math.min(...xs);
@@ -2244,6 +2290,7 @@ export function analyzePixels(
       points: linePoints,
       slices: [],
       axisPixels: [],
+      trace: linePick.trace,
     };
   }
 

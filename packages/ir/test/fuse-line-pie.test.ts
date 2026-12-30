@@ -5,6 +5,7 @@ import {
   fuseLineChart,
   fusePieChart,
   parsePercentLabel,
+  resampleLineByCategoryTicks,
   yearsFromTitle,
   type FuseOcrItem,
   type FusePieGeo,
@@ -401,5 +402,88 @@ describe("@chartear/ir 标定可信度与折线刻度放宽回退", () => {
     expect(values[0]).toBeCloseTo(45, 0);
     expect(values[1]).toBeCloseTo(65, 0);
     expect(values[2]).toBeCloseTo(55, 0);
+  });
+});
+
+describe("@chartear/ir resampleLineByCategoryTicks", () => {
+  const trace: { x: number; y: number }[] = [];
+  for (let x = 100; x <= 370; x += 1) trace.push({ x, y: 250 - 0.25 * (x - 100) });
+  const ticks = (texts: string[], values: (number | null)[], y = 350) =>
+    texts.map((t, i) => item(t, values[i] ?? null, 100 + i * 30, y, 20, 14));
+  const zigzag = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({
+      x: 100 + (270 * i) / (n - 1),
+      y: i % 2 === 0 ? 150 : 200,
+    }));
+  const years = ["2001", "2002", "2003", "2004", "2005", "2006", "2007", "2008", "2009", "2010"];
+
+  it("几何过切分 + 等距数字类目 → 按类目 x 在 trace 上插值取 y", () => {
+    const out = resampleLineByCategoryTicks({
+      points: zigzag(20),
+      trace,
+      ocr: ticks(years, years.map(Number)),
+      imageWidth: 500,
+      imageHeight: 400,
+    });
+    expect(out).not.toBeNull();
+    expect(out!.map((p) => p.x)).toEqual([100, 130, 160, 190, 220, 250, 280, 310, 340, 370]);
+    expect(out![0]!.y).toBeCloseTo(250, 0);
+    expect(out![9]!.y).toBeCloseTo(182.5, 0);
+  });
+
+  it("刻度被 OCR 稀疏抽样（6 个偶数刻度 vs 21 个几何点）→ 不重采样", () => {
+    const out = resampleLineByCategoryTicks({
+      points: zigzag(21),
+      trace,
+      ocr: ticks(["0", "2", "4", "6", "8", "10"], [0, 2, 4, 6, 8, 10]),
+      imageWidth: 500,
+      imageHeight: 400,
+    });
+    expect(out).toBeNull();
+  });
+
+  it("类目值非单调（年份被误读成 1982/1981/1996/1988）→ 不重采样", () => {
+    const vals = [1980, 1982, 1981, 1996, 1988];
+    const out = resampleLineByCategoryTicks({
+      points: zigzag(8),
+      trace,
+      ocr: ticks(vals.map(String), vals),
+      imageWidth: 500,
+      imageHeight: 400,
+    });
+    expect(out).toBeNull();
+  });
+
+  it("非数字类目行（OCR 噪声如 on/PF）→ 不重采样", () => {
+    const texts = ["on", "PF", "on", "PF", "on", "PF", "on", "PF", "on", "PF"];
+    const out = resampleLineByCategoryTicks({
+      points: zigzag(20),
+      trace,
+      ocr: ticks(
+        texts,
+        texts.map(() => null),
+      ),
+      imageWidth: 500,
+      imageHeight: 400,
+    });
+    expect(out).toBeNull();
+  });
+
+  it("点数与类目数接近（相差 ≤1.5 倍）或缺少 trace → 不重采样", () => {
+    const same = resampleLineByCategoryTicks({
+      points: zigzag(10),
+      trace,
+      ocr: ticks(years, years.map(Number)),
+      imageWidth: 500,
+      imageHeight: 400,
+    });
+    expect(same).toBeNull();
+    const noTrace = resampleLineByCategoryTicks({
+      points: zigzag(20),
+      ocr: ticks(years, years.map(Number)),
+      imageWidth: 500,
+      imageHeight: 400,
+    });
+    expect(noTrace).toBeNull();
   });
 });

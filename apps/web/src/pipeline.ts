@@ -177,6 +177,7 @@ async function analyzeBitmap(bitmap: ImageBitmap, options: AnalyzeOptions): Prom
           imageHeight: geo.imageHeight,
           plotBox: geo.plotBox,
           points: geo.points,
+          ...(geo.trace ? { trace: geo.trace } : {}),
         },
         ocr: observed,
       });
