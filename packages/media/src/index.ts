@@ -68,6 +68,8 @@ export interface Explorer {
   destroy(): void;
   /** 键盘或外部直接定位到某个点。 */
   focusPoint(index: number): void;
+  /** 外部直接定位并钉住某个点（核验面板「在图上定位」用）：等同手指点中后钉住。 */
+  pinPoint(index: number): void;
 }
 
 /** 图上高亮配色：冲突红、当前指向蓝、已钉住绿，白边做衬底保证深/浅底图都看得见。 */
@@ -602,6 +604,20 @@ export function createExplorer(
     paint();
   }
 
+  function pinPoint(index: number): void {
+    if (index < 0 || index >= points.length) return;
+    audio.resume?.();
+    hover = index;
+    pinned = index;
+    const p = points[index]!;
+    if (p.value !== null) audio.setPitch(pitchForValue(p.value));
+    audio.setPan(panFor(p.pixel.x, index));
+    callbacks?.onPin?.({ seriesIndex: 0, pointIndex: index });
+    announce(index);
+    speak(index, true);
+    paint();
+  }
+
   canvas.addEventListener("pointerdown", onPointerDown);
   canvas.addEventListener("pointermove", onPointerMove);
   canvas.addEventListener("pointerup", onPointerUp);
@@ -611,6 +627,7 @@ export function createExplorer(
 
   return {
     focusPoint,
+    pinPoint,
     destroy() {
       clearDwell();
       canvas.removeEventListener("pointerdown", onPointerDown);

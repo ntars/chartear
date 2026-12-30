@@ -178,6 +178,28 @@ describe("createExplorer 折线/饼图与音高范围", () => {
     explorer.destroy();
   });
 
+  it("pinPoint：外部定位并钉住（核验面板「在图上定位」联动），越界忽略", () => {
+    const { canvas } = fakeCanvas();
+    const { audio } = fakeAudio();
+    const spoken: string[] = [];
+    const pinned: (number | null)[] = [];
+    const explorer = createExplorer(canvas, lineIr(), {
+      audio,
+      describePoint: (_s, i) => `point-${i}`,
+      callbacks: {
+        onSpeak: (t) => spoken.push(t),
+        onPin: (info) => pinned.push(info ? info.pointIndex : null),
+      },
+    });
+    explorer.pinPoint(1);
+    expect(pinned).toEqual([1]);
+    expect(spoken.at(-1)).toBe("point-1");
+    explorer.pinPoint(3);
+    explorer.pinPoint(-1);
+    expect(pinned).toEqual([1]);
+    explorer.destroy();
+  });
+
   it("可调音高范围（低音 48–96）", () => {
     const { canvas, fire } = fakeCanvas();
     const { audio, events } = fakeAudio();

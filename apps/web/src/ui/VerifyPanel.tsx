@@ -4,8 +4,18 @@ import { conflictChips, summarizeVerification } from "../verify";
 interface VerifyPanelProps {
   ir: ChartIR;
   onSpeak: (text: string) => void;
+  /** 带点位索引的冲突：跳到探索画布定位并钉住该点（手册 §14.3 联动）。 */
+  onLocatePoint?: (pointIndex: number) => void;
   onExportJson: () => void;
   onExportHtml: () => void;
+}
+
+function pointLabel(ir: ChartIR, index: number): string {
+  const p = ir.series[0]?.points[index];
+  if (p?.label) return p.label;
+  if (ir.chartType === "pie") return `第 ${index + 1} 块`;
+  if (ir.chartType === "line") return `第 ${index + 1} 个点`;
+  return `第 ${index + 1} 根`;
 }
 
 const SOURCE_LABEL: Record<string, string> = {
@@ -46,7 +56,13 @@ function statusLabel(status: VerificationReport["status"]): string {
   return status === "pass" ? "通过" : status === "warn" ? "有不确定" : "有冲突";
 }
 
-export function VerifyPanel({ ir, onSpeak, onExportJson, onExportHtml }: VerifyPanelProps) {
+export function VerifyPanel({
+  ir,
+  onSpeak,
+  onLocatePoint,
+  onExportJson,
+  onExportHtml,
+}: VerifyPanelProps) {
   const report = ir.verification;
   const points = ir.series[0]?.points ?? [];
   const countWord = ir.chartType === "pie" ? "块" : ir.chartType === "line" ? "个点" : "根";
@@ -93,6 +109,19 @@ export function VerifyPanel({ ir, onSpeak, onExportJson, onExportHtml }: VerifyP
                   ))}
                 </span>
               )}
+              {onLocatePoint &&
+                typeof c.target.pointIndex === "number" &&
+                c.target.pointIndex >= 0 &&
+                c.target.pointIndex < points.length && (
+                  <button
+                    type="button"
+                    class="link-btn locate-btn"
+                    onClick={() => onLocatePoint(c.target.pointIndex as number)}
+                    aria-label={`在图上定位并钉住${pointLabel(ir, c.target.pointIndex)}`}
+                  >
+                    在图上定位
+                  </button>
+                )}
             </li>
           ))}
         </ul>

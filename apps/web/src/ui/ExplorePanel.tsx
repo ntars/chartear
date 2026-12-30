@@ -16,6 +16,8 @@ interface ExplorePanelProps {
   transcript: string;
   hoverIndex: number | null;
   pinnedIndex: number | null;
+  /** 核验面板「在图上定位」：序号变化即定位并钉住该点（同一序号重复点击也会重触发）。 */
+  locate?: { index: number; seq: number } | null;
   onSpeak: (text: string) => void;
   onStopSpeaking: () => void;
   onReplayOverview: () => void;
@@ -81,6 +83,16 @@ export function ExplorePanel(props: ExplorePanelProps) {
     };
   }, [chart, ir, settings.dwellMs, settings.pitchMinMidi, settings.pitchMaxMidi, audio]);
 
+  // 核验面板点「在图上定位」：把探索画布钉到该点并朗读（切页签由 app.tsx 负责）
+  useEffect(() => {
+    const target = props.locate;
+    if (!target) return;
+    const explorer = explorerRef.current;
+    if (!explorer) return;
+    explorer.pinPoint(target.index);
+    document.getElementById("explore-canvas")?.focus();
+  }, [props.locate]);
+
   const hint =
     type === "pie"
       ? `在扇形上滑动手指或鼠标：音高随占比变化，声像随扇形位置变化；停住 ${settings.dwellMs} 毫秒读出这一块；轻点钉住。键盘：方向键选块、空格朗读。`
@@ -106,6 +118,7 @@ export function ExplorePanel(props: ExplorePanelProps) {
       <div class="canvas-wrap">
         <canvas
           ref={canvasRef}
+          id="explore-canvas"
           class="chart-canvas"
           tabIndex={0}
           role="application"

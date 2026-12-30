@@ -79,6 +79,8 @@ export function App() {
   const [liveText, setLiveText] = useState("");
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   const [pinnedIndex, setPinnedIndex] = useState<number | null>(null);
+  const [locate, setLocate] = useState<{ index: number; seq: number } | null>(null);
+  const locateSeqRef = useRef(0);
   const [mode, setMode] = useState<ReadingMode>("overview");
   const [settings, setSettings] = useState<Settings>(() => loadSettings());
   const [tier] = useState<"tier0" | "tier1">(() => detectTier());
@@ -257,6 +259,7 @@ export function App() {
       setProgress("");
       setChart(null);
       setPinnedIndex(null);
+      setLocate(null);
       setHoverIndex(null);
       setMode("overview");
       setTranscript("正在看这张图…");
@@ -372,6 +375,14 @@ export function App() {
     [speak],
   );
 
+  const handleLocatePoint = useCallback((index: number) => {
+    locateSeqRef.current += 1;
+    setPinnedIndex(index);
+    setHoverIndex(index);
+    setMode("explore");
+    setLocate({ index, seq: locateSeqRef.current });
+  }, []);
+
   const cycleMode = useCallback(
     (delta: number) => {
       const index = MODES.findIndex((m) => m.id === mode);
@@ -419,6 +430,7 @@ export function App() {
       setStatus("ready");
       setMode("overview");
       setPinnedIndex(null);
+      setLocate(null);
       setHoverIndex(null);
       speak(overview(record.ir));
     },
@@ -667,6 +679,7 @@ export function App() {
               transcript={transcript}
               hoverIndex={hoverIndex}
               pinnedIndex={pinnedIndex}
+              locate={locate}
               onSpeak={speak}
               onStopSpeaking={stopSpeaking}
               onReplayOverview={handleReplayOverview}
@@ -691,6 +704,7 @@ export function App() {
             <VerifyPanel
               ir={chart.ir}
               onSpeak={speak}
+              onLocatePoint={handleLocatePoint}
               onExportJson={handleExportJson}
               onExportHtml={handleExportHtml}
             />

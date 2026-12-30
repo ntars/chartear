@@ -4,6 +4,25 @@
 
 ## [Unreleased]
 
+### 1.0.0 体验层第九轮：核验冲突点选 → 探索画布定位联动（2026-12-30，版本仍固定 `1.0.0`）
+
+### Added
+
+- **核验 → 探索定位联动**：`packages/media` 的 `Explorer` 接口新增 `pinPoint(index)`——外部直接定位并钉住某点（等同手指点中后钉住：音高/声像、`onPin` 回调、`announce`、朗读、重绘绿圈；越界忽略）。`VerifyPanel` 中带 `target.pointIndex` 且在点位范围内的冲突条目后新增「在图上定位」按钮（`aria-label="在图上定位并钉住{标签或第 N 根/点/块}"`），点击后由 `app.tsx` 的 `handleLocatePoint` 设置 `pinnedIndex`/`hoverIndex`、切到探索页签并递增 `locate.seq`；`ExplorePanel` 监听 `locate` 调 `pinPoint` 并把焦点移到 `#explore-canvas`（画布新增 `id`），按钮与样式 `.locate-btn`。
+- **新增 1 条单测**：`packages/media/test/explorer-types.test.ts` 增 `pinPoint` 用例（钉住回调、播报、越界/负值忽略）。
+- 文档同步：`docs/handbook.md`（v0.22：版本表、§1.2、§13.1、§17 计数、附录 D）、`CHANGELOG.md`、`README.md`、`README.en.md`、`PROJECT.md`（§4 测试计数、§6.2 该行改已完成）、`docs/one-pager.md`、`docs/weekly/2026-12-28.md`。
+
+### Verified
+
+- 无头 Chromium + 构建产物上传冲突图（2022 柱标签 50、柱高 32）：核验面板 1 枚「在图上定位」按钮（`aria-label`「在图上定位并钉住2022」）；点击后活动页签变为「探索」，状态行「已钉住第 3 根（2022），再点一次取消（该点核验有冲突，图上红圈标出）」，播报「第 3 根，2022：32。只作参考，建议换一张更清晰的图，按坐标轴量出来的。」，焦点在 `explore-canvas`，截图见外红 / 中绿 / 内蓝三圈同心。
+- `pnpm e2e` 通过；门禁 `format:check` / `lint` / `typecheck` / `test`（26 文件 167 条）/ `build` 通过。ChartArena 未重跑（未动几何层）。
+
+### Known limitations
+
+- 定位按钮只出现在带点位索引的冲突上；系列级冲突（缺刻度、双轴、堆叠、饼图合计）没有单点可定位，仍只有朗读与芯片。
+- 红圈/绿圈/蓝圈与图例只对低视力用户可见；读屏用户靠按钮的 `aria-label`、状态行文字与播报确认定位结果。
+- 外部集核验 `pass` 口径偏宽松与 S1 OCR 标签/数值召回（15.1%）未在本轮处理。
+
 ### 1.0.0 体验层第八轮：探索画布冲突点高亮与三路证据芯片（2026-12-30，版本仍固定 `1.0.0`）
 
 ### Added
