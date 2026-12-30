@@ -120,7 +120,9 @@ function pickBars(
   comps: Component[],
   width: number,
   height: number,
+  bottomTol?: number,
 ): { bars: GeoBar[]; stacked: boolean } {
+  const clusterTol = bottomTol ?? 5;
   // 先按实心（填充率 ≥0.72）找；找不到再放宽到彩铅/斜线填充手绘柱（填充率常 0.55–0.7），
   // 放宽轮额外要求同簇柱宽一致且互不重叠，避免把大号文字/装饰碎块当柱。
   for (const minFill of [0.72, 0.55]) {
@@ -142,7 +144,7 @@ function pickBars(
       const last = clusters[clusters.length - 1];
       if (last) {
         const mean = last.reduce((s, m) => s + m.y1, 0) / last.length;
-        if (Math.abs(c.y1 - mean) <= 5) {
+        if (Math.abs(c.y1 - mean) <= clusterTol) {
           last.push(c);
           continue;
         }
@@ -201,6 +203,67 @@ function pickBars(
     };
   }
   return { bars: [], stacked: false };
+}
+
+/**
+ * 深色背景亮柱：海报/信息图风格（深蓝底亮色渐变柱）里柱是比背景亮的实心块，
+ * 而亮柱底部常随渐变淡出、底边高度参差不齐。整图偏暗（亮度中位数 < 110）时，
+ * 用亮度 Otsu 阈值取亮区连通域，底边聚类容差按图高放宽（9%），再复用 pickBars 校验。
+ */
+function pickBrightBars(
+  data: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+): GeoBar[] {
+  const total = width * height;
+  const lum = new Uint8Array(total);
+  const hist = new Float64Array(256);
+  let valid = 0;
+  for (let i = 0; i < total; i += 1) {
+    const o = i * 4;
+    if (data[o + 3]! < 16) continue;
+    const l = Math.round(0.299 * data[o]! + 0.587 * data[o + 1]! + 0.114 * data[o + 2]!);
+    lum[i] = l;
+    hist[l]! += 1;
+    valid += 1;
+  }
+  if (valid === 0) return [];
+  let half = valid / 2;
+  let median = 255;
+  for (let t = 0; t < 256; t += 1) {
+    half -= hist[t]!;
+    if (half <= 0) {
+      median = t;
+      break;
+    }
+  }
+  if (median >= 110) return [];
+  let sumAll = 0;
+  for (let t = 0; t < 256; t += 1) sumAll += t * hist[t]!;
+  let sumB = 0;
+  let wB = 0;
+  let maxVar = -1;
+  let otsu = 128;
+  for (let t = 0; t < 256; t += 1) {
+    wB += hist[t]!;
+    if (wB === 0) continue;
+    const wF = valid - wB;
+    if (wF <= 0) break;
+    sumB += t * hist[t]!;
+    const mB = sumB / wB;
+    const mF = (sumAll - sumB) / wF;
+    const v = wB * wF * (mB - mF) * (mB - mF);
+    if (v > maxVar) {
+      maxVar = v;
+      otsu = t;
+    }
+  }
+  const mask = new Uint8Array(total);
+  for (let i = 0; i < total; i += 1) {
+    if (data[i * 4 + 3]! >= 16 && lum[i]! > otsu) mask[i] = 1;
+  }
+  const labeled = labelComponents(mask, width, height);
+  return pickBars(labeled.comps, width, height, Math.max(5, Math.round(height * 0.09))).bars;
 }
 
 /**
@@ -347,15 +410,17 @@ function pickLinePoints(
   height: number,
   data: Uint8ClampedArray | Uint8Array,
   minSeedWidth?: number,
+  minAspectRatio?: number,
 ): GeoPoint[] | null {
   const minW = minSeedWidth ?? Math.max(36, width * 0.08);
+  const minAspect = minAspectRatio ?? 1.2;
   let best: { comp: Component; score: number } | null = null;
   for (const comp of comps) {
     const cw = comp.x1 - comp.x0 + 1;
     const ch = comp.y1 - comp.y0 + 1;
     if (comp.area < 100 || cw < 10 || ch < 6) continue;
     // 多道网格线可能把折线切成较短的段：门槛放宽，选中后再向两侧续接回整条线
-    if (cw < minW || cw < ch * 1.2) continue;
+    if (cw < minW || cw < ch * minAspect) continue;
     const fill = comp.area / (cw * ch);
     if (fill > 0.35) continue;
     const perColumn = comp.area / cw;
@@ -1159,6 +1224,53 @@ function localInkMask(
 }
 
 /**
+ * 强墨迹掩膜：印刷/扫描折线图里网格线常比数据折线浅（灰线 vs 黑线），
+ * 取无饱和色暗像素亮度分布的低分位（约 18%）作为阈值，把浅网格排除、留下折线/圆点/文字。
+ */
+function strongInkMask(
+  data: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+): Uint8Array {
+  const total = width * height;
+  const lum = new Float32Array(total);
+  const chroma = new Uint8Array(total);
+  const hist = new Float64Array(256);
+  let darkCount = 0;
+  for (let i = 0; i < total; i += 1) {
+    const o = i * 4;
+    const r = data[o]!;
+    const g = data[o + 1]!;
+    const b = data[o + 2]!;
+    const l = 0.299 * r + 0.587 * g + 0.114 * b;
+    lum[i] = l;
+    const c = Math.max(r, g, b) - Math.min(r, g, b);
+    chroma[i] = c;
+    if (c < 40 && l < 170) {
+      hist[Math.round(l)]! += 1;
+      darkCount += 1;
+    }
+  }
+  if (darkCount === 0) return new Uint8Array(total);
+  let acc = 0;
+  let threshold = 170;
+  const target = darkCount * 0.18;
+  for (let t = 0; t < 256; t += 1) {
+    acc += hist[t]!;
+    if (acc >= target) {
+      threshold = t;
+      break;
+    }
+  }
+  threshold = Math.max(60, Math.min(150, threshold));
+  const out = new Uint8Array(total);
+  for (let i = 0; i < total; i += 1) {
+    if (chroma[i]! < 40 && lum[i]! <= threshold) out[i] = 1;
+  }
+  return out;
+}
+
+/**
  * 投影法剔除网格线：真实照片/手绘网格线常被抗锯齿/断笔打断成虚线，靠「连续长线段」的
  * stripGridLines 抹不掉；改为滑动窗口覆盖率——某列（行）在长度 ≥ 0.35 倍图高（宽）的窗口里
  * 墨迹占比 ≥ 0.3 判为竖（横）网格线，抹掉该窗口段。网格线只有 1–3px 宽，折线缺口由
@@ -1938,6 +2050,11 @@ export function analyzePixels(
       closedBars = true;
     }
   }
+  if (bars.length < 2) {
+    // 深色海报背景的亮色渐变柱（底边随渐变淡出不齐）：整图偏暗时按亮度 Otsu 取亮区找柱
+    bars = pickBrightBars(data, width, height);
+    if (bars.length >= 2) closedBars = true;
+  }
   if (bars.length >= 2) {
     const plotX0 = Math.min(...bars.map((b) => b.x0));
     const plotX1 = Math.max(...bars.map((b) => b.x1));
@@ -1984,6 +2101,21 @@ export function analyzePixels(
       height,
       data,
       Math.max(14, Math.round(width * 0.05)),
+    );
+  }
+  if (!linePoints) {
+    // 印刷/扫描折线图：网格线比折线浅，强墨迹掩膜把浅网格排除；陡峭折线片段宽高比小，
+    // 种子放宽长宽比（≥0.5），选中后仍按颜色向两侧续接成整条折线
+    const strong = strongInkMask(data, width, height);
+    const strongLabeled = labelComponents(strong, width, height);
+    linePoints = pickLinePoints(
+      strongLabeled.comps,
+      strongLabeled.labels,
+      width,
+      height,
+      data,
+      Math.max(14, Math.round(width * 0.05)),
+      0.5,
     );
   }
   if (linePoints && linePoints.length >= 2) {

@@ -4,6 +4,30 @@
 
 ## [Unreleased]
 
+### 1.0.0 几何层第六轮：深色背景亮柱与印刷灰网格折线（2026-12-30，版本仍固定 `1.0.0`）
+
+### Changed
+
+- **深色背景亮柱检出**（`packages/extract-geo/src/index.ts` 新增 `pickBrightBars(data, width, height)`）：整图亮度直方图求中位数，仅在中位数 < 110（整图偏暗的海报/信息图底）时启用；对亮度做 Otsu 阈值取亮区连通域，再以 `max(5, round(0.09×图高))` 为底边聚类容差调用 `pickBars`（亮柱底部随渐变淡出、底边高度参差不齐，默认 5px 容差无法成簇）。`analyzePixels` 柱分支在密度闭包回退（斜线/彩铅填充）之后、判柱之前接入。
+- **`pickBars` 增加可选底边容差** `bottomTol?: number`（`const clusterTol = bottomTol ?? 5;`，聚类条件 `Math.abs(c.y1 - mean) <= clusterTol`），其余填充率两轮、`isBarCluster` 校验与堆叠检测不变；已有调用不传该参数、行为不变。
+- **强墨迹掩膜**（新增 `strongInkMask(data, width, height)`）：印刷/扫描折线图里网格线常比数据折线浅（灰线 vs 黑线）；统计 `chroma < 40 && lum < 170` 暗像素的亮度直方图，取累计达 18% 时的亮度作阈值并夹紧到 `[60, 150]`，输出 `chroma < 40 && lum <= threshold` 的掩膜，把浅网格排除、保留折线/圆点/文字。
+- **折线第五路径与种子宽高比放宽**：`pickLinePoints` 新增可选参数 `minAspectRatio?: number`（默认仍 1.2，种子条件 `cw < ch * minAspect`）；`analyzePixels` 折线分支在局部墨迹掩膜 + 投影抹网格路径之后新增第五路径——`strongInkMask` → `labelComponents` → `pickLinePoints(..., max(14, round(0.05×宽)), 0.5)`，陡峭折线片段宽高比小也能选到种子，选中后仍按颜色向两侧续接成整条折线。
+- **新增 2 条单测**（`packages/extract-geo/test/geo-shapes.test.ts`）：深蓝海报底亮色渐变柱（4 根柱，底边 198–216 不齐，断言判 bar 且柱数/柱顶/柱底误差 ≤4px）；断笔陡峭黑折线（8 段，每段宽高比 ~0.56 < 1.2，断言判 line 且首末点落在两端附近）。
+- 文档同步：`docs/bench-chartarena.md`（重跑刷新，已知局限更新为残留 1 例）、`scripts/bench-chartarena.ts`（局限模板同步）、`README.md`、`README.en.md`、`PROJECT.md`、`docs/handbook.md`（v0.19：§1.2、§13.1、§17、§20、附录 D）、`docs/one-pager.md`、`docs/weekly/2026-12-28.md`。
+
+### Verified
+
+- **ChartArena 72 张复跑**（`pnpm bench:chartarena`）：管线成功产出 IR 100.0%（前 98.6%）、图型分类准确率 98.6%（前 95.8%）、核验 pass 14 / warn 34 / fail 24 / 无 0（前 14 / 33 / 24 / 1）、宽松数值召回 micro 15.1% / macro 19.2%（前 15.0% / 19.1%）、带金标数值的 pass 例 8/13 预测值全部命中、中位 1318 ms / P90 4190 ms；图型准确率 bar 23/24（95.8%）、line 24/24（100.0%）、pie 24/24（100.0%）。
+  - 分类修正 2 例：`bar-扫描印刷-07158db1` 由 line 改判 bar（8 根柱：10 根中 `419–448` 漏检、`339–393` 相邻两根并成一块）；`line-随拍手绘-03f4256c` 由未识别改判 line（18 点）。
+- **不回归**：合成 300 例分类/结构/冲突召回/问答 100%、误报 0%、0 例未通过（中位 450 ms / P90 617 ms）；降质 60 例 100%、0 例未通过、误报 0（中位 644 / 1108 ms）；透视 30 例 100%、数值 P90 1.8%、0 例未通过、误报 0（中位 697 / 1102 ms，`--no-write` 对照）。
+- 门禁：`format:check`、`lint`、`typecheck`、`test`（24 文件 157 条）、`build` 通过。
+
+### Known limitations
+
+- 外部集残留 1 例误判：紫边手绘斜线柱（`2181436b`）仍判 line——低饱和细笔画、与手绘坐标轴/文字/波浪边框粘连，密度闭包与投影抹线都无法分出共享底线的柱簇。
+- `07158db1` 10 根柱只分出 8 根（`419–448` 填充率不足、`339–393` 相邻两根并成一块被填充率校验拒绝）；`03f4256c` 强墨迹掩膜把折线与坐标文字/网格碎片混在一起，提取的 18 个拐点噪声较大；双系列折线目前通常只提取一条曲线。
+- 外部集核验 `pass` 口径偏宽松与 S1 OCR 标签/数值召回问题未在本轮处理。
+
 ### 1.0.0 几何层第五轮：线稿饼图 Hough 检测与手绘网格折线恢复（2026-12-29，版本仍固定 `1.0.0`）
 
 ### Changed

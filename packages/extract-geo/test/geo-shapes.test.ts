@@ -582,3 +582,84 @@ describe("extract-geo 评测回归（ChartArena 第五轮：线稿饼图与手�
     });
   });
 });
+
+describe("extract-geo 评测回归（ChartArena 第六轮：深色背景亮柱与断笔陡峭折线）", () => {
+  it("深蓝海报底亮色渐变柱（柱底淡出、底边不齐）靠亮度 Otsu 取亮区并放宽底边聚类容差", () => {
+    const w = 400;
+    const h = 260;
+    const data = blank(w, h);
+    // 深蓝底整图偏暗（亮度中位数 < 110）：深色掩膜几乎为空、饱和掩膜把整片底色连成一块，常规路径找不到柱
+    for (let y = 0; y < h; y += 1)
+      for (let x = 0; x < w; x += 1) setPx(data, w, x, y, [15, 35, 80]);
+    // 4 根亮柱：自柱顶向下从亮黄渐变到暗橙（底部淡出），底边高度参差（198–216，相差 > 5px）
+    const bars: { x0: number; top: number; bottom: number }[] = [
+      { x0: 50, top: 110, bottom: 210 },
+      { x0: 130, top: 70, bottom: 198 },
+      { x0: 210, top: 130, bottom: 216 },
+      { x0: 290, top: 60, bottom: 202 },
+    ];
+    for (const bar of bars) {
+      for (let y = bar.top; y < bar.bottom; y += 1) {
+        const t = (y - bar.top) / (bar.bottom - bar.top);
+        const rgb: [number, number, number] = [
+          Math.round(255 - 140 * t),
+          Math.round(200 - 110 * t),
+          Math.round(70 - 20 * t),
+        ];
+        for (let x = bar.x0; x < bar.x0 + 44; x += 1) setPx(data, w, x, y, rgb);
+      }
+    }
+    const geo = analyzePixels(data, w, h);
+    expect(geo.chartType).toBe("bar");
+    expect(geo.bars).toHaveLength(4);
+    geo.bars.forEach((b, i) => {
+      expect(Math.abs(b.yTop - bars[i]!.top)).toBeLessThanOrEqual(4);
+      expect(Math.abs(b.yBottom - bars[i]!.bottom)).toBeLessThanOrEqual(4);
+    });
+  });
+
+  it("断笔陡峭黑折线（每段宽高比 0.56 < 1.2）靠强墨迹掩膜放宽种子宽高比仍判为折线", () => {
+    const w = 360;
+    const h = 240;
+    const data = blank(w, h);
+    // 8 段陡峭折线（段内 dx=35、dy=55–60），每段两端各缩 6px 留断口：单段宽 ~26 < 36 的常规种子门槛，
+    // 宽高比 ~0.56 低于 1.2，前三/四条路径都找不到种子；强墨迹路径把宽高比门槛放宽到 0.5 后选中并续接
+    const pts: [number, number][] = [
+      [60, 190],
+      [95, 130],
+      [130, 185],
+      [165, 125],
+      [200, 180],
+      [235, 120],
+      [270, 175],
+      [305, 115],
+    ];
+    for (let i = 1; i < pts.length; i += 1) {
+      const a = pts[i - 1]!;
+      const b = pts[i]!;
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const len = Math.hypot(dx, dy);
+      const ux = dx / len;
+      const uy = dy / len;
+      drawLine(
+        data,
+        w,
+        { x: a[0] + ux * 6, y: a[1] + uy * 6 },
+        { x: b[0] - ux * 6, y: b[1] - uy * 6 },
+        3,
+        [25, 25, 25],
+      );
+    }
+    const geo = analyzePixels(data, w, h);
+    expect(geo.chartType).toBe("line");
+    expect(geo.points.length).toBeGreaterThanOrEqual(8);
+    expect(geo.points.length).toBeLessThanOrEqual(20);
+    // 折线整体从左下 (62,184) 蜿蜒升到右上 (304,121)：首末点落在两端附近、中途点都在图内
+    expect(Math.abs(geo.points[0]!.x - 62)).toBeLessThanOrEqual(6);
+    expect(Math.abs(geo.points[0]!.y - 184)).toBeLessThanOrEqual(6);
+    const last = geo.points[geo.points.length - 1]!;
+    expect(Math.abs(last.x - 304)).toBeLessThanOrEqual(6);
+    expect(Math.abs(last.y - 121)).toBeLessThanOrEqual(6);
+  });
+});
