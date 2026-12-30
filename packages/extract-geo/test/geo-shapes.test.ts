@@ -663,3 +663,65 @@ describe("extract-geo 评测回归（ChartArena 第六轮：深色背景亮柱�
     expect(Math.abs(last.y - 121)).toBeLessThanOrEqual(6);
   });
 });
+
+describe("extract-geo 评测回归（ChartArena 第七轮：手绘斜线填充柱）", () => {
+  it("紫边手绘斜线柱（低饱和铅笔斜线 + 纵轴/基线/类目字粘连）按基线切分后仍分出 4 根柱", () => {
+    const w = 300;
+    const h = 340;
+    const data = blank(w, h);
+    const pencil: [number, number, number] = [96, 96, 112];
+    // 紫色波浪手绘边框：高饱和（chroma > 40），不进入局部墨迹掩膜
+    const purple: [number, number, number] = [150, 90, 190];
+    for (let x = 10; x < w - 10; x += 1) {
+      setPx(data, w, x, Math.round(14 + 5 * Math.sin(x / 14)), purple);
+      setPx(data, w, x, Math.round(h - 16 + 5 * Math.sin(x / 11)), purple);
+      setPx(data, w, x, Math.round(14 + 5 * Math.sin(x / 14)) + 2, purple);
+    }
+    // 纵轴 + 基线（细笔画，与柱体、文字在掩膜里相连）
+    drawLine(data, w, { x: 62, y: 70 }, { x: 62, y: 270 }, 2, pencil);
+    drawLine(data, w, { x: 60, y: 270 }, { x: 272, y: 270 }, 2, pencil);
+    // 4 根柱：内部为 45° 铅笔斜线填充（稀疏，单根线宽 1–2px），右侧第 4 根略高
+    const bars: { x0: number; x1: number; top: number }[] = [
+      { x0: 86, x1: 114, top: 170 },
+      { x0: 128, x1: 156, top: 138 },
+      { x0: 172, x1: 200, top: 186 },
+      { x0: 216, x1: 246, top: 92 },
+    ];
+    for (const bar of bars) {
+      for (let c = bar.x0 - (268 - bar.top); c < bar.x1; c += 5) {
+        for (let y = bar.top; y < 268; y += 1) {
+          const x = c + (268 - y);
+          if (x >= bar.x0 && x <= bar.x1) setPx(data, w, x, y, pencil);
+        }
+      }
+    }
+    // 顶部标题与基线下方的类目文字（深色小块，紧贴基线下方）
+    const textRow = (y0: number, items: { x: number; len: number }[]) => {
+      for (const it of items)
+        for (let x = it.x; x < it.x + it.len; x += 1)
+          for (let y = y0; y < y0 + 9; y += 1) setPx(data, w, x, y, [40, 40, 40]);
+    };
+    textRow(34, [
+      { x: 80, len: 24 },
+      { x: 112, len: 24 },
+      { x: 144, len: 24 },
+      { x: 176, len: 24 },
+      { x: 208, len: 24 },
+    ]);
+    textRow(278, [
+      { x: 82, len: 30 },
+      { x: 124, len: 30 },
+      { x: 168, len: 30 },
+      { x: 214, len: 34 },
+    ]);
+    const geo = analyzePixels(data, w, h);
+    expect(geo.chartType).toBe("bar");
+    expect(geo.bars).toHaveLength(4);
+    geo.bars.forEach((b, i) => {
+      expect(Math.abs(b.x0 - bars[i]!.x0)).toBeLessThanOrEqual(6);
+      expect(Math.abs(b.x1 - bars[i]!.x1)).toBeLessThanOrEqual(6);
+      expect(Math.abs(b.yTop - bars[i]!.top)).toBeLessThanOrEqual(8);
+      expect(Math.abs(b.yBottom - 268)).toBeLessThanOrEqual(6);
+    });
+  });
+});

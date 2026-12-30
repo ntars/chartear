@@ -267,6 +267,62 @@ function pickBrightBars(
 }
 
 /**
+ * 手绘斜线柱（基线以上）：柱体由稀疏斜线/彩铅填充，局部墨迹掩膜里柱和坐标轴、标题、手绘边框
+ * 粘成一片，整图密度闭包又会把基线下方的类目文字连进来。改为按基线切分：
+ * ① 在局部墨迹掩膜上找基线行（行墨迹量在图宽 15%–72% 之间，排除整宽边框线）；
+ * ② 只保留基线上方像素，投影抹掉长横竖线（纵轴线、长网格线）；
+ * ③ 密度闭包（half=4, 0.07）把斜线填充合回实心块，去掉被更大块包住 ≥60% 的碎片；
+ * ④ 以 3% 图高的底边容差调 pickBars；柱宽下限取 max(12, 4% 图宽)，避免把折线图的数据标记、
+ *    刻度竖线当成柱。
+ */
+function pickProjectionBars(
+  data: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+): GeoBar[] {
+  const ink = localInkMask(data, width, height);
+  const yLo = Math.round(height * 0.35);
+  const yHi = Math.round(height * 0.93);
+  let base = -1;
+  let best = 0;
+  for (let y = yLo; y < yHi; y += 1) {
+    let count = 0;
+    for (let x = 0; x < width; x += 1) count += ink[y * width + x]!;
+    if (count >= width * 0.15 && count <= width * 0.72 && count > best) {
+      best = count;
+      base = y;
+    }
+  }
+  if (base < 0) return [];
+  const cut = new Uint8Array(width * height);
+  const stop = Math.max(0, base - 1) * width;
+  for (let i = 0; i < stop; i += 1) cut[i] = ink[i]!;
+  const stripped = stripGridByProjection(cut, width, height);
+  const closed = densityClosed(stripped, width, height, 4, 0.07);
+  const labeled = labelComponents(closed, width, height);
+  const minW = Math.max(12, Math.round(width * 0.04));
+  const cands = labeled.comps.filter((c) => {
+    const cw = c.x1 - c.x0 + 1;
+    const ch = c.y1 - c.y0 + 1;
+    if (cw < minW || ch < 8 || c.area < 60) return false;
+    if (c.area / (cw * ch) < 0.45) return false;
+    return c.x0 > 1 && c.x1 < width - 2;
+  });
+  const kept = cands.filter(
+    (c) =>
+      !cands.some((d) => {
+        if (d.id === c.id || d.area <= c.area) return false;
+        const cw = c.x1 - c.x0 + 1;
+        const ch = c.y1 - c.y0 + 1;
+        const ox = Math.min(c.x1, d.x1) - Math.max(c.x0, d.x0) + 1;
+        const oy = Math.min(c.y1, d.y1) - Math.max(c.y0, d.y0) + 1;
+        return ox >= cw * 0.6 && oy >= ch * 0.6;
+      }),
+  );
+  return pickBars(kept, width, height, Math.max(5, Math.round(height * 0.03))).bars;
+}
+
+/**
  * 横向条形图：条是宽扁实心块（宽 ≥ 2×厚），所有条共享一条竖直基线（向右伸出用左边缘、
  * 向左伸出用右边缘对齐），逐行上下分离、厚度一致、长度有差异。
  * 只在竖向柱检测失败后调用，避免抢占正常柱状图。
@@ -2053,6 +2109,11 @@ export function analyzePixels(
   if (bars.length < 2) {
     // 深色海报背景的亮色渐变柱（底边随渐变淡出不齐）：整图偏暗时按亮度 Otsu 取亮区找柱
     bars = pickBrightBars(data, width, height);
+    if (bars.length >= 2) closedBars = true;
+  }
+  if (bars.length < 2) {
+    // 手绘斜线柱：按基线切分局部墨迹掩膜 → 投影抹长线 → 密度闭包 → 放宽底线容差找柱
+    bars = pickProjectionBars(data, width, height);
     if (bars.length >= 2) closedBars = true;
   }
   if (bars.length >= 2) {
