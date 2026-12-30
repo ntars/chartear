@@ -144,6 +144,22 @@ describe("@chartear/verify 双轴/堆叠明示与降权", () => {
     expect(report.overallConfidence).toBeLessThanOrEqual(0.5);
   });
 
+  it("左轴未标定但右轴已标定 → 不报 no_calibration", () => {
+    const ir = makeIr();
+    ir.yAxis = { kind: "linear", calibrated: false, ticks: [] };
+    ir.yAxisRight = {
+      kind: "linear",
+      calibrated: true,
+      ticks: [
+        { value: 0, label: "0", pixel: 0.8 },
+        { value: 100, label: "100", pixel: 0.2 },
+      ],
+    };
+    const report = verify(ir);
+    expect(report.checks.find((c) => c.id === "no_calibration")?.passed).toBe(true);
+    expect(report.conflicts.some((c) => c.kind === "no_calibration")).toBe(false);
+  });
+
   it("堆叠柱拆出各段：段和与整柱一致 → stacked_sum 通过、无 stacked_chart", () => {
     const ir = makeIr();
     ir.series[0]!.points[0]!.segments = [{ value: 8 }, { value: 12 }];

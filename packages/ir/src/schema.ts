@@ -134,6 +134,8 @@ export const ChartIRSchema = z.strictObject({
   title: TextFieldSchema.optional(),
   xAxis: AxisSchema.optional(),
   yAxis: AxisSchema.optional(),
+  /** 双轴图右侧数值轴（从右轴刻度列标定）；无右轴时缺省。 */
+  yAxisRight: AxisSchema.optional(),
   pie: PieGeometrySchema.optional(),
   series: z.array(SeriesSchema),
   unsupported: z.array(z.string()).optional(),

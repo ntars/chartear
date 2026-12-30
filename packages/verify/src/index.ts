@@ -149,6 +149,8 @@ export function verify(ir: ChartIR): VerificationReport {
   // 1. axis_linear
   const yTicks = ir.yAxis?.ticks ?? [];
   const calibrated = Boolean(ir.yAxis?.calibrated) && yTicks.length >= 2;
+  const rightCalibrated =
+    Boolean(ir.yAxisRight?.calibrated) && (ir.yAxisRight?.ticks.length ?? 0) >= 2;
   if (isPie) {
     pushCheck("axis_linear", true, "不适用：饼图按扇形角度计量");
   } else if (!calibrated) {
@@ -385,7 +387,7 @@ export function verify(ir: ChartIR): VerificationReport {
   }
 
   // 8. no_calibration：仅柱/折线需要纵轴刻度；饼图不需要
-  const hasNoCalibration = !isPie && !calibrated;
+  const hasNoCalibration = !isPie && !calibrated && !rightCalibrated;
   pushCheck(
     "no_calibration",
     !hasNoCalibration,

@@ -183,18 +183,50 @@ describe("@chartear/ir 双轴检测与堆叠标注", () => {
     ocrItem("2022", 2022, 285, 350),
   ];
 
-  it("绘图区右侧另有一列纵轴刻度数字 → unsupported 含 dual-axis", () => {
+  it("绘图区右侧另有一列可标定的纵轴刻度 → yAxisRight 写入、不再标 dual-axis", () => {
     const ir = fuseBarChart({
       imageHash: "sha256:dual",
       geo: baseGeo,
       ocr: [
         ...baseOcr,
         ocrItem("0", 0, 420, 330),
-        ocrItem("100", 100, 414, 200),
-        ocrItem("200", 200, 414, 70),
+        ocrItem("100", 100, 420, 200),
+        ocrItem("200", 200, 420, 70),
       ],
     });
-    expect(ir.unsupported).toContain("dual-axis");
+    expect(ir.unsupported ?? []).not.toContain("dual-axis");
+    expect(ir.yAxisRight?.calibrated).toBe(true);
+    expect(ir.yAxisRight?.ticks.map((t) => t.value)).toEqual([0, 100, 200]);
+    // 标签更接近左轴 → 仍按左轴读数
+    expect(ir.series[0]!.points[0]!.value).toBe(40);
+    expect(ir.series[0]!.points[0]!.flags ?? []).not.toContain("right_axis");
+  });
+
+  it("右轴读数与标签吻合（左轴不吻合）→ 该点按右轴标定并标 right_axis", () => {
+    const ir = fuseBarChart({
+      imageHash: "sha256:dual-right",
+      geo: baseGeo,
+      ocr: [
+        ocrItem("0", 0, 30, 330),
+        ocrItem("50", 50, 30, 80),
+        ocrItem("0", 0, 420, 330),
+        ocrItem("100", 100, 420, 80),
+        ocrItem("80", 80, 85, 120), // 柱 0 yTop=130：左轴 40，右轴 80
+        ocrItem("30", 30, 185, 170), // 柱 1 yTop=180：左轴 30，右轴 60
+        ocrItem("50", 50, 285, 70), // 柱 2 yTop=80：左轴 50，右轴 100
+        ocrItem("2020", 2020, 85, 350),
+        ocrItem("2021", 2021, 185, 350),
+        ocrItem("2022", 2022, 285, 350),
+      ],
+    });
+    const points = ir.series[0]!.points;
+    expect(points[0]!.value).toBe(80);
+    expect(points[0]!.flags).toContain("right_axis");
+    expect(points[0]!.source).toBe("fused");
+    expect(points[1]!.value).toBe(30);
+    expect(points[1]!.flags ?? []).not.toContain("right_axis");
+    expect(points[2]!.value).toBe(50);
+    expect(ir.yAxisRight?.calibrated).toBe(true);
   });
 
   it("右侧只有单个数字/纵向跨度不足 → 不误标 dual-axis", () => {

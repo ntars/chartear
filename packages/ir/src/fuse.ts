@@ -424,14 +424,14 @@ function calibrateAxis(
  * 检测绘图区右侧是否另有一列纵轴刻度（双轴图）：读数只按左轴标定，
  * 若存在右轴，另一组数据会按错误刻度解读，核验需据此降权并明示用户。
  */
-function detectRightAxisColumn(
+function rightAxisTicks(
   usable: FuseOcrItem[],
   plotRight: number,
   topBound: number,
   bottomBound: number,
   plotHeight: number,
-): boolean {
-  const items: { cx: number; cy: number; value: number }[] = [];
+): FuseOcrItem[] | null {
+  const items: { item: FuseOcrItem; cx: number; cy: number; value: number }[] = [];
   for (const item of usable) {
     if (item.value === null || item.text.length > 8) continue;
     const cx = item.bbox.x + item.bbox.width / 2;
@@ -439,11 +439,11 @@ function detectRightAxisColumn(
     if (cx <= plotRight + 6) continue;
     if (item.bbox.width > 80 || item.bbox.height > 26) continue;
     if (cy < topBound || cy > bottomBound) continue;
-    items.push({ cx, cy, value: item.value });
+    items.push({ item, cx, cy, value: item.value });
   }
-  if (items.length < 2) return false;
+  if (items.length < 2) return null;
   items.sort((a, b) => a.cx - b.cx);
-  const clusters: { cx: number; cy: number; value: number }[][] = [];
+  const clusters: { item: FuseOcrItem; cx: number; cy: number; value: number }[][] = [];
   for (const it of items) {
     const last = clusters[clusters.length - 1];
     if (last) {
@@ -459,9 +459,11 @@ function detectRightAxisColumn(
     if (group.length < 2) continue;
     if (new Set(group.map((x) => x.value)).size < 2) continue;
     const ys = group.map((x) => x.cy);
-    if (Math.max(...ys) - Math.min(...ys) >= Math.max(28, plotHeight * 0.25)) return true;
+    if (Math.max(...ys) - Math.min(...ys) >= Math.max(28, plotHeight * 0.25)) {
+      return group.map((g) => g.item);
+    }
   }
-  return false;
+  return null;
 }
 
 /**
@@ -490,13 +492,15 @@ export function fuseBarChart(input: FuseBarInput): ChartIR {
     return cx < plotLeft - 2 && cy > topMost - 60 && cy < baseline + 40;
   });
   const calibrated = calibrateY(tickItems, imageHeight);
-  const rightAxis = detectRightAxisColumn(
+  const rightTicks = rightAxisTicks(
     usable,
     Math.max(...bars.map((b) => b.x1)),
     topMost - 60,
     baseline + 40,
     baseline - topMost,
   );
+  const rightAxis = rightTicks !== null;
+  const rightCal = rightTicks ? calibrateY(rightTicks, imageHeight) : null;
 
   // 数据标签：位于柱区内部、柱顶附近的数字
   const labelItems = usable.filter((item) => {
@@ -546,8 +550,24 @@ export function fuseBarChart(input: FuseBarInput): ChartIR {
     let source: PointIR["source"] = "geometry";
     let confidence = 0.5;
 
-    if (calibrated) {
-      const geoValue = roundToStep(applyCalibration(calibrated.reg, bar.yTop), calibrated.step);
+    if (calibrated || rightCal) {
+      const geoLeft = calibrated
+        ? roundToStep(applyCalibration(calibrated.reg, bar.yTop), calibrated.step)
+        : null;
+      const geoRight = rightCal
+        ? roundToStep(applyCalibration(rightCal.reg, bar.yTop), rightCal.step)
+        : null;
+      // 双轴归属：左轴缺刻度时只能用右轴；否则按图上标签更接近哪组刻度判定（右轴误差 ≤2% 且小于左轴）
+      let onRight = false;
+      if (geoLeft === null && geoRight !== null) {
+        onRight = true;
+      } else if (geoLeft !== null && geoRight !== null && label && label.value !== null) {
+        const relL = Math.abs(geoLeft - label.value) / Math.max(Math.abs(label.value), 1e-6);
+        const relR = Math.abs(geoRight - label.value) / Math.max(Math.abs(label.value), 1e-6);
+        if (relR <= 0.02 && relR < relL) onRight = true;
+      }
+      const geoValue = (onRight ? geoRight : geoLeft) as number;
+      if (onRight) flags.push("right_axis");
       value = geoValue;
       source = "geometry";
       confidence = 0.85;
@@ -674,11 +694,20 @@ export function fuseBarChart(input: FuseBarInput): ChartIR {
       overallConfidence: points.reduce((m, p) => Math.min(m, p.confidence), 1),
     },
   };
+  if (rightCal) {
+    result.yAxisRight = {
+      kind: rightCal.reg.log ? "log" : "linear",
+      ticks: rightCal.ticks,
+      calibrated: true,
+      calibSource: "ticks",
+    };
+  }
   const unsupported: string[] = [];
   // 每根堆叠柱都拆出了各段 → 可按段求和核验，不再标 stacked 兜底；否则保持旧行为
   const segmented = geo.stacked === true && points.every((p) => (p.segments?.length ?? 0) >= 2);
   if (geo.stacked && !segmented) unsupported.push("stacked");
-  if (rightAxis) unsupported.push("dual-axis");
+  // 右轴刻度已标定 → 按 yAxisRight 读；标定失败才明示不支持
+  if (rightAxis && !rightCal) unsupported.push("dual-axis");
   if (unsupported.length > 0) result.unsupported = unsupported;
   if (title) result.title = title;
   return result;
@@ -983,13 +1012,14 @@ export function fuseLineChart(input: FuseLineInput): ChartIR {
     );
   });
   const calibrated = calibrateY(tickItems, imageHeight);
-  const rightAxis = detectRightAxisColumn(
-    usable,
-    right,
-    top - Math.max(120, imageHeight * 0.35),
-    Math.min(imageHeight, bottom + 110),
-    Math.max(30, bottom - top),
-  );
+  const rightAxis =
+    rightAxisTicks(
+      usable,
+      right,
+      top - Math.max(120, imageHeight * 0.35),
+      Math.min(imageHeight, bottom + 110),
+      Math.max(30, bottom - top),
+    ) !== null;
 
   // 横轴类目标签：落在最低数据点下方一段距离之外（避免把点下方的数据标签当类目）
   const xMinY = bottom + Math.max(18, imageHeight * 0.035);

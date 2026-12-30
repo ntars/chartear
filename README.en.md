@@ -203,7 +203,7 @@ Only characteristics already in place are listed here; VLM and further planned w
 | OCR | tesseract.js `^7.0.0` (local assets, `eng 4.0.0_fast` + `chi_sim 4.0.0_fast`; `CHARTEAR_CHI_SIM_MODEL=best` switches to `4.0.0_best`) | per `apps/web/package.json` | In-browser OCR |
 | VLM (optional) | `@huggingface/transformers@3.8.1` (CDN runtime) + `SmolVLM-500M-Instruct` q4 | not bundled | Tier 1 lazy-load enhancement |
 | Benchmark and E2E driver | playwright-core | `^1.66.1` (devDependency) | Headless Chromium for `pnpm bench:real`, `pnpm bench:degraded` and `pnpm e2e` / `pnpm e2e:offline` |
-| Testing | Vitest | `^5.1.2` | Unit tests (26 files, 174 tests) |
+| Testing | Vitest | `^5.1.2` | Unit tests (26 files, 176 tests) |
 | Static checks | ESLint `^10.17.0`, typescript-eslint `^8.77.0`, Prettier `^3.10.3` | As in root `package.json` | Lint and formatting |
 | Script runner | tsx | `^4.23.16` | Running `scripts/*.ts` |
 | Kernel packing | npm `pack` (bundled with Node 22) + `tsc` | local | `pnpm pack:kernel` emits `dist-npm/*.tgz` |
