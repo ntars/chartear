@@ -250,7 +250,10 @@ function calibrationPlausible(cal: Calibration, pixels: number[]): boolean {
     if (!Number.isFinite(v)) return false;
     if (log && v <= 0) return false;
     const t = log ? Math.log10(v) : v;
-    if (t > hiT + span * 0.5 || t < loT - span * 0.5) return false;
+    // 下侧允许多外推一个刻度跨度：真实图里最低刻度常标在 0 之上（如只标到 2，基线在 0），
+    // 数据点落在最低刻度下方半跨到一跨之间属正常；上侧仍只容半跨。
+    const lowPad = log ? span * 0.5 : span;
+    if (t > hiT + span * 0.5 || t < loT - lowPad) return false;
   }
   return true;
 }
@@ -333,12 +336,46 @@ function calibrateAxis(
     const prev = seen.get(key);
     if (!prev || item.confidence > prev.confidence) seen.set(key, item);
   }
-  const unique = [...seen.values()].sort((a, b) => (a.value as number) - (b.value as number));
-  if (unique.length < 2) return null;
-
   const pixelOf = (item: FuseOcrItem) =>
     axis === "y" ? item.bbox.y + item.bbox.height / 2 : item.bbox.x + item.bbox.width / 2;
   const valueOf = (item: FuseOcrItem) => item.value as number;
+  // 同一刻度位置上出现两个不同读数（整页 OCR 把 5 读成 6、裁剪复核又给出 5）：位置相同不可能有两个刻度，
+  // 保留置信度高的那个，避免误读刻度混入一致集把标定斜率带偏。
+  const byPixel = [...seen.values()].sort((a, b) => pixelOf(a) - pixelOf(b));
+  // 只有框大小、横向位置也基本一致才算「同一刻度位的重复读数」；
+  // 裁剪复核常把 "10.5" 框出一位 "4"（框窄 5 倍），不能靠置信度把整段刻度替换成残片
+  const sameSlot = (a: FuseOcrItem, b: FuseOcrItem): boolean => {
+    const sizeKey = (item: FuseOcrItem) => (axis === "y" ? item.bbox.width : item.bbox.height);
+    const crossKey = (item: FuseOcrItem) =>
+      axis === "y" ? item.bbox.x + item.bbox.width / 2 : item.bbox.y + item.bbox.height / 2;
+    const sa = sizeKey(a);
+    const sb = sizeKey(b);
+    if (Math.min(sa, sb) <= 0) return false;
+    if (Math.max(sa, sb) / Math.min(sa, sb) > 1.8) return false;
+    return Math.abs(crossKey(a) - crossKey(b)) <= Math.max(sa, sb) * 0.35;
+  };
+  const pixelClusters: FuseOcrItem[][] = [];
+  for (const item of byPixel) {
+    const last = pixelClusters[pixelClusters.length - 1];
+    if (last && pixelOf(item) - pixelOf(last[last.length - 1]!) <= 4 && sameSlot(last[0]!, item)) {
+      last.push(item);
+    } else {
+      pixelClusters.push([item]);
+    }
+  }
+  const unique = pixelClusters
+    .map((cluster) =>
+      cluster.reduce((best, item) => (item.confidence > best.confidence ? item : best)),
+    )
+    .sort((a, b) => valueOf(a) - valueOf(b));
+  if (unique.length < 2) return null;
+  // 照片/扫描图的刻度中心带透视残差与 OCR 框抖动（相邻刻度像素间距不完全相等），
+  // 像素容差按实际刻度间距自适应：干净图保持 2.5px，大间距/轻度非线性时最多放宽到 6px。
+  const pixelOrder = unique.map((item) => pixelOf(item)).sort((a, b) => a - b);
+  const pixelGaps: number[] = [];
+  for (let i = 1; i < pixelOrder.length; i += 1)
+    pixelGaps.push(pixelOrder[i]! - pixelOrder[i - 1]!);
+  const pixelTol = Math.max(2.5, Math.min(5, median(pixelGaps) * 0.5));
   let fitItems = unique;
   let reg = fitAxis(fitItems.map((item) => ({ pixel: pixelOf(item), value: valueOf(item) })));
   if (!reg) return null;
@@ -385,7 +422,7 @@ function calibrateAxis(
           const inliers: FuseOcrItem[] = [];
           for (const item of fitItems) {
             const r = pixelResidual(item, hyp);
-            if (r <= 2.5) {
+            if (r <= pixelTol) {
               inliers.push(item);
               sum += r;
             }

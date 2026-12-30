@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseChartIR } from "@chartear/ir";
-import { enrichWithVlm } from "./pipeline";
+import { enrichWithVlm, mergeNumericFragments } from "./pipeline";
 
 function sampleIr() {
   return parseChartIR({
@@ -68,5 +68,52 @@ describe("enrichWithVlm", () => {
   it("没有可补内容时返回 null", () => {
     const ir = enrichWithVlm(sampleIr(), { readings: [{ index: 0, value: 99, confidence: 0.6 }] });
     expect(ir).toBeNull();
+  });
+});
+
+describe("mergeNumericFragments（OCR 数字碎片合并）", () => {
+  const box = (text: string, x: number, y: number, w: number, h: number, confidence = 0.9) => ({
+    text,
+    value: null,
+    x,
+    y,
+    w,
+    h,
+    confidence,
+  });
+  const toItem = (b: ReturnType<typeof box>) => ({
+    text: b.text,
+    value: null,
+    bbox: { x: b.x, y: b.y, width: b.w, height: b.h },
+    confidence: b.confidence,
+  });
+  const texts = (out: { text: string }[]) => out.map((o) => o.text);
+
+  it("同一行被拆开的千分位/小数碎片拼回完整数值", () => {
+    const merged = mergeNumericFragments([
+      toItem(box("1", 100, 50, 6, 12)),
+      toItem(box("000", 107, 50, 22, 12)),
+      toItem(box("50,", 200, 50, 18, 12)),
+      toItem(box("00", 218, 50, 12, 12)),
+    ]);
+    expect(texts(merged).sort()).toEqual(["1000", "50.00"].sort());
+  });
+
+  it("低置信度孤立碎字符不参与合并（避免吞掉真刻度）", () => {
+    const out = mergeNumericFragments([
+      toItem(box("1", 100, 50, 5, 10, 0.2)),
+      toItem(box("000", 106, 50, 22, 12, 0.9)),
+    ]);
+    expect(texts(out).sort()).toEqual(["000", "1"].sort());
+  });
+
+  it("纵向不重叠或尺寸悬殊的两框不合并", () => {
+    const out = mergeNumericFragments([
+      toItem(box("4", 100, 10, 6, 12)),
+      toItem(box("000", 107, 60, 22, 12)),
+      toItem(box("1", 300, 100, 8, 30)),
+      toItem(box("0", 309, 100, 4, 8)),
+    ]);
+    expect(out).toHaveLength(4);
   });
 });

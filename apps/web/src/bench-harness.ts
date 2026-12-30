@@ -15,6 +15,8 @@ export interface BenchPredictionDto {
     value: number | null;
     source?: string;
     flags?: string[];
+    /** 堆叠柱各段读数（自上而下），评测时与整柱读数一并计入召回。 */
+    segments?: (number | null)[];
   }[];
   conflictReported: boolean;
   /** 融合层标注的不支持项（如 stacked / dual-axis）。 */
@@ -307,6 +309,9 @@ async function runCase(
         value: p.value,
         source: p.source,
         ...(p.flags ? { flags: p.flags } : {}),
+        ...(p.segments && p.segments.length > 0
+          ? { segments: p.segments.map((seg) => seg.value ?? null) }
+          : {}),
       }));
     const ms = Math.round(performance.now() - t0);
     return {
@@ -380,6 +385,9 @@ async function runRasterCase(dataUrl: string, question: string): Promise<BenchCa
         value: p.value,
         source: p.source,
         ...(p.flags ? { flags: p.flags } : {}),
+        ...(p.segments && p.segments.length > 0
+          ? { segments: p.segments.map((seg) => seg.value ?? null) }
+          : {}),
       }));
     const ms = Math.round(performance.now() - t0);
     return {

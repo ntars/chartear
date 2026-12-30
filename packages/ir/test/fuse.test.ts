@@ -402,3 +402,66 @@ describe("@chartear/ir fuseBarChart 刻度列聚类", () => {
     expect(ir.series[0]!.points[1]!.value).toBeCloseTo(50, 1);
   });
 });
+
+describe("@chartear/ir fuseBarChart 第十六轮标定补强", () => {
+  it("同一像素槽位重复刻度（误读 26 与真刻度 20 重合）保留高置信度那个", () => {
+    const dup: FuseOcrItem = {
+      text: "26",
+      value: 26,
+      bbox: { x: 22, y: 222, width: 16, height: 16 },
+      confidence: 0.5,
+    };
+    const ir = fuseBarChart({
+      imageHash: "sha256:same-slot-dedupe",
+      geo: {
+        imageWidth: 400,
+        imageHeight: 400,
+        plotBox: null,
+        bars: [
+          { x0: 60, x1: 110, yTop: 130, yBottom: 330 },
+          { x0: 160, x1: 210, yTop: 80, yBottom: 330 },
+        ],
+      },
+      ocr: [
+        ocrItem("0", 0, 30, 330),
+        ocrItem("10", 10, 30, 280),
+        ocrItem("20", 20, 30, 230),
+        dup,
+        ocrItem("30", 30, 30, 180),
+        ocrItem("40", 40, 30, 130),
+        ocrItem("50", 50, 30, 80),
+        ocrItem("2020", 2020, 85, 350),
+        ocrItem("2021", 2021, 185, 350),
+      ],
+    });
+    expect(ir.yAxis?.calibrated).toBe(true);
+    expect(ir.yAxis?.ticks.map((t) => t.value)).toEqual([0, 10, 20, 30, 40, 50]);
+    expect(ir.series[0]!.points.map((p) => p.value)).toEqual([40, 50]);
+  });
+
+  it("最低刻度在 0 之上、柱底落在 0 线（下侧多外推一跨）仍可标定", () => {
+    const ir = fuseBarChart({
+      imageHash: "sha256:low-extrapolate",
+      geo: {
+        imageWidth: 400,
+        imageHeight: 400,
+        plotBox: null,
+        bars: [
+          { x0: 60, x1: 110, yTop: 80, yBottom: 280 },
+          { x0: 160, x1: 210, yTop: 130, yBottom: 280 },
+        ],
+      },
+      ocr: [
+        ocrItem("20", 20, 30, 180),
+        ocrItem("30", 30, 30, 130),
+        ocrItem("40", 40, 30, 80),
+        ocrItem("2020", 2020, 85, 350),
+        ocrItem("2021", 2021, 185, 350),
+      ],
+    });
+    expect(ir.yAxis?.calibrated).toBe(true);
+    const values = ir.series[0]!.points.map((p) => p.value);
+    expect(values[0]).toBeCloseTo(40, 0);
+    expect(values[1]).toBeCloseTo(30, 0);
+  });
+});

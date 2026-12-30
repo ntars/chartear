@@ -780,3 +780,85 @@ describe("extract-geo 评测回归（ChartArena 第十四轮：多系列折线�
     expect(geo.trace?.length ?? 0).toBeGreaterThan(100);
   });
 });
+
+describe("extract-geo 评测回归（第十六轮：分组柱拆列、堆叠柱分段与浅黄柱）", () => {
+  it("紧贴的异色分组柱（同一连通域两色）按列色差在 1px 缺口处拆成两根柱", () => {
+    const w = 360;
+    const h = 260;
+    const data = blank(w, h);
+    const base = 220;
+    // 3 组，每组红/蓝两根紧贴（共享边界，饱和掩膜里连成一块）
+    const red: [number, number, number] = [220, 60, 50];
+    const blue: [number, number, number] = [50, 90, 210];
+    const groups = [
+      { x0: 60, hr: 90, hb: 60 },
+      { x0: 150, hr: 70, hb: 110 },
+      { x0: 240, hr: 100, hb: 80 },
+    ];
+    for (const g of groups) {
+      for (let y = base - g.hr; y < base; y += 1)
+        for (let x = g.x0; x < g.x0 + 16; x += 1) setPx(data, w, x, y, red);
+      for (let y = base - g.hb; y < base; y += 1)
+        for (let x = g.x0 + 16; x < g.x0 + 32; x += 1) setPx(data, w, x, y, blue);
+    }
+    for (let x = 40; x <= 300; x += 1) setPx(data, w, x, base + 4, [40, 40, 40]);
+    const geo = analyzePixels(data, w, h);
+    expect(geo.chartType).toBe("bar");
+    expect(geo.bars).toHaveLength(6);
+    const xs = geo.bars.map((b) => b.x0).sort((a, b) => a - b);
+    // 12 个相邻柱位都应有自己的 x0（间隔约 16px）
+    for (let i = 1; i < xs.length; i += 1) expect(xs[i]! - xs[i - 1]!).toBeGreaterThanOrEqual(10);
+  });
+
+  it("一根柱内三种颜色堆叠：按行中位色切出 3 段，段边界接近真实色块边界", () => {
+    const w = 300;
+    const h = 280;
+    const data = blank(w, h);
+    const top = 60;
+    const bottom = 220;
+    // 无间隙三段：上红 50px、中绿 60px、下蓝 50px
+    const segs: { color: [number, number, number]; from: number; to: number }[] = [
+      { color: [220, 70, 60], from: top, to: top + 50 },
+      { color: [70, 180, 90], from: top + 50, to: top + 110 },
+      { color: [60, 100, 210], from: top + 110, to: bottom },
+    ];
+    for (const s of segs)
+      for (let y = s.from; y < s.to; y += 1)
+        for (let x = 100; x < 140; x += 1) setPx(data, w, x, y, s.color);
+    // 第二根同样是三色堆叠（真实堆叠图整组柱都分层）：整组过半才判 stacked
+    const segs2: { color: [number, number, number]; from: number; to: number }[] = [
+      { color: [220, 70, 60], from: 110, to: 150 },
+      { color: [70, 180, 90], from: 150, to: 190 },
+      { color: [60, 100, 210], from: 190, to: bottom },
+    ];
+    for (const s of segs2)
+      for (let y = s.from; y < s.to; y += 1)
+        for (let x = 180; x < 220; x += 1) setPx(data, w, x, y, s.color);
+    for (let x = 80; x <= 240; x += 1) setPx(data, w, x, bottom + 4, [40, 40, 40]);
+    const geo = analyzePixels(data, w, h);
+    expect(geo.chartType).toBe("bar");
+    const stacked = geo.bars.find((b) => b.x0 < 120)!;
+    expect(stacked.segments).toBeDefined();
+    expect(stacked.segments!).toHaveLength(3);
+    const [s0, s1, s2] = stacked.segments!;
+    expect(Math.abs(s0!.yBottom - (top + 50))).toBeLessThanOrEqual(3);
+    expect(Math.abs(s1!.yBottom - (top + 110))).toBeLessThanOrEqual(3);
+    expect(s2!.yBottom).toBe(stacked.yBottom);
+  });
+
+  it("低饱和浅黄柱（chroma≈30，常规饱和掩膜漏掉）由柱检测专用掩膜补回", () => {
+    const w = 360;
+    const h = 260;
+    const data = blank(w, h);
+    const base = 220;
+    const pale: [number, number, number] = [228, 224, 196];
+    for (const x0 of [80, 160, 240]) {
+      for (let y = base - 80; y < base; y += 1)
+        for (let x = x0; x < x0 + 28; x += 1) setPx(data, w, x, y, pale);
+    }
+    for (let x = 60; x <= 300; x += 1) setPx(data, w, x, base + 4, [40, 40, 40]);
+    const geo = analyzePixels(data, w, h);
+    expect(geo.chartType).toBe("bar");
+    expect(geo.bars).toHaveLength(3);
+  });
+});

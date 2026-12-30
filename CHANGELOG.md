@@ -4,6 +4,32 @@
 
 ## [Unreleased]
 
+### 1.0.0 几何/融合第十六轮：堆叠柱分段与分组柱拆列、饼图扇区切分重写、刻度去重与碎片合并（2026-12-30，版本仍固定 `1.0.0`）
+
+### Added
+
+- **堆叠柱按行中位色分段**（`packages/extract-geo`）：`stackedSegmentsByColor` 改为逐行取柱内（`x0+2..x1-2`）RGB 中位色抗水印/文字污染，色差 >42 切 run、相邻色差 ≤46 合并，短于 `max(4, floor(height*0.12))`（首末段 `max(3, floor(height*0.015))`）的 run 并入颜色更近的邻段；`04ad9a5c` 5 根柱全部拆出 3–4 段。
+- **分组柱拆列与浅黄柱检测**（`packages/extract-geo`）：新增 `splitMultiColorColumns`（宽≥18、高≥15、填充率 0.42–0.98 的连通域逐列中位色，左右 3 列均值色差 >48 处在 1px 缺口切开后重标连通域）；`pickBars` 实心门槛放宽为 `cw<7 || ch<15 || area<80`；`analyzePixels` 新增仅用于柱检测的 `barMask`（在 `satMask` 上补入亮且偏黄淡色 `chroma>=25 && r>=170 && g>=160 && r-b>=22 && g-b>=16`，全局 `satMask` 仍 `chroma>=40`）；`pickBrightBars` 检出数多于常规柱时优先亮柱。
+- **饼图扇区切分重写**（`packages/extract-geo`）：`tryPieFromSeed` 改为 6 半径中值采样 + `isSliceInk` + 暗色兜底 + 侧向窗口边界检测 + 合并 + 离群覆盖层剔除，饼图召回 24.7%→43.4%。
+- **刻度标定补强**（`packages/ir/src/fuse.ts`）：`calibrateAxis` 按刻度像素间距自适应内点容差 `pixelTol = max(2.5, min(5, median(pixelGaps)*0.5))`（离群剔除仍固定 1.5），同像素（4px 内）同槽位（框宽/高比 ≤1.8、横向中心差 ≤ max(size)*0.35）重复刻度取高置信度者并按值升序进入拟合；`calibrationPlausible` 下侧外推放宽为一整个刻度跨度（`lowPad = log ? span*0.5 : span`）。
+- **OCR 数字碎片合并**（`apps/web/src/pipeline.ts`）：新增 `mergeNumericFragments`（同行紧邻数字碎片如 `"1"+"000"`→`"1000"`、`"50,"+"00"`→`"50.00"`，守卫：双框置信度 ≥0.35、高度比 ≤2.2、水平间隙 ∈[−0.5×minH, max(6, 0.7×minH)]、纵向重叠 ≥0.55×minH、中心差 ≤0.4×minH；饼图跳过）。
+- **核验时间轴**（`packages/verify`）：`monotonic_time` 允许严格递增或严格递减（降序年份同样通过）。
+- **多色折线去重收紧**（`packages/extract-geo`）：`extractColorLineSeries` 同色系射线去重残差 ≤22 且 t∈[0.55,1.5]/[0.65,1.35]，彩色去重色距 40→26、彩色原型上限 12→16，`17c79247` 拆出 9→11 条。
+- **评测口径**（`apps/web/src/bench-harness.ts`、`scripts/bench-chartarena.ts`）：预测点输出 `segments`，堆叠柱各段读数计入宽松数值召回。
+- **新增 10 条单测**（4 文件）：几何 3（紧贴异色分组柱拆 6 根 / 三色堆叠柱切 3 段且边界正确 / 低饱和浅黄柱补回）、融合 2（同像素重复刻度保留高置信度 / 最低刻度在 0 之上且柱底落 0 线仍可标定）、核验 2（降序年份 `monotonic_time` 通过 / 乱序报 `tick_irregular`）、管线 3（数字碎片拼回 / 低置信度碎字符不合并 / 纵向不重叠或尺寸悬殊不合并），合计 30 文件 208 条。
+
+### Verified
+
+- ChartArena 72 张复跑（`pnpm bench:chartarena`）：管线成功产出 IR 100.0%、图型分类 100.0%、核验 pass 20 / warn 29 / fail 23 / 无 0（前 13 / 36 / 23 / 0）、宽松数值召回 micro 41.2% / macro 40.3%（前 30.4% / 26.4%）、中位 1504 ms / P90 4608 ms；带金标数值的 pass 例 9/20 预测值全中。柱 24 例召回 52.4%（前 32.1%，pass/warn/fail 11/9/4）、折线 24 例 36.0%（前 31.3%，8/9/7）、饼图 24 例 43.4%（前 24.7%，1/11/12）；场景：扫描印刷 56.4%、随拍印刷 29.1%、随拍手绘 18.4%。
+- 逐例净收益：`189e4045` 3→15 pass、`04ad9a5c` 0→14 pass、`2b2ed07d` 8→14、`0ddfa99c` 8→15、`1d26c339` 5→10、`0b969601` 0→4、`21269f28` pass 8/14、`0feb67b2` 6/6、`17c79247` 72→85/224。
+- 门禁 `format:check` / `lint` / `typecheck` / `test`（30 文件 208 条）/ `build` 与 `pnpm e2e` 全通过。
+
+### Known limitations
+
+- 黑白线型/线宽多线（`072d9b35`、`1d4955bc`、双轴 `160a072d`）、照片双系列（`00071c7e`、`160a072d`、`13d7a61f`）与暗底/手绘多线仍未拆分；`17c79247` 14 系列只拆 11 条（85/224）。
+- 手绘未标定（`147405ad`、`063a03ca`、`22761175`、`149352ff`）与爆炸/灰度饼（`28131f99`、`11ad3a9f`、`2b7ea3be`、`25b92d9e`）召回仍低；`102a32ef` 低饱和紫/绿书页翻拍只检出 2 根；`0f3f365e` 上下双图未标定。
+- `recheckDisputedLabels`/`recheckUncalibratedAxis`、Web 验证/探索/问答面板、`packages/media` 与导出仍主要按 `series[0]`。
+
 ### 1.0.0 几何/融合第十五轮：多系列折线按主色/中性灰拆分与全链路多 `series` 适配（2026-12-30，版本仍固定 `1.0.0`）
 
 ### Added

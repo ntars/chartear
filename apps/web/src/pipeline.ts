@@ -69,6 +69,75 @@ function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) throw new ChartReadError("aborted", "已取消");
 }
 
+const NUMERIC_FRAGMENT = /^[¥$€£]?[+-]?\d[\d.,]*%?$/;
+
+/**
+ * 合并同一行被 OCR 拆开的数字片段（"1"+"000"→"1000"、"50,"+"00"→"50.00"、"10."+"00"→"10.00"）。
+ * 整页 OCR 对小字号刻度常把千分位/小数位切成两个框，单独解析时不是缺失就是错一个数量级；
+ * 仅在「水平紧邻、纵向重叠、拼起来是合法数值」三条同时满足时合并（替换为并集框，置信度取小）。
+ */
+export function mergeNumericFragments(items: FuseOcrItem[]): FuseOcrItem[] {
+  const result = [...items];
+  const combinedText = (a: string, b: string): string | null => {
+    const left = a.trim().replace(/\s+/g, "");
+    const right = b.trim().replace(/\s+/g, "");
+    if (!NUMERIC_FRAGMENT.test(left) || !NUMERIC_FRAGMENT.test(right)) return null;
+    if (!/\d/.test(left) || !/\d/.test(right)) return null;
+    let text = left + right;
+    // OCR 常把小数点识别成逗号：整数+逗号+两位数字按小数口径读（"50,00"→"50.00"），三位仍是千分位
+    if (/^\d+,\d{2}$/.test(text)) text = text.replace(",", ".");
+    if (!NUMERIC_FRAGMENT.test(text)) return null;
+    if (parseNumberText(text) === null) return null;
+    return text;
+  };
+  for (;;) {
+    let best: { i: number; j: number; text: string; gap: number } | null = null;
+    for (let i = 0; i < result.length; i += 1) {
+      const a = result[i]!;
+      for (let j = 0; j < result.length; j += 1) {
+        if (i === j) continue;
+        const b = result[j]!;
+        const minH = Math.min(a.bbox.height, b.bbox.height);
+        if (minH <= 0 || b.bbox.height <= 0) continue;
+        // 低置信度的孤立碎字符（如模糊图上的 "1"）不能与相邻真刻度拼数，否则会把好刻度吞掉
+        if (a.confidence < 0.35 || b.confidence < 0.35) continue;
+        const maxH = Math.max(a.bbox.height, b.bbox.height);
+        if (maxH / minH > 2.2) continue;
+        const gap = b.bbox.x - (a.bbox.x + a.bbox.width);
+        if (gap < -minH * 0.5 || gap > Math.max(6, minH * 0.7)) continue;
+        const overlapY =
+          Math.min(a.bbox.y + a.bbox.height, b.bbox.y + b.bbox.height) -
+          Math.max(a.bbox.y, b.bbox.y);
+        if (overlapY < minH * 0.55) continue;
+        const cyA = a.bbox.y + a.bbox.height / 2;
+        const cyB = b.bbox.y + b.bbox.height / 2;
+        if (Math.abs(cyA - cyB) > minH * 0.4) continue;
+        const text = combinedText(a.text, b.text);
+        if (text === null) continue;
+        if (!best || gap < best.gap) best = { i, j, text, gap };
+      }
+    }
+    if (!best) break;
+    const a = result[best.i]!;
+    const b = result[best.j]!;
+    const x0 = Math.min(a.bbox.x, b.bbox.x);
+    const y0 = Math.min(a.bbox.y, b.bbox.y);
+    const x1 = Math.max(a.bbox.x + a.bbox.width, b.bbox.x + b.bbox.width);
+    const y1 = Math.max(a.bbox.y + a.bbox.height, b.bbox.y + b.bbox.height);
+    const merged: FuseOcrItem = {
+      text: best.text,
+      value: parseNumberText(best.text),
+      bbox: { x: x0, y: y0, width: x1 - x0, height: y1 - y0 },
+      confidence: Math.min(a.confidence, b.confidence),
+    };
+    const hi = Math.max(best.i, best.j);
+    const lo = Math.min(best.i, best.j);
+    result.splice(hi, 1);
+    result.splice(lo, 1, merged);
+  }
+  return result;
+}
+
 /** 柱/折线/饼三类图 Tier 0 全链路：几何 + OCR 并行 → fuse → verify → Chart-IR。 */
 export async function analyzeChart(
   bitmap: ImageBitmap,
@@ -155,6 +224,14 @@ async function analyzeBitmap(bitmap: ImageBitmap, options: AnalyzeOptions): Prom
   }
 
   const fuseObserved = (): ChartIR => {
+    // 饼图扇区标签横向相邻（"5" 与 "0%" 是两片），不能做数字碎片合并
+    if (geo.chartType !== "pie") {
+      const mergedObserved = mergeNumericFragments(observed);
+      if (mergedObserved.length !== observed.length) {
+        observed.length = 0;
+        observed.push(...mergedObserved);
+      }
+    }
     if (geo.chartType === "pie" && geo.pie) {
       return fusePieChart({
         imageHash,

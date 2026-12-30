@@ -63,7 +63,13 @@ interface RasterResult {
   ms: number;
   prediction: {
     chartType: string;
-    points: { label: string | null; value: number | null; source?: string; flags?: string[] }[];
+    points: {
+      label: string | null;
+      value: number | null;
+      source?: string;
+      flags?: string[];
+      segments?: (number | null)[];
+    }[];
     conflictReported: boolean;
     unsupported?: string[];
     seriesCount?: number;
@@ -343,7 +349,7 @@ try {
         )) as RasterResult;
         const gold = parseGoldNumbers(task.row.anno);
         const predVals = (res.prediction?.points ?? [])
-          .map((p) => p.value)
+          .flatMap((p) => [p.value, ...(p.segments ?? [])])
           .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
         const rec = res.ok ? matchRecall(gold, predVals) : { gold: gold.length, matched: 0 };
         results[index] = {
@@ -434,6 +440,22 @@ try {
         `- \`${o.id}\`（${o.imgType}）：预测 ${o.predType ?? "∅"}、核验 ${o.status ?? "无"}、数值匹配 ${o.matchedCount}/${o.goldCount}${o.error ? `、错误 ${o.error}` : ""}`,
     );
 
+  const lineRec = (
+    (outcomes.filter((o) => o.chartType === "line").reduce((s, o) => s + o.matchedCount, 0) /
+      Math.max(
+        1,
+        outcomes.filter((o) => o.chartType === "line").reduce((s, o) => s + o.goldCount, 0),
+      )) *
+    100
+  ).toFixed(1);
+  const barRec = (
+    (outcomes.filter((o) => o.chartType === "bar").reduce((s, o) => s + o.matchedCount, 0) /
+      Math.max(
+        1,
+        outcomes.filter((o) => o.chartType === "bar").reduce((s, o) => s + o.goldCount, 0),
+      )) *
+    100
+  ).toFixed(1);
   const report = `# ChartArena 真实照片子集评测（外部基准，本地运行）
 
 > 数据来源：ModelScope \`pspdada/ChartArena\`（<https://modelscope.cn/datasets/pspdada/ChartArena>）；仓库内 \`LICENSE\` 为 Apache-2.0，数据集页面同时标注「仅供学术研究使用」。**图片与标注不复制进本仓库**，本报告只保留聚合指标与哈希前缀；复现需本地运行 \`pnpm bench:chartarena\`（脚本会按需下载到 \`.cache/chartarena\`，已 gitignore）。
@@ -482,21 +504,7 @@ ${failures.length > 0 ? failures.join("\n") : "无"}
 - 本产品只支持柱/折线/饼，ChartArena 的雷达图/箱线图/组合图/流程图/思维导图不在范围内；未启用 Tier 1 VLM。
 - 核验层 \`pass\` 口径已收紧为「至少有一路独立对照证据且未触发冲突」：柱/折线须刻度标定（未标定报 \`no_calibration\`），饼图须全部扇区都有百分比图注且合计 100±2（缺图注的饼图不再按几何角度恒为 100% 判过，改报 \`label_missing\` 警告），所有点都没读出数值也报 \`label_missing\`、置信度上限 0.4；本次 ${passWithGold.length} 个带金标数值的 pass 例中有 ${passClean} 个预测值全部命中、${passMismatch} 个连图型都分错，其余 ${passWithGold.length - passClean - passMismatch} 个为折线标注误读/多系列只覆盖一条曲线（几何与标注同向一致但金标另有其值）。pass 仍不等于完整正确，与合成集的 300/300 不能等同。
 - 结果未人工逐图核验；真实手机翻拍与 ChartArena 的扫描/印刷照片仍非同一分布。
-- 几何层图型分类 ${(classAcc * 100).toFixed(1)}%，但仍有残留问题：紫边手绘斜线柱（\`2181436b\`）经基线切分后已判为柱并分出 4 根，第 4 根右侧被照片裁掉（柱顶 71，估值约 200），核验与数值匹配仍不完整；深蓝背景渐变亮柱（\`07158db1\`）已判为柱但 10 根只分出 8 根（\`419–448\` 漏检、\`339–393\` 相邻两根并成一块）；多系列折线已支持按主色/中性灰拆分：三系列 \`102774a8\` 拆出 3 条按隔点刻度补回 11 个类目后 pass（30/33），五系列 \`0e654ac0\` 拆出 4 条彩色 pass（24/30，灰线未拆出），气泡折线 \`20de364c\` 拆出 3 条（含灰线）数值 24/24 但因气泡标注与几何冲突仍 fail，14 系列 \`17c79247\` 拆出 9 条（72/224）因各系列点数不一且横轴刻度 OCR 缺失仍 fail；黑白印刷靠线型/线宽区分的多线（\`072d9b35\` \`1d4955bc\` 双轴 \`160a072d\`）与暗底/手绘多线仍未拆分；手绘折线失去标定与手绘/随拍印刷的刻度/标注 OCR 召回仍低（折线宽松召回 ${(
-    (outcomes.filter((o) => o.chartType === "line").reduce((s, o) => s + o.matchedCount, 0) /
-      Math.max(
-        1,
-        outcomes.filter((o) => o.chartType === "line").reduce((s, o) => s + o.goldCount, 0),
-      )) *
-    100
-  ).toFixed(1)}%、柱 ${(
-    (outcomes.filter((o) => o.chartType === "bar").reduce((s, o) => s + o.matchedCount, 0) /
-      Math.max(
-        1,
-        outcomes.filter((o) => o.chartType === "bar").reduce((s, o) => s + o.goldCount, 0),
-      )) *
-    100
-  ).toFixed(1)}%），黑白线型拆分、灰线与图内数字标注归组是下一步主要瓶颈。
+- 几何层图型分类 ${(classAcc * 100).toFixed(1)}%，但仍有残留问题：紫边手绘斜线柱（\`2181436b\`）经基线切分后已判为柱并分出 4 根，第 4 根右侧被照片裁掉（柱顶 71，估值约 200），核验与数值匹配仍不完整；深蓝背景渐变亮柱（\`07158db1\`）已判为柱但 10 根只分出 8 根（\`419–448\` 漏检、\`339–393\` 相邻两根并成一块）；第十六轮重写堆叠柱按行中位色分段（\`04ad9a5c\` 5 根柱全部分段，14/20）、分组柱按列色差拆开紧贴异色柱并把低饱和浅黄柱仅纳入柱检测专用掩膜（\`189e4045\` 3→15 pass、\`1d26c339\` 5→10、\`2b2ed07d\` 8→14、\`0ddfa99c\` 8→15），饼图扇区切分重写为多半径中值采样 + 侧向窗口边界（饼图召回 24.7%→43.4%），刻度 OCR 同像素去重/自适应内点容差/下侧外推一跨/同轴数字碎片合并（\`21269f28\` pass 8/14、\`0feb67b2\` 6/6）；多系列折线已支持按主色/中性灰拆分：三系列 \`102774a8\` 拆出 3 条按隔点刻度补回 11 个类目后 pass（30/33），五系列 \`0e654ac0\` 拆出 4 条彩色 pass（24/30，灰线未拆出），气泡折线 \`20de364c\` 拆出 3 条（含灰线）数值 24/24 但因气泡标注与几何冲突仍 fail，14 系列 \`17c79247\` 拆出 11 条（85/224）因各系列点数不一且横轴刻度 OCR 缺失仍 fail；黑白印刷靠线型/线宽区分的多线（\`072d9b35\` \`1d4955bc\` 双轴 \`160a072d\`）、照片双系列（\`00071c7e\` \`160a072d\` \`13d7a61f\`）与暗底/手绘多线仍未拆分；手绘折线失去标定与手绘/随拍印刷的刻度/标注 OCR 召回仍低（折线宽松召回 ${lineRec}%、柱 ${barRec}%），黑白线型拆分、灰线与图内数字标注归组是下一步主要瓶颈。
 `;
 
   if (writeReport) {

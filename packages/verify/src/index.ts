@@ -363,8 +363,14 @@ export function verify(ir: ChartIR): VerificationReport {
   // 6. monotonic_time
   if (ir.xAxis?.kind === "time") {
     const years = ir.xAxis.ticks.map((t) => Number(t.label));
-    const ok = years.every((y, i) => i === 0 || y > (years[i - 1] ?? -Infinity));
-    pushCheck("monotonic_time", ok, ok ? "时间标签递增" : "时间标签非递增");
+    const asc = years.every((y, i) => i === 0 || y > (years[i - 1] ?? -Infinity));
+    const desc = years.every((y, i) => i === 0 || y < (years[i - 1] ?? Infinity));
+    const ok = asc || desc;
+    pushCheck(
+      "monotonic_time",
+      ok,
+      ok ? (asc ? "时间标签递增" : "时间标签递减") : "时间标签顺序异常",
+    );
     if (!ok) {
       conflicts.push({
         target: { seriesId },

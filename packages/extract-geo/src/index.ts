@@ -138,6 +138,79 @@ function labelComponents(mask: Uint8Array, width: number, height: number): Label
   return { comps, labels };
 }
 
+/**
+ * 分组柱拆列：同组不同系列的柱紧挨在一起时，饱和色掩膜把它们连成一个连通域。
+ * 对「宽而实」的连通域逐列取中位色，在颜色突变处切出 1px 缺口再重新连通标记，
+ * 让每组里的各根柱成为独立实心块，交给 pickBars 正常成簇。
+ */
+function splitMultiColorColumns(
+  satMask: Uint8Array,
+  labeled: LabeledComponents,
+  data: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+): LabeledComponents {
+  const splitCols: number[] = [];
+  for (const comp of labeled.comps) {
+    const cw = comp.x1 - comp.x0 + 1;
+    const ch = comp.y1 - comp.y0 + 1;
+    if (cw < 18 || ch < 15) continue;
+    const fill = comp.area / (cw * ch);
+    if (fill < 0.42 || fill > 0.98) continue;
+    const colColor = new Map<number, [number, number, number]>();
+    for (let x = comp.x0; x <= comp.x1; x += 1) {
+      const rs: number[] = [];
+      const gs: number[] = [];
+      const bs: number[] = [];
+      for (let y = comp.y0; y <= comp.y1; y += 1) {
+        if (labeled.labels[y * width + x] !== comp.id) continue;
+        const o = (y * width + x) * 4;
+        rs.push(data[o] ?? 255);
+        gs.push(data[o + 1] ?? 255);
+        bs.push(data[o + 2] ?? 255);
+      }
+      if (rs.length === 0) continue;
+      const mid = (arr: number[]): number => {
+        arr.sort((a, b) => a - b);
+        return arr[arr.length >> 1] ?? 255;
+      };
+      colColor.set(x, [mid(rs), mid(gs), mid(bs)]);
+    }
+    const meanColor = (xa: number, xb: number): [number, number, number] | null => {
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let n = 0;
+      for (let x = xa; x <= xb; x += 1) {
+        const c = colColor.get(x);
+        if (!c) continue;
+        r += c[0];
+        g += c[1];
+        b += c[2];
+        n += 1;
+      }
+      return n > 0 ? [r / n, g / n, b / n] : null;
+    };
+    for (let x = comp.x0 + 4; x <= comp.x1 - 3; x += 1) {
+      const left = meanColor(x - 3, x - 1);
+      const right = meanColor(x, x + 2);
+      if (!left || !right) continue;
+      const d = Math.hypot(left[0] - right[0], left[1] - right[1], left[2] - right[2]);
+      if (d > 48) splitCols.push(x);
+    }
+  }
+  if (splitCols.length === 0) return labeled;
+  const mask = new Uint8Array(satMask);
+  for (const x of splitCols) {
+    for (let y = 0; y < height; y += 1) {
+      if (labeled.labels[y * width + x] !== undefined && labeled.labels[y * width + x]! >= 0) {
+        mask[y * width + x] = 0;
+      }
+    }
+  }
+  return labelComponents(mask, width, height);
+}
+
 function pickBars(
   comps: Component[],
   width: number,
@@ -152,7 +225,7 @@ function pickBars(
     const solids = comps.filter((c) => {
       const cw = c.x1 - c.x0 + 1;
       const ch = c.y1 - c.y0 + 1;
-      if (cw < 10 || ch < 15 || c.area < 150) return false;
+      if (cw < 7 || ch < 15 || c.area < 80) return false;
       if (c.area / (cw * ch) < minFill) return false;
       if (c.x0 <= 0 || c.y0 <= 0 || c.x1 >= width - 1 || c.y1 >= height - 1) return false;
       return ch >= cw * 0.5;
@@ -449,24 +522,106 @@ function stackedSegmentsByColor(
 ): GeoBarSegment[] | null {
   const height = bar.yBottom - bar.yTop;
   if (height < 24) return null;
-  const cx = Math.min(width - 1, Math.max(0, Math.round((bar.x0 + bar.x1 - 1) / 2)));
-  const minRun = Math.max(4, Math.floor(height * 0.12));
-  const segs: GeoBarSegment[] = [];
-  let ref: [number, number, number] | null = null;
-  let runStart = bar.yTop;
-  const flush = (endY: number): void => {
-    if (ref && endY - runStart >= minRun) segs.push({ yTop: runStart, yBottom: endY });
+  // 逐行取柱内像素的中位色，而不是只采中心一列：柱身上的水印/文字只污染一部分像素，中位色不受影响
+  const xa = Math.max(0, bar.x0 + 2);
+  const xb = Math.min(width - 1, bar.x1 - 2);
+  if (xb - xa < 2) return null;
+  const rowColor = (y: number): [number, number, number] => {
+    const rs: number[] = [];
+    const gs: number[] = [];
+    const bs: number[] = [];
+    for (let x = xa; x <= xb; x += 1) {
+      const o = (y * width + x) * 4;
+      rs.push(data[o] ?? 255);
+      gs.push(data[o + 1] ?? 255);
+      bs.push(data[o + 2] ?? 255);
+    }
+    const mid = (arr: number[]): number => {
+      arr.sort((a, b) => a - b);
+      return arr[arr.length >> 1] ?? 255;
+    };
+    return [mid(rs), mid(gs), mid(bs)];
   };
+  interface Run {
+    top: number;
+    bottom: number;
+    color: [number, number, number];
+  }
+  const dist = (a: [number, number, number], b: [number, number, number]): number =>
+    Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  const raw: Run[] = [];
   for (let y = bar.yTop; y < bar.yBottom; y += 1) {
-    const o = (y * width + cx) * 4;
-    const c: [number, number, number] = [data[o] ?? 255, data[o + 1] ?? 255, data[o + 2] ?? 255];
-    if (!ref || Math.hypot(c[0] - ref[0], c[1] - ref[1], c[2] - ref[2]) > 60) {
-      flush(y);
-      ref = c;
-      runStart = y;
+    const c = rowColor(y);
+    const last = raw[raw.length - 1];
+    if (!last || dist(c, last.color) > 42) {
+      raw.push({ top: y, bottom: y + 1, color: c });
+    } else {
+      const n = last.bottom - last.top;
+      last.color = [
+        (last.color[0] * n + c[0]) / (n + 1),
+        (last.color[1] * n + c[1]) / (n + 1),
+        (last.color[2] * n + c[2]) / (n + 1),
+      ];
+      last.bottom = y + 1;
     }
   }
-  flush(bar.yBottom);
+  // 相邻同色段再并（抗锯齿过渡行会把一段切成两段色差略大于阈值的 run）
+  for (let i = 0; i + 1 < raw.length;) {
+    if (dist(raw[i]!.color, raw[i + 1]!.color) <= 46) {
+      const a = raw[i]!;
+      const b = raw[i + 1]!;
+      const na = a.bottom - a.top;
+      const nb = b.bottom - b.top;
+      a.color = [
+        (a.color[0] * na + b.color[0] * nb) / (na + nb),
+        (a.color[1] * na + b.color[1] * nb) / (na + nb),
+        (a.color[2] * na + b.color[2] * nb) / (na + nb),
+      ];
+      a.bottom = b.bottom;
+      raw.splice(i + 1, 1);
+    } else {
+      i += 1;
+    }
+  }
+  // 抗锯齿过渡/水印/噪点造成的短 run：并入颜色最接近的邻段，不单独成段
+  const minRun = Math.max(4, Math.floor(height * 0.12));
+  const minEdgeRun = Math.max(3, Math.floor(height * 0.015));
+  for (;;) {
+    if (raw.length <= 1) break;
+    let worst = -1;
+    let worstLen = Infinity;
+    for (let i = 0; i < raw.length; i += 1) {
+      const r = raw[i]!;
+      const atEdge = i === 0 || i === raw.length - 1;
+      const len = r.bottom - r.top;
+      if (len >= (atEdge ? minEdgeRun : minRun)) continue;
+      if (len < worstLen) {
+        worstLen = len;
+        worst = i;
+      }
+    }
+    if (worst < 0) break;
+    const cur = raw[worst]!;
+    const prev = raw[worst - 1];
+    const next = raw[worst + 1];
+    if (prev && next) {
+      if (dist(cur.color, prev.color) <= dist(cur.color, next.color)) {
+        prev.bottom = cur.bottom;
+      } else {
+        next.top = cur.top;
+      }
+      raw.splice(worst, 1);
+    } else if (prev) {
+      prev.bottom = cur.bottom;
+      raw.splice(worst, 1);
+    } else if (next) {
+      next.top = cur.top;
+      raw.splice(worst, 1);
+    } else {
+      break;
+    }
+  }
+  const segs: GeoBarSegment[] = raw.map((r) => ({ yTop: r.top, yBottom: r.bottom }));
   return segs.length >= 2 ? segs : null;
 }
 
@@ -1074,10 +1229,10 @@ function tryPieFromSeed(
     }
   }
 
-  // 采样一圈（沿椭圆参数角）。两段式：
-  // 1) 先走高饱和路径（0.78/0.68/0.86 上首个 chroma ≥40 的点），印刷/合成饼图沿用原口径；
-  // 2) 高饱和点不足一半（彩铅/淡彩扇区 chroma 常 18–40）才改走低饱和路径：在 5 个半径上取
-  //    chroma ≥12 的颜色中值（个别半径可能压到文字/白色描边的抗锯齿过渡色，中值剔除离群值）。
+  // 采样一圈（沿椭圆参数角）：每个角度在 6 个半径（0.52–0.92R）上采样，只保留「扇区墨迹」样本
+  // （排除近白纸面/白色分隔描边，以及压在扇区上的深色文字），逐通道取中值作为该角度的颜色。
+  // 早期两段式（高饱和优先、不足 80% 才走低饱和）在同色系深浅不同的扇区上会把相邻扇区并成一块
+  // （明度差 ~45 的相邻色低于原阈值 90），且图内文字压在采样环上会把一个扇区切断。
   const BINS = 720;
   const angOf = (i: number): number => ((i + 0.5) / BINS) * Math.PI * 2;
   const sampleAt = (
@@ -1091,56 +1246,61 @@ function tryPieFromSeed(
     const c = colorAt(data, width, height, px, py);
     return c && c[3] >= 16 ? c : null;
   };
-  const high: (readonly [number, number, number, number] | null)[] = [];
-  let highCount = 0;
+  // 样本分两类：正常扇区墨迹（ink），以及「偏暗低饱和」像素（dark，可能是压在扇区上的文字，
+  // 也可能是本来就深、饱和度低的扇区/彩铅填充）。每个角度优先取 ink 的中值，ink 不足 2 个时
+  // 才退回 dark——文字只会出现在少数半径上，中值天然压制它；整角都是深色低饱和时说明这就是扇区本色。
+  const classify = (c: readonly [number, number, number, number]): "ink" | "dark" | null => {
+    const mx = Math.max(c[0], c[1], c[2]);
+    const mn = Math.min(c[0], c[1], c[2]);
+    const chroma = mx - mn;
+    const lum = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+    if (lum >= 236 && chroma < 18) return null;
+    if (lum < 92 && chroma < 34) return "dark";
+    return chroma >= 10 || lum <= 224 ? "ink" : null;
+  };
+  const medianOf = (arr: number[]): number => {
+    arr.sort((p, q) => p - q);
+    const m = arr.length >> 1;
+    return arr.length % 2 ? arr[m]! : (arr[m - 1]! + arr[m]!) / 2;
+  };
+  const colors: (readonly [number, number, number, number] | null)[] = [];
+  let coloredBins = 0;
   for (let i = 0; i < BINS; i += 1) {
     const ang = angOf(i);
-    let found: readonly [number, number, number, number] | null = null;
-    for (const frac of [0.78, 0.68, 0.86]) {
+    const inkR: number[] = [];
+    const inkG: number[] = [];
+    const inkB: number[] = [];
+    const darkR: number[] = [];
+    const darkG: number[] = [];
+    const darkB: number[] = [];
+    for (const frac of [0.52, 0.6, 0.68, 0.76, 0.84, 0.92]) {
       const c = sampleAt(ang, frac);
       if (!c) continue;
-      if (Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2]) >= 40) {
-        found = c;
-        break;
+      const kind = classify(c);
+      if (kind === "ink") {
+        inkR.push(c[0]);
+        inkG.push(c[1]);
+        inkB.push(c[2]);
+      } else if (kind === "dark") {
+        darkR.push(c[0]);
+        darkG.push(c[1]);
+        darkB.push(c[2]);
       }
     }
-    if (found) highCount += 1;
-    high.push(found);
-  }
-  const relaxed = highCount < BINS * 0.8;
-  const colors: (readonly [number, number, number, number] | null)[] = relaxed ? [] : high;
-  let coloredBins = highCount;
-  if (relaxed) {
-    coloredBins = 0;
-    for (let i = 0; i < BINS; i += 1) {
-      const ang = angOf(i);
-      const rs: number[] = [];
-      const gs: number[] = [];
-      const bs: number[] = [];
-      for (const frac of [0.78, 0.72, 0.84, 0.68, 0.88]) {
-        const c = sampleAt(ang, frac);
-        if (!c) continue;
-        if (Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2]) < 12) continue;
-        rs.push(c[0]);
-        gs.push(c[1]);
-        bs.push(c[2]);
-      }
-      if (rs.length > 0) {
-        rs.sort((p, q) => p - q);
-        gs.sort((p, q) => p - q);
-        bs.sort((p, q) => p - q);
-        const mid = Math.floor(rs.length / 2);
-        colors.push([rs[mid]!, gs[mid]!, bs[mid]!, 255]);
-        coloredBins += 1;
-      } else {
-        colors.push(null);
-      }
+    if (inkR.length >= 2) {
+      colors.push([medianOf(inkR), medianOf(inkG), medianOf(inkB), 255]);
+      coloredBins += 1;
+    } else if (darkR.length >= 3) {
+      colors.push([medianOf(darkR), medianOf(darkG), medianOf(darkB), 255]);
+      coloredBins += 1;
+    } else {
+      colors.push(null);
     }
   }
-  // 整圈几乎都要有彩色：饼图在 0.68–0.9R 处是连续填满的圆盘；
+  // 整圈几乎都要有颜色：饼图在 0.52–0.92R 处是连续填满的圆盘；
   // 一排柱子里取到的「方盒」只有柱子落在圆周上、柱间空白占多数；空心边框/稀疏图形同理。
   if (coloredBins < BINS * 0.8) return null;
-  // 径向一致性：真饼图在任一角度的 0.3–0.9R 上都是同一扇区的同一种颜色（中心到边缘连续填充）。
+  // 径向一致性：真饼图在任一角度的 0.3–0.75R 上都是同一扇区的同一种颜色（中心到边缘连续填充）。
   // 一排柱子拼出的「方盒」、空心边框、稀疏图形沿半径会穿过空白或不同色块，过不了这一关。
   {
     const RAD = 360;
@@ -1174,10 +1334,9 @@ function tryPieFromSeed(
     }
     if (good < RAD * 0.75) return null;
   }
-  // 彩铅笔触噪声：沿角度方向做 ±2 格中值滤波（中值保留扇区边界的阶跃，均值会把边界糊掉）。
-  // 只在低饱和路径生效；高饱和印刷/合成图沿用原始采样与阈值，避免边界角度被平滑挪动。
+  // 角度方向中值滤波（±2 格）：压制压缩噪声与 JPEG 块效应，同时保留扇区边界的阶跃
   const smoothed: (readonly [number, number, number, number] | null)[] = [];
-  for (let i = 0; i < BINS && relaxed; i += 1) {
+  for (let i = 0; i < BINS; i += 1) {
     const rs: number[] = [];
     const gs: number[] = [];
     const bs: number[] = [];
@@ -1192,88 +1351,134 @@ function tryPieFromSeed(
       smoothed.push(null);
       continue;
     }
-    rs.sort((p, q) => p - q);
-    gs.sort((p, q) => p - q);
-    bs.sort((p, q) => p - q);
-    const mid = Math.floor(rs.length / 2);
-    smoothed.push([rs[mid]!, gs[mid]!, bs[mid]!, 255]);
+    smoothed.push([medianOf(rs), medianOf(gs), medianOf(bs), 255]);
   }
+
+  const medianRange = (
+    arr: (readonly [number, number, number, number] | null)[],
+    start: number,
+    count: number,
+  ): readonly [number, number, number, number] | null => {
+    const rs: number[] = [];
+    const gs: number[] = [];
+    const bs: number[] = [];
+    for (let k = 0; k < count; k += 1) {
+      const c = arr[(((start + k) % BINS) + BINS) % BINS];
+      if (!c) continue;
+      rs.push(c[0]);
+      gs.push(c[1]);
+      bs.push(c[2]);
+    }
+    if (rs.length === 0) return null;
+    return [medianOf(rs), medianOf(gs), medianOf(bs), 255];
+  };
+  // 边界检测：比较边界两侧各 SIDE 格（1.5°）的中位色，而不是只比相邻两格。
+  // 照片里相邻扇区的分界经 JPEG/缩放会糊成 1–2° 的过渡带，相邻格差被摊薄到阈值以下
+  // （浅蓝相邻扇区只差 23，相邻格最大差仅 12.9）；两侧窗口中位色仍保留完整色差。
+  const SIDE = 3;
+  const STEP_T = 14;
+  const scores = new Float64Array(BINS);
+  for (let i = 0; i < BINS; i += 1) {
+    const left = medianRange(smoothed, i - SIDE, SIDE);
+    const right = medianRange(smoothed, i, SIDE);
+    scores[i] = left && right ? colorDist(left, right) : 0;
+  }
+  // 非极大值抑制：过渡带 ±SIDE 格内只保留得分最高的一处，避免一个边界切出多条
+  const boundaries: number[] = [];
+  const order = Array.from({ length: BINS }, (_, i) => i).sort((a, b) => scores[b]! - scores[a]!);
+  for (const i of order) {
+    if (scores[i]! <= STEP_T) break;
+    const near = boundaries.some((u) => {
+      const d = Math.abs(i - u);
+      return Math.min(d, BINS - d) <= SIDE;
+    });
+    if (!near) boundaries.push(i);
+  }
+  if (boundaries.length < 2) return null;
+  // 阶跃处得分平台覆盖 ±SIDE 格且相等，取平台中心作为边界位置（否则边界会偏到平台一端 0.5–1.5°）
+  const centered = boundaries.map((i) => {
+    const best = scores[i]!;
+    let sum = 0;
+    let cnt = 0;
+    for (let k = -SIDE; k <= SIDE; k += 1) {
+      const j = (((i + k) % BINS) + BINS) % BINS;
+      if (scores[j]! >= best - 1e-6) {
+        sum += k;
+        cnt += 1;
+      }
+    }
+    return (((i + Math.round(sum / Math.max(1, cnt))) % BINS) + BINS) % BINS;
+  });
+  boundaries.length = 0;
+  boundaries.push(...centered);
+  boundaries.sort((a, b) => a - b);
 
   interface Run {
     start: number;
     end: number;
-    ref: readonly [number, number, number, number];
   }
   const runs: Run[] = [];
-  let run: Run | null = null;
-  let gap = 0;
-  let runCount = 0;
-  let runR = 0;
-  let runG = 0;
-  let runB = 0;
-  for (let i = 0; i < BINS; i += 1) {
-    const c = (relaxed ? smoothed[i] : colors[i]) ?? null;
-    if (!c) {
-      if (run) {
-        gap += 1;
-        if (gap >= 2) {
-          run.end = i - gap;
-          if (run.end > run.start) runs.push(run);
-          run = null;
-          gap = 0;
-        }
+  for (let k = 0; k < boundaries.length; k += 1) {
+    const start = boundaries[k]!;
+    const next = boundaries[(k + 1) % boundaries.length]!;
+    const end = next <= start ? next + BINS : next;
+    runs.push({ start, end });
+  }
+  const runMedian = (r: Run): readonly [number, number, number, number] =>
+    medianRange(colors, r.start, r.end - r.start) ?? [0, 0, 0, 255];
+  const sweepOf = (r: Run): number => ((r.end - r.start) / BINS) * 360;
+  const MERGE_T = 9;
+  // 合并相邻的同色段（噪声造成的伪边界）；首尾环绕同理
+  let mergedAny = true;
+  while (mergedAny && runs.length > 1) {
+    mergedAny = false;
+    for (let k = 0; k < runs.length; k += 1) {
+      const a = runs[k]!;
+      const b = runs[(k + 1) % runs.length]!;
+      if (colorDist(runMedian(a), runMedian(b)) >= MERGE_T) continue;
+      if (k === runs.length - 1) {
+        runs[0] = { start: a.start - BINS, end: b.end };
+        runs.pop();
+      } else {
+        runs[k] = { start: a.start, end: b.end };
+        runs.splice(k + 1, 1);
+      }
+      mergedAny = true;
+      break;
+    }
+  }
+  // 压在扇区上的图内文字/标注会在角度上切出一小段异色（两侧同色、中间一段暗色）。
+  // 若某段很窄（< 15°）且两侧颜色一致、它本身与两侧都差 > 20，判为覆盖层，剔掉并与两侧合并。
+  for (let k = 0; k < runs.length && runs.length >= 3;) {
+    const n = runs.length;
+    const prev = runs[(k - 1 + n) % n]!;
+    const cur = runs[k]!;
+    const next = runs[(k + 1) % n]!;
+    const mPrev = runMedian(prev);
+    const mCur = runMedian(cur);
+    const mNext = runMedian(next);
+    if (
+      sweepOf(cur) < 15 &&
+      colorDist(mPrev, mNext) < MERGE_T &&
+      colorDist(mCur, mPrev) > 20 &&
+      colorDist(mCur, mNext) > 20
+    ) {
+      if (k === 0) {
+        runs[n - 1] = { start: prev.start, end: next.end };
+        runs.splice(0, 2);
+      } else {
+        runs[k - 1] = { start: prev.start, end: next.end };
+        runs.splice(k, 2);
       }
       continue;
     }
-    if (run && gap > 0) {
-      // 小间隙（1 格）视作平滑，继续同一扇区
-      gap = 0;
-    }
-    if (!run) {
-      run = { start: i, end: i, ref: c };
-      runCount = 1;
-      runR = c[0];
-      runG = c[1];
-      runB = c[2];
-    } else if (colorDist(c, run.ref) > (relaxed ? 55 : 90)) {
-      run.end = i;
-      runs.push(run);
-      run = { start: i, end: i, ref: c };
-      runCount = 1;
-      runR = c[0];
-      runG = c[1];
-      runB = c[2];
-    } else {
-      run.end = i;
-      if (relaxed) {
-        // 参考色随扇区内渐变缓慢更新（彩铅/渐变填充），突变仍由阈值触发切分
-        runCount += 1;
-        runR += c[0];
-        runG += c[1];
-        runB += c[2];
-        run.ref = [runR / runCount, runG / runCount, runB / runCount, 255];
-      }
-    }
-  }
-  if (run) {
-    run.end = Math.min(BINS, gap > 0 ? BINS - gap : BINS);
-    if (run.end > run.start) runs.push(run);
-  }
-
-  // 首尾相接的同一扇区合并
-  if (runs.length >= 2) {
-    const first = runs[0]!;
-    const last = runs[runs.length - 1]!;
-    if (first.start === 0 && last.end >= BINS - 2 && colorDist(first.ref, last.ref) <= 60) {
-      first.start = last.start - BINS;
-      runs.pop();
-    }
+    k += 1;
   }
 
   const slices: GeoPieSlice[] = [];
   for (const r of runs) {
-    const sweep = ((r.end - r.start) / BINS) * 360;
-    if (sweep < 6) continue;
+    const sweep = sweepOf(r);
+    if (sweep < 3.2) continue;
     const startAngle = ((((r.start / BINS) * 360) % 360) + 360) % 360;
     const endAngle = startAngle + sweep;
     slices.push({ startAngle, endAngle });
@@ -2392,12 +2597,12 @@ function extractColorLineSeries(
         const fit = rayFit(m.r, m.g, m.b, o);
         const tf = rayFit(o.r, o.g, o.b, m);
         return (
-          fit.res <= 32 &&
-          tf.res <= 32 &&
-          fit.t >= 0.4 &&
-          fit.t <= 1.6 &&
-          tf.t >= 0.5 &&
-          tf.t <= 1.4
+          fit.res <= 22 &&
+          tf.res <= 22 &&
+          fit.t >= 0.55 &&
+          fit.t <= 1.5 &&
+          tf.t >= 0.65 &&
+          tf.t <= 1.35
         );
       });
       if (near) {
@@ -2414,11 +2619,11 @@ function extractColorLineSeries(
   };
   const colored = dedupe(
     modes.filter((m) => chromaOf(m) >= 50),
-    40,
+    26,
   );
   const coloredMax = colored[0]?.weight ?? 0;
   const minColorWeight = Math.max(90, coloredMax * 0.03);
-  const coloredProtos = colored.filter((m) => m.weight >= minColorWeight).slice(0, 12);
+  const coloredProtos = colored.filter((m) => m.weight >= minColorWeight).slice(0, 16);
   const grayProtos = dedupe(
     modes.filter((m) => {
       if (chromaOf(m) > 25) return false;
@@ -2728,7 +2933,30 @@ export function analyzePixels(
   }
 
   // 2) 柱状图（先竖向；竖向找不到再试横向条形图）
-  let picked = pickBars(satLabeled.comps, width, height);
+  // 柱检测专用掩膜：扫描/翻拍会把浅黄色柱洗淡到 chroma 30–40（仍明显偏黄，纸面/灰底三通道接近），
+  // 只在柱检测里把「亮且偏黄」的淡色补进掩膜，避免整根浅黄柱碎成空白；饼图/折线仍用原始 satMask。
+  const barMask = new Uint8Array(satMask);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const i = y * width + x;
+      if (barMask[i]) continue;
+      const o = i * 4;
+      if (data[o + 3]! < 16) continue;
+      const r = data[o]!;
+      const g = data[o + 1]!;
+      const b = data[o + 2]!;
+      const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+      if (chroma >= 25 && r >= 170 && g >= 160 && r - b >= 22 && g - b >= 16) barMask[i] = 1;
+    }
+  }
+  const barLabeled = splitMultiColorColumns(
+    barMask,
+    labelComponents(barMask, width, height),
+    data,
+    width,
+    height,
+  );
+  let picked = pickBars(barLabeled.comps, width, height);
   if (picked.bars.length < 2) {
     const darkLabeled = labelComponents(darkMask, width, height);
     picked = pickBars(darkLabeled.comps, width, height);
@@ -2736,6 +2964,12 @@ export function analyzePixels(
   let bars = picked.bars;
   let horizontal = false;
   let closedBars = false;
+  // 深色海报里的亮柱：若亮区检出的柱明显多于饱和色/深色掩膜检出的（后者常只捡到几块反光/装饰），改用亮柱
+  const brightBars = pickBrightBars(data, width, height);
+  if (brightBars.length >= 2 && brightBars.length > bars.length) {
+    bars = brightBars;
+    closedBars = true;
+  }
   if (bars.length < 2) {
     bars = pickHorizontalBars(satLabeled.comps, width, height);
     if (bars.length < 2) {

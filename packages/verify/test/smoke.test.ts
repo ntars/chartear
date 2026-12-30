@@ -180,3 +180,37 @@ describe("@chartear/verify 双轴/堆叠明示与降权", () => {
     expect(report.checks.find((c) => c.id === "stacked_sum")?.passed).toBe(false);
   });
 });
+
+describe("@chartear/verify 时间轴单调（第十六轮：降序年份同样通过）", () => {
+  it("时间标签严格递减 → monotonic_time 通过且不报 tick_irregular", () => {
+    const ir = makeIr();
+    ir.xAxis = {
+      kind: "time",
+      calibrated: true,
+      ticks: ["2024", "2023", "2022", "2021", "2020"].map((label, i) => ({
+        value: i,
+        label,
+        pixel: 0.2 + i * 0.1,
+      })),
+    };
+    const report = verify(ir);
+    expect(report.checks.find((c) => c.id === "monotonic_time")?.passed).toBe(true);
+    expect(report.conflicts.some((c) => c.kind === "tick_irregular")).toBe(false);
+  });
+
+  it("时间标签乱序 → monotonic_time 失败并报 tick_irregular", () => {
+    const ir = makeIr();
+    ir.xAxis = {
+      kind: "time",
+      calibrated: true,
+      ticks: ["2022", "2024", "2021", "2023", "2020"].map((label, i) => ({
+        value: i,
+        label,
+        pixel: 0.2 + i * 0.1,
+      })),
+    };
+    const report = verify(ir);
+    expect(report.checks.find((c) => c.id === "monotonic_time")?.passed).toBe(false);
+    expect(report.conflicts.some((c) => c.kind === "tick_irregular")).toBe(true);
+  });
+});
