@@ -226,6 +226,31 @@ export function applyCalibration(reg: Regression, pixel: number): number {
   return reg.log ? 10 ** raw : raw;
 }
 
+/**
+ * 标定可信度校验：用刻度标定去量数据点时，若有点的外推值超出刻度值范围半个跨度以上，
+ * 说明刻度列读残/读错（例如只读到 9/12/15/27 却去量顶部接近 40 的点），标定不可信，宁可不标定。
+ * 正常柱顶略高于最高刻度（< 半个刻度跨度）仍通过。
+ */
+function calibrationPlausible(cal: Calibration, pixels: number[]): boolean {
+  if (pixels.length === 0) return true;
+  const values = cal.ticks.map((t) => t.value);
+  const lo = Math.min(...values);
+  const hi = Math.max(...values);
+  const log = cal.reg.log;
+  const loT = log ? Math.log10(Math.max(lo, 1e-12)) : lo;
+  const hiT = log ? Math.log10(Math.max(hi, 1e-12)) : hi;
+  const span = hiT - loT;
+  if (!(span > 0)) return false;
+  for (const px of pixels) {
+    const v = applyCalibration(cal.reg, px);
+    if (!Number.isFinite(v)) return false;
+    if (log && v <= 0) return false;
+    const t = log ? Math.log10(v) : v;
+    if (t > hiT + span * 0.5 || t < loT - span * 0.5) return false;
+  }
+  return true;
+}
+
 /** 标签文字的末位精度单位："15" → 1，"24.6" → 0.1；用于吸收几何 ±1 像素量化误差。 */
 function labelPrecisionUnit(text: string): number {
   const compact = text.replace(/,/g, "");
@@ -276,18 +301,24 @@ function calibrateAxis(
   imageSize: number,
 ): Calibration | null {
   // 刻度标签成列/成行对齐：y 轴按右边缘聚类（取成员最多的一列），x 轴按纵向中心聚成一行；
-  // 剔除轴标题等离群文字。
-  const clusters = new Map<number, FuseOcrItem[]>();
-  for (const item of tickItems) {
-    const key =
-      axis === "y"
-        ? Math.round((item.bbox.x + item.bbox.width) / 12)
-        : Math.round((item.bbox.y + item.bbox.height / 2) / 8);
-    const list = clusters.get(key) ?? [];
-    list.push(item);
-    clusters.set(key, list);
+  // 剔除轴标题等离群文字。聚类用「排序后相邻间距 > 容差才断开」而不是固定桶：
+  // 刻度右对齐，但 OCR 框宽度略有出入时右边缘可差 2–4px，小图上固定 12px 桶会把同一列劈成两桶。
+  const keyOf = (item: FuseOcrItem): number =>
+    axis === "y" ? item.bbox.x + item.bbox.width : item.bbox.y + item.bbox.height / 2;
+  const gapTol = axis === "y" ? 10 : 8;
+  const sortedItems = [...tickItems].sort((a, b) => keyOf(a) - keyOf(b));
+  const clusters: FuseOcrItem[][] = [];
+  let current: FuseOcrItem[] = [];
+  for (const item of sortedItems) {
+    const prev = current[current.length - 1];
+    if (prev && keyOf(item) - keyOf(prev) > gapTol) {
+      clusters.push(current);
+      current = [];
+    }
+    current.push(item);
   }
-  const bestCluster = [...clusters.values()].sort((a, b) => b.length - a.length)[0] ?? [];
+  if (current.length > 0) clusters.push(current);
+  const bestCluster = clusters.sort((a, b) => b.length - a.length)[0] ?? [];
   if (bestCluster.length < 2) return null;
   tickItems = bestCluster;
 
@@ -491,7 +522,15 @@ export function fuseBarChart(input: FuseBarInput): ChartIR {
     const cy = item.bbox.y + item.bbox.height / 2;
     return cx < plotLeft - 2 && cy > topMost - 60 && cy < baseline + 40;
   });
-  const calibrated = calibrateY(tickItems, imageHeight);
+  const rawCalibrated = calibrateY(tickItems, imageHeight);
+  const calibrated =
+    rawCalibrated &&
+    calibrationPlausible(
+      rawCalibrated,
+      bars.map((b) => b.yTop),
+    )
+      ? rawCalibrated
+      : null;
   const rightTicks = rightAxisTicks(
     usable,
     Math.max(...bars.map((b) => b.x1)),
@@ -500,7 +539,15 @@ export function fuseBarChart(input: FuseBarInput): ChartIR {
     baseline - topMost,
   );
   const rightAxis = rightTicks !== null;
-  const rightCal = rightTicks ? calibrateY(rightTicks, imageHeight) : null;
+  const rawRightCal = rightTicks ? calibrateY(rightTicks, imageHeight) : null;
+  const rightCal =
+    rawRightCal &&
+    calibrationPlausible(
+      rawRightCal,
+      bars.map((b) => b.yTop),
+    )
+      ? rawRightCal
+      : null;
 
   // 数据标签：位于柱区内部、柱顶附近的数字
   const labelItems = usable.filter((item) => {
@@ -1001,17 +1048,35 @@ export function fuseLineChart(input: FuseLineInput): ChartIR {
   const left = Math.min(...rawPoints.map((p) => p.x));
   const right = Math.max(...rawPoints.map((p) => p.x));
 
+  const tickBand = (item: FuseOcrItem): boolean => {
+    const cy = item.bbox.y + item.bbox.height / 2;
+    return cy > top - Math.max(120, imageHeight * 0.35) && cy < Math.min(imageHeight, bottom + 110);
+  };
   const tickItems = usable.filter((item) => {
     if (item.value === null) return false;
     const cx = item.bbox.x + item.bbox.width / 2;
-    const cy = item.bbox.y + item.bbox.height / 2;
-    return (
-      cx < left - 2 &&
-      cy > top - Math.max(120, imageHeight * 0.35) &&
-      cy < Math.min(imageHeight, bottom + 110)
-    );
+    return cx < left - 2 && tickBand(item);
   });
-  const calibrated = calibrateY(tickItems, imageHeight);
+  const plausible = (cal: ReturnType<typeof calibrateY>): ReturnType<typeof calibrateY> =>
+    cal &&
+    calibrationPlausible(
+      cal,
+      rawPoints.map((p) => p.y),
+    )
+      ? cal
+      : null;
+  let calibrated = plausible(calibrateY(tickItems, imageHeight));
+  if (!calibrated) {
+    // 未标定回退：最左数据点有时是图例/装饰噪声（落点偏左），或刻度文字紧贴首点右侧；
+    // 把刻度列搜索放宽到「最左点 + 12% 图宽」，靠按列聚类（取成员最多一列）+ 一致集剔除数据标签
+    const relaxedLeft = left + Math.max(12, imageWidth * 0.12);
+    const relaxedTicks = usable.filter((item) => {
+      if (item.value === null) return false;
+      const cx = item.bbox.x + item.bbox.width / 2;
+      return cx < relaxedLeft && tickBand(item);
+    });
+    calibrated = plausible(calibrateY(relaxedTicks, imageHeight));
+  }
   const rightAxis =
     rightAxisTicks(
       usable,

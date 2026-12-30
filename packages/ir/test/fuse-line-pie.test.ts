@@ -351,3 +351,55 @@ describe("@chartear/ir fuseLineChart 标签位置约束", () => {
     expect(points[1]!.valueText).toBe("40");
   });
 });
+
+describe("@chartear/ir 标定可信度与折线刻度放宽回退", () => {
+  it("残刻度外推明显超出刻度范围 → 判标定不可信，不标定、数值留空", () => {
+    const ir = fuseLineChart({
+      imageHash: "sha256:implausible-cal",
+      geo: {
+        imageWidth: 400,
+        imageHeight: 300,
+        plotBox: null,
+        points: [
+          { x: 120, y: 60 },
+          { x: 200, y: 40 },
+          { x: 280, y: 50 },
+        ],
+      },
+      ocr: [
+        // 两个紧挨着的残刻度（10、20 只差 10px），按它外推到点会得到远大于刻度范围的数
+        item("10", 10, 70, 150),
+        item("20", 20, 70, 140),
+      ],
+    });
+    expect(ir.yAxis?.calibrated).toBe(false);
+    expect(ir.series[0]!.points.every((p) => p.value === null)).toBe(true);
+    expect(ir.series[0]!.points.every((p) => p.flags?.includes("no_calibration"))).toBe(true);
+  });
+
+  it("刻度列紧贴最左点右侧（left-2 之外但 left+12% 之内）→ 放宽回退仍能标定", () => {
+    const ir = fuseLineChart({
+      imageHash: "sha256:relaxed-ticks",
+      geo: {
+        imageWidth: 400,
+        imageHeight: 300,
+        plotBox: null,
+        points: [
+          { x: 100, y: 110 },
+          { x: 200, y: 70 },
+          { x: 300, y: 90 },
+        ],
+      },
+      ocr: [
+        // cx=105：不在严格刻度列（cx < left-2 = 98）里，但在放宽范围（< left+12%×400 = 148）内
+        item("0", 0, 105, 200),
+        item("50", 50, 105, 100),
+      ],
+    });
+    expect(ir.yAxis?.calibrated).toBe(true);
+    const values = ir.series[0]!.points.map((p) => p.value);
+    expect(values[0]).toBeCloseTo(45, 0);
+    expect(values[1]).toBeCloseTo(65, 0);
+    expect(values[2]).toBeCloseTo(55, 0);
+  });
+});

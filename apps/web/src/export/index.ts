@@ -40,6 +40,7 @@ const CONFLICT_KIND_LABEL: Record<string, string> = {
   vlm_only: "仅模型估计",
   dual_axis: "双轴图（只按左轴读）",
   stacked_chart: "堆叠柱（只读底段）",
+  label_missing: "图上标注缺失",
 };
 
 function escapeHtml(value: string): string {

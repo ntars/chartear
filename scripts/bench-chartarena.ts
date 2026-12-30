@@ -37,6 +37,7 @@ const HELP = `ChartArena 真实照片子集评测（外部数据，本地按需�
   --lang <zh|en>      语言子集（默认 zh；本产品 OCR 以中文为主）
   --limit <n>         只跑前 n 例（冒烟用）
   --out <file>        报告输出路径（默认 docs/bench-chartarena.md）
+  --json <file>       另存逐例明细 JSON（含点标签/数值/来源/标记/冲突，供问题分析）
   --no-write          只打印指标，不写报告
   --verbose           打印每例预测与匹配情况
   --concurrency <n>   并行页面数（默认 2）
@@ -62,9 +63,15 @@ interface RasterResult {
   ms: number;
   prediction: {
     chartType: string;
-    points: { label: string | null; value: number | null }[];
+    points: { label: string | null; value: number | null; source?: string; flags?: string[] }[];
     conflictReported: boolean;
+    unsupported?: string[];
+    seriesCount?: number;
+    calibrated?: boolean;
+    calibSource?: string | null;
   } | null;
+  conflicts: { kind: string; messageToUser: string; target?: { pointIndex?: number } }[];
+  rightCalibrated: boolean;
   answered: string | null;
   verification: string | null;
   confidence: number | null;
@@ -138,6 +145,7 @@ async function ensureFile(path: string, urlPath: string, retries = 3): Promise<v
 
 interface CaseOutcome {
   id: string;
+  detail?: RasterResult;
   chartType: "bar" | "line" | "pie";
   imgType: string;
   lang: string;
@@ -158,6 +166,7 @@ const parsed = parseArgs({
     lang: { type: "string" },
     limit: { type: "string" },
     out: { type: "string" },
+    json: { type: "string" },
     "no-write": { type: "boolean", default: false },
     verbose: { type: "boolean", default: false },
     concurrency: { type: "string" },
@@ -339,6 +348,7 @@ try {
         const rec = res.ok ? matchRecall(gold, predVals) : { gold: gold.length, matched: 0 };
         results[index] = {
           id: task.id,
+          detail: res,
           chartType: task.chartType,
           imgType: task.row.img_type,
           lang: task.row.lang_type,
@@ -438,7 +448,7 @@ try {
 | 管线成功产出 IR | ${(okRate * 100).toFixed(1)}% | 未抛异常即计入 |
 | 图型分类准确率 | ${(classAcc * 100).toFixed(1)}% | 预测 bar/line/pie vs 数据集 chart_type |
 | 核验状态 pass / warn / fail / 无 | ${statusCount.pass} / ${statusCount.warn} / ${statusCount.fail} / ${statusCount.none} | 真实照片上的自检状态分布 |
-| pass 中「分类正确且预测值全部命中金标」 | ${passClean} / ${passWithGold.length} | 有金标数值的 pass 例里，没有一条预测值落在金标 ±5% 之外；其余 pass 存在漏读多系列或误分类（pass 只表示未触发冲突，不等于完整正确） |
+| pass 中「分类正确且预测值全部命中金标」 | ${passClean} / ${passWithGold.length} | 有金标数值的 pass 例里，没有一条预测值落在金标 ±5% 之外；其余 pass 为折线多系列/标注误读（pass 只表示有对照证据且未触发冲突，不等于完整正确） |
 | 宽松数值召回（micro） | ${(microRecall * 100).toFixed(1)}% | anno 表格跳过首列类别后抽纯数值单元，同值 ±5%（下限 0.02）贪心一对一匹配 |
 | 宽松数值召回（macro 平均） | ${(macroRecall * 100).toFixed(1)}% | 每张图召回率的平均值 |
 | 单例耗时（中位 / P90） | ${medianMs} ms / ${p90Ms} ms | 桌面无头 Chromium 客户端口径 |
@@ -470,14 +480,35 @@ ${failures.length > 0 ? failures.join("\n") : "无"}
 - 外部数据集，图片为扫描印刷/随拍印刷/随拍手绘三类真实场景，含中文图表；只取中文子集，英文未测；每格 ${perCell} 张为确定性取排序靠前，非随机抽样，指标只作参考。
 - 数值召回为宽松启发式：anno 的 Markdown 表格解析仅跳过每行首列并收集其余单元中的纯数值（复合表头、合并单元、单位混写与多系列排列可能与管线输出口径不一致），故只报「召回」不报精确率/结构匹配；核验状态与分类准确率口径明确。
 - 本产品只支持柱/折线/饼，ChartArena 的雷达图/箱线图/组合图/流程图/思维导图不在范围内；未启用 Tier 1 VLM。
-- 核验层 \`pass\` 只表示没有触发自检冲突，不保证完整正确：本次 ${passWithGold.length} 个带金标数值的 pass 例中有 ${passClean} 个预测值全部命中、${passMismatch} 个连图型都分错；外部真实照片上自检偏宽松，与合成集的 300/300 不能等同。
+- 核验层 \`pass\` 口径已收紧为「至少有一路独立对照证据且未触发冲突」：柱/折线须刻度标定（未标定报 \`no_calibration\`），饼图须全部扇区都有百分比图注且合计 100±2（缺图注的饼图不再按几何角度恒为 100% 判过，改报 \`label_missing\` 警告），所有点都没读出数值也报 \`label_missing\`、置信度上限 0.4；本次 ${passWithGold.length} 个带金标数值的 pass 例中有 ${passClean} 个预测值全部命中、${passMismatch} 个连图型都分错，其余 ${passWithGold.length - passClean - passMismatch} 个为折线标注误读/多系列只覆盖一条曲线（几何与标注同向一致但金标另有其值）。pass 仍不等于完整正确，与合成集的 300/300 不能等同。
 - 结果未人工逐图核验；真实手机翻拍与 ChartArena 的扫描/印刷照片仍非同一分布。
-- 几何层图型分类 ${(classAcc * 100).toFixed(1)}%，但仍有残留问题：紫边手绘斜线柱（\`2181436b\`）经基线切分后已判为柱并分出 4 根，第 4 根右侧被照片裁掉（柱顶 71，估值约 200），核验与数值匹配仍不完整；深蓝背景渐变亮柱（\`07158db1\`）已判为柱但 10 根只分出 8 根（\`419–448\` 漏检、\`339–393\` 相邻两根并成一块）；印刷点阵网格双系列折线（\`03f4256c\`）已判为折线，但强墨迹掩膜把折线与坐标文字/网格碎片混在一起，提取的 18 个拐点噪声较大；双系列折线目前通常只提取一条曲线。
+- 几何层图型分类 ${(classAcc * 100).toFixed(1)}%，但仍有残留问题：紫边手绘斜线柱（\`2181436b\`）经基线切分后已判为柱并分出 4 根，第 4 根右侧被照片裁掉（柱顶 71，估值约 200），核验与数值匹配仍不完整；深蓝背景渐变亮柱（\`07158db1\`）已判为柱但 10 根只分出 8 根（\`419–448\` 漏检、\`339–393\` 相邻两根并成一块）；印刷点阵网格双系列折线（\`03f4256c\`）已判为折线，但强墨迹掩膜把折线与坐标文字/网格碎片混在一起，提取的 18 个拐点噪声较大；双系列折线目前通常只提取一条曲线；手绘与随拍印刷的刻度/标注 OCR 召回仍低（折线宽松召回 11.6%、柱 32.1%），多系列折线是召回最大瓶颈。
 `;
 
   if (writeReport) {
     await mkdir(dirname(outPath), { recursive: true });
     await writeFile(outPath, report, "utf-8");
+  }
+  if (parsed.values.json) {
+    const jsonPath = resolve(process.cwd(), parsed.values.json);
+    const detailRows = outcomes.map((o) => ({
+      id: o.id,
+      goldType: o.chartType,
+      imgType: o.imgType,
+      ok: o.ok,
+      status: o.status,
+      reachedPass: o.status === "pass",
+      goldCount: o.goldCount,
+      matchedCount: o.matchedCount,
+      prediction: o.detail?.prediction ?? null,
+      conflicts: o.detail?.conflicts ?? [],
+      confidence: o.detail?.confidence ?? null,
+      rightCalibrated: o.detail?.rightCalibrated ?? false,
+      error: o.detail?.error ?? null,
+    }));
+    await mkdir(dirname(jsonPath), { recursive: true });
+    await writeFile(jsonPath, JSON.stringify(detailRows, null, 2), "utf-8");
+    console.log(`已写入逐例明细：${jsonPath}`);
   }
   console.log(`数据集：${n} 例（ChartArena ${langLabel}子集，真实照片）`);
   console.log(`管线成功产出 IR    ${(okRate * 100).toFixed(1)}%`);

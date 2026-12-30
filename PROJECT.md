@@ -16,7 +16,7 @@
 
 1. **读出来**：图像先做透视校正（`apps/web/src/perspective.ts`：中性深色墨迹霍夫直线 + PCA 精修 → 水平线族消失点与竖轴交点 1D 投影拟合单应 → 双线性反向重采样，仅在明显梯形/斜四边形即边长比偏离 1 超过 1.2% 时触发），再做小角度倾斜估计与纠偏（`apps/web/src/deskew.ts`，±6° 剪切投影纠偏），然后三路独立提取——像素几何（`extract-geo`：柱高/折线点位/饼图扇区角度 + 纵轴刻度标定）、图上文字 OCR（`extract-ocr`：Tesseract.js 双遍识别 + 模糊图条件反锐化；退化图另对纵轴刻度栏做区域复核、对争议标签做多候选裁剪复核、刻度可疑时逐位置裁剪复核并按等差步长重建刻度模型）、可选的 Tier 1 小模型 VLM（`extract-vlm`：`SmolVLM-500M-Instruct` q4，仅补缺；提示词改为 SmolVLM 友好的单行 JSON 示例，解析器容错重写并以 11 条单测锁定；2026-12-29 有头 Chrome + Apple Metal-3 真实 WebGPU 单样本复测已取到输出，见 `docs/bench-tier1.md`，示例柱状图 5 个值命中 4 个、按序 3/5，仍只作补缺参考、不参与自检）。三路结果在 `packages/ir/src/fuse.ts` 融合为统一的 **Chart-IR**（图型、轴、刻度、系列、每个点的值/像素位置/来源 `source`/置信度 `confidence`/标记 `flags`），刻度标定用两两刻度假设一致集重拟合，标签与几何差在末位精度内时采信印刷标签；检测到右侧刻度列（双轴）或分段柱（堆叠）时在 IR `unsupported` 标注。
 2. **摸出来**：前端（`apps/web`，Preact + Vite）把 Chart-IR 变成语音播报（`narrate`：先整体后局部）、手指/键盘探索（`explore`：音高随数值、声像随位置、停住播报、轻点钉住；折线连续滑音、饼图按扇区）、规则问答与语音听写（`qa`：10 类意图，带引用点）。
-3. **验出来**：`packages/verify` 用 8 条规则交叉核验几何、标签与图注（含点数—横轴刻度一致、对数轴回归判据），产出 `VerificationReport`（通过/注意、冲突列表、每条冲突的「给用户听的话术」与「处理方式」、整体置信度）。核验发现标签与几何冲突或刻度可疑时，管线会做定向裁剪复核并重新融合；只有复核仍与几何不一致（真实错标）才保留冲突。堆叠柱已拆段求和：几何层给各段、融合层按段标定、核验层比对段和 vs 整柱（阈值 5%，超差报 `sum_mismatch`）；双轴柱状图解析右轴刻度写 `yAxisRight`，点位按标签更接近哪组刻度归属（命中标 `right_axis`）；拆不出段、折线双轴或右轴标定失败仍明示不支持（`stacked_chart` / `dual_axis`，封顶 0.5 / 0.6）。界面「核验」页签、播报与导出文件都直接使用这份报告。
+3. **验出来**：`packages/verify` 用 8 条规则交叉核验几何、标签与图注（含点数—横轴刻度一致、对数轴回归判据），产出 `VerificationReport`（通过/注意、冲突列表、每条冲突的「给用户听的话术」与「处理方式」、整体置信度）。核验发现标签与几何冲突或刻度可疑时，管线会做定向裁剪复核并重新融合；只有复核仍与几何不一致（真实错标）才保留冲突。堆叠柱已拆段求和：几何层给各段、融合层按段标定、核验层比对段和 vs 整柱（阈值 5%，超差报 `sum_mismatch`）；双轴柱状图解析右轴刻度写 `yAxisRight`，点位按标签更接近哪组刻度归属（命中标 `right_axis`）；饼图须全部扇区有图注且合计 100±2 才算通过（缺图注或全空读数报 `label_missing`）；拆不出段、折线双轴或右轴标定失败仍明示不支持（`stacked_chart` / `dual_axis`，封顶 0.5 / 0.6）。界面「核验」页签、播报与导出文件都直接使用这份报告。
 4. **离线和分发**：纯静态 PWA（`pnpm build`）、单文件（`pnpm build:single`）、完整离线包（`pnpm package:offline` → `dist-offline/` 与 `dist-offline.zip`）。零后端、零账号、零 API Key，图片不出设备。内核侧 `pnpm pack:kernel` 把 8 个 `@chartear/*` 包打成 tarball（`dist-npm/*.tgz`）供第三方独立安装，`examples/blank-embed.html` 演示一行 `<iframe>` 嵌入，`examples/chart-reader.js` + `chart-reader.html` 提供 `<chart-reader>` Web Component（Shadow DOM iframe + 属性 + `chartear-result` 事件），`pnpm check:embed` 自动冒烟覆盖两种嵌入形态；内核包尚未发布到公共 npm registry。
 
 ## 3. 用了哪些技术
@@ -41,9 +41,9 @@
 | 60 例降质集（`pnpm bench:degraded`，模糊/旋转/JPEG/低清/反光/偏色各 10 张） | 分类 100.0%、结构 100.0%、数值误差中位 0.0% / P90 0.0%、问答 100.0%、误报 0.0%；单例中位 803 ms / P90 1838 ms（同轮机器负载偏高，alpha.7 归档 648 / 1285）；0 例未通过 |
 | 30 例合成透视压力集（`pnpm bench:perspective`，keystone/oblique 各 15） | 分类 100.0%、结构 100.0%、数值误差中位 0.0% / P90 1.8%、误报 0.0%、问答 100.0%；中位 766 ms / P90 1162 ms；**0 例未通过**（已启用浏览器内透视校正与斜拍饼图椭圆参数角采样）；本集为合成单应变形，不等同真实手机翻拍 |
 | 对照实验（`pnpm bench:compare`，`docs/bench-compare.md`） | 有核验层 0 例未通过 vs 无核验层 64 例（合成 61 + 降质 3）；注入故障召回/可解释率 100% vs 0%；干净图 240 张误报 0.0%、故障图 60 张 warn 10 / fail 50 |
-| 外部真实照片子集（`pnpm bench:chartarena`，ChartArena 中文 72 张，2026-12-30） | 管线成功产出 IR 100.0%、图型分类 100.0%、宽松数值召回 micro 15.1% / macro 19.2%、核验 pass 14 / warn 34 / fail 24 / 无 0（带金标数值的 pass 例 8/13 预测值全部命中）；中位 1379 ms / P90 4176 ms；外部数据集只报聚合指标、图片/标注不入库、不进 CI；外部真实照片口径，不与合成/降质/透视集混报 |
+| 外部真实照片子集（`pnpm bench:chartarena`，ChartArena 中文 72 张，2026-12-30） | 管线成功产出 IR 100.0%、图型分类 100.0%、宽松数值召回 micro 18.7% / macro 23.5%、核验 pass 11 / warn 37 / fail 24 / 无 0（pass 口径已收紧：饼图须全扇区图注核对、缺图注报 `label_missing`；带金标数值的 pass 例 9/11 预测值全部命中）；中位 1538 ms / P90 4499 ms；外部数据集只报聚合指标、图片/标注不入库、不进 CI；外部真实照片口径，不与合成/降质/透视集混报 |
 | 虚拟读屏器冒烟（`pnpm check:screenreader`，2026-12-29） | `@guidepup/virtual-screen-reader` 0.36.0（MIT，仅 devDependency，自包含浏览器包注入离线包页面）从 `document.body` 逐节点遍历：概览态朗读 136 个短语并读到 `end of document`；概览摘要、三张示例按钮可访问名称、模式页签 tab 角色被读到；未命名按钮 0；读屏接管状态区播报文本可被读到；页面异常 0；**虚拟读屏器 ≠ 人工 VoiceOver / TalkBack 走查**（人工清单仍待填） |
-| 单元测试 | 26 个文件 176 条通过（新增 Tier 1 解析 11 条、透视压力集 1 条、透视校正 3 条、ChartArena 抽数/匹配 5 条、几何层误判回归 13 条（第一/二轮各 3 条、第四/五/六/七轮各 2/2/2/1 条）、横向条形图 4 条、探索画布冲突高亮 4 条、核验证据芯片 4 条、冲突定位联动 1 条、等比（对数）刻度重建 3 条、堆叠柱分段求和 4 条、双轴右轴解析 2 条；其中核验包含双轴/堆叠 6 条） |
+| 单元测试 | 26 个文件 183 条通过（新增 Tier 1 解析 11 条、透视压力集 1 条、透视校正 3 条、ChartArena 抽数/匹配 5 条、几何层误判回归 13 条（第一/二轮各 3 条、第四/五/六/七轮各 2/2/2/1 条）、横向条形图 4 条、探索画布冲突高亮 4 条、核验证据芯片 4 条、冲突定位联动 1 条、等比（对数）刻度重建 3 条、堆叠柱分段求和 4 条、双轴右轴解析 2 条、核验 pass 口径收紧 4 条、标定聚类/可信度/放宽回退 3 条；其中核验包含双轴/堆叠/标注缺失 10 条） |
 | 浏览器 E2E | `pnpm e2e`（PWA）与 `pnpm e2e:offline`（离线包）通过：三张示例图、规则问答、核验；交互控件均有可访问名称；模式页签方向键且焦点跟随；探索画布方向键与空格钉住；读屏接管常驻状态区非空；390×844 窄屏仿真无横向溢出且主按钮 ≥44px；非预期外网请求 0、页面异常 0 |
 | 构建产物 | PWA 首屏 JS 241.67 kB（gzip 82.97 kB）；单文件 `chartear.html` 249.15 kB（gzip 85.33 kB）；完整离线包 11 个文件 10.34 MB（zip 10.34 MB） |
 | CI（`.github/workflows/ci.yml`） | 格式、lint、类型、单测、构建、单文件、离线包、两条 E2E、`bench:real`/`bench:degraded`/`bench:perspective` 各 3 例冒烟、三份快照离线复算（含 perspective-30） |
@@ -67,8 +67,8 @@
 | `apps/web/src/ui/VerifyPanel.tsx` | 「核验」页签：置信度、摘要、冲突列表（可听）、8 条规则明细、逐点表 | 已实现 |
 | `apps/web/src/app.tsx` | 应用壳：四模式页签、设置、读屏接管常驻状态区（`<main>` 顶部 `visually-hidden` `role="status" aria-live="polite" aria-atomic="true"`） | 已实现；读屏状态区由 E2E 自动化验证 |
 | `apps/web/src/verify/index.ts` | 核验摘要句 | 已实现 |
-| `packages/verify/src/index.ts` | 规则引擎：8 条规则（含点数—横轴刻度一致、对数轴判据、堆叠段和核验、双轴明示与降权）、冲突话术、置信度聚合 | 已实现；单测含双轴/堆叠 6 条（`packages/verify/test/`） |
-| `packages/ir/src/schema.ts` / `fuse.ts` / `axis-rebuild.ts` | Chart-IR v0.1 契约与三路融合（含刻度一致集、饼图匹配、右轴刻度标定与点位归属、堆叠分段读数）；`axis-rebuild.ts` 刻度可疑判定与模型重建 | 已实现；axis-rebuild 单测 13 条 |
+| `packages/verify/src/index.ts` | 规则引擎：8 条规则（含点数—横轴刻度一致、对数轴判据、堆叠段和核验、双轴明示与降权）、冲突话术、置信度聚合 | 已实现；单测含双轴/堆叠/标注缺失 10 条（`packages/verify/test/`） |
+| `packages/ir/src/schema.ts` / `fuse.ts` / `axis-rebuild.ts` | Chart-IR v0.1 契约与三路融合（含刻度一致集、刻度列相邻间距聚类、标定可信度校验、折线刻度放宽回退、饼图匹配、右轴刻度标定与点位归属、堆叠分段读数）；`axis-rebuild.ts` 刻度可疑判定与模型重建 | 已实现；axis-rebuild 单测 13 条 |
 | `packages/extract-geo/src/index.ts` | 几何提取：柱/折线/饼图 + 刻度；堆叠柱识别与分段（上段贴合串段 + 中轴颜色分层） | 已实现；单测含堆叠分段 1 条 |
 | `packages/extract-ocr/src/index.ts` | Tesseract.js 双遍 OCR、漂白、合并、条件反锐化；退化图刻度栏区域复核（`recognizeRegion`）、争议标签多候选裁剪复核（`recognizeCropCandidates`）、Otsu/固定阈值二值化 | 已实现；单测 6 条 |
 | `packages/extract-vlm/src/index.ts` | WebGPU VLM 懒加载与可插拔后端契约；单行 JSON 示例提示词 + 容错解析器（全角/截断/别名键/数字数组/正文夹带花括号） | 提示词与解析器已重写，单测 11 条（`test/parse.test.ts`）；2026-12-29 有头 Chrome + Apple Metal-3 单样本真实 WebGPU 复测已取到输出（`docs/bench-tier1.md`） |
@@ -139,7 +139,7 @@
 | 浏览器性能打点与演示素材 | `pnpm perf` 测首句文本就绪与探索按键响应；`pnpm assets` 截图与 GIF；`pnpm video` 录屏 + 合成旁白 | 可复现命令与数字；口径如实标注 | **已完成桌面无头口径（2026-12-29）**：首句 956.5/434.6/396.7 ms、按键中位 0.6 ms；5 图 + GIF；1′37″ 视频底稿；中端 Android 真机与真人实拍视频未做（1.0 后续） |
 | 真实手机翻拍样本 | 收集 20–30 张真实手机拍照/扫描件（含透视、反光、阴影），建独立样本集并跑真实管线 | 与降质集分开报告，不混口径 | 未完成（需用户提供样本）；1.0 后续（不递增版本号） |
 | 合成透视压力集 | 单应变形 keystone/oblique 各 15 张，跑真实管线 | 如实记录，不隐藏失败样本 | **已通过（1.0.0）**：30/30，0 例未通过；透视校正已实现 |
-| 核验规则补强 | 实现 `point_count` 与几何目标数比对；补 `stacked_sum` 或明确标为不支持；`axis_linear` 未标定分支与对数轴判断 | 新增单测覆盖，合成集召回不降、误报不升 | **已完成（alpha.7）**：`point_count` 点数—横轴刻度交叉核对、`axis_linear` 对数轴判据、堆叠柱检测并明示不支持（`stacked_chart` 封顶 0.5）；**后续第十一轮已补堆叠柱分段解析与段和核验（`sum_mismatch`）、第十二轮已补柱状图右轴刻度解析与点位归属（`yAxisRight`）** |
+| 核验规则补强 | 实现 `point_count` 与几何目标数比对；补 `stacked_sum` 或明确标为不支持；`axis_linear` 未标定分支与对数轴判断 | 新增单测覆盖，合成集召回不降、误报不升 | **已完成（alpha.7）**：`point_count` 点数—横轴刻度交叉核对、`axis_linear` 对数轴判据、堆叠柱检测并明示不支持（`stacked_chart` 封顶 0.5）；**后续第十一轮已补堆叠柱分段解析与段和核验（`sum_mismatch`）、第十二轮已补柱状图右轴刻度解析与点位归属（`yAxisRight`）、第十三轮已收紧外部集 `pass` 口径（`label_missing`）** |
 | 双轴与图型不确定 | 检测双纵轴并降权或提示 | 遇到双轴图不给出误导性读数 | **已完成（alpha.7）**：右侧刻度列检测 → `dual_axis` 冲突、只按左轴读、置信度封顶 0.6 |
 | 视障用户试用 | 邀请 2–3 位视障读者远程试用，记录探索、提问、听冲突话术的理解情况 | 至少 2 份可引用记录；修正明显听不懂的话术 | 2027-01 第 2 周 |
 | Tier 1 提示词与输出解析 | 按 SmolVLM 对话模板约束 JSON 输出，有头硬件 WebGPU 重测 | 能解析出非空读数再谈接入自检；否则保持回退 | **部分完成（1.0.0）**：提示词改为单行 JSON 示例、解析器容错重写 + 11 条单测；2026-12-29 有头 Chrome + Apple Metal-3 单样本真实 WebGPU 复测已取到输出（示例柱状图金标 4/5、按序 3/5，加载 14.2–15.1 s / 冷启动 18.98 s、推理 7.3–12.9 s，见 `docs/bench-tier1.md`），仍漏读/错序；多样本定量对照未做；1.0 后续（不递增版本号） |
@@ -152,7 +152,7 @@
 ```bash
 corepack enable && pnpm install
 pnpm fetch:ocr        # 下载 eng + chi_sim 4.0.0_fast 到 apps/web/public/ocr（约 9.7 MB）
-pnpm test             # 26 个文件 176 条测试通过
+pnpm test             # 26 个文件 183 条测试通过
 pnpm build            # PWA 构建（apps/web/dist）
 pnpm e2e              # 无头 Chromium：三张示例图、规则问答、核验、无障碍与窄屏仿真、拦截外网
 pnpm package:offline  # 产出 apps/web/dist-offline/ 与 dist-offline.zip（11 文件 10.34 MB）

@@ -505,10 +505,61 @@ async function analyzeBitmap(bitmap: ImageBitmap, options: AnalyzeOptions): Prom
     return changed;
   };
 
+  /**
+   * 未标定时的纵轴刻度栏定向复核：整页 OCR 对小字号刻度（照片缩略图/手绘图）经常整列读丢或读错，
+   * 首次融合标定失败时，把绘图区左侧刻度栏单独放大再识别一次（柱状图取柱左侧栏；折线图取最左点
+   * 附近到画布 22% 宽），识别项并入 observed 后重新融合，让刻度标定能建立。
+   */
+  const recheckUncalibratedAxis = async (ir: ChartIR): Promise<boolean> => {
+    if (geo.chartType === "pie" || !geo.plotBox) return false;
+    if (ir.yAxis?.calibrated) return false;
+    const box = geo.plotBox;
+    const x1 = geo.chartType === "bar" ? box.x - 2 : Math.max(box.x + 36, geo.imageWidth * 0.22);
+    const width = Math.min(geo.imageWidth, Math.round(x1));
+    const top = Math.max(0, Math.round(box.y - 50));
+    const bottom = Math.min(geo.imageHeight, Math.round(box.y + box.height + 50));
+    if (width < 16 || bottom - top < 16) return false;
+    let items;
+    try {
+      items = await recognizeRegion(
+        bitmap,
+        { x: 0, y: top, width, height: bottom - top },
+        ocrOptions,
+      );
+    } catch {
+      return false;
+    }
+    let added = false;
+    for (const item of items) {
+      if (item.text.trim().length === 0) continue;
+      const cx = item.bbox.x + item.bbox.width / 2;
+      const cy = item.bbox.y + item.bbox.height / 2;
+      const dup = observed.some((o) => {
+        const ox = o.bbox.x + o.bbox.width / 2;
+        const oy = o.bbox.y + o.bbox.height / 2;
+        return o.text === item.text && Math.abs(ox - cx) <= 10 && Math.abs(oy - cy) <= 10;
+      });
+      if (dup) continue;
+      observed.push({
+        text: item.text,
+        value: parseNumberText(item.text),
+        bbox: item.bbox,
+        confidence: item.confidence,
+      });
+      added = true;
+    }
+    return added;
+  };
+
   let fused = fuseObserved();
   const withVerification = options.verification !== false;
   if (withVerification) {
-    let rechecked = await recheckPieLabels(fused);
+    let rechecked = false;
+    if (await recheckUncalibratedAxis(fused)) {
+      fused = fuseObserved();
+      rechecked = true;
+    }
+    if (await recheckPieLabels(fused)) rechecked = true;
     if (await recheckDisputedLabels(fused)) rechecked = true;
     if (await recheckAxisTicks(fused)) rechecked = true;
     if (rechecked) fused = fuseObserved();

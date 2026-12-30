@@ -303,6 +303,8 @@ export function verify(ir: ChartIR): VerificationReport {
   }
 
   // 5. pie_total：扇区占比之和 100% ±2 个百分点（有图注时同时核对图注之和）
+  // pass 口径收紧：几何角度合计恒为 100%，没有图注对照的饼图不算核验通过
+  let hasLabelMissing = false;
   if (!isPie) {
     pushCheck("pie_total", true, "非饼图，不适用");
   } else {
@@ -312,34 +314,45 @@ export function verify(ir: ChartIR): VerificationReport {
     for (const p of points) {
       geoSum += p.value ?? 0;
       const labelVal = parseValueText(p.valueText, "pie");
-      if (labelVal !== null && p.valueText && /[%％]/.test(p.valueText)) {
+      if (labelVal !== null && p.valueText) {
         labelSum += labelVal;
         labelCount += 1;
       }
     }
-    const useLabels = labelCount === points.length && labelCount > 0;
-    const total = useLabels ? labelSum : geoSum;
-    const ok = Math.abs(total - 100) <= 2;
-    pushCheck(
-      "pie_total",
-      ok,
-      useLabels
-        ? `图注合计 ${round(total)}%（角度合计 ${round(geoSum)}%）`
-        : `角度合计 ${round(total)}%`,
-    );
-    if (!ok) {
+    const labelsComplete = labelCount === points.length && labelCount >= 2;
+    if (!labelsComplete) {
+      hasLabelMissing = true;
+      pushCheck(
+        "pie_total",
+        false,
+        `图上标注 ${labelCount}/${points.length} 个，角度合计 ${round(geoSum)}%（缺标注，未与图注核对）`,
+      );
       conflicts.push({
         target: { seriesId },
-        kind: "pie_sum",
+        kind: "label_missing",
         sources: [
-          { path: "sum", value: round(total) },
           { path: "geometry_sum", value: round(geoSum) },
+          { path: "ocr_label", value: `${labelCount}/${points.length}` },
         ],
-        messageToUser: useLabels
-          ? `这张饼图的各块标注加起来是 ${round(total)}%，不是百分之百，可能有一块没读准。`
-          : "这张饼图的各块加起来不到或超过百分之百，可能有一块没读准。",
-        resolution: "保留读数并标注冲突",
+        messageToUser: "这张饼图有些块的百分比没读到，只能按扇形角度估，没法用图上标注核对。",
+        resolution: "保留几何读数并标注冲突；整体置信度上限 0.7",
       });
+    } else {
+      const total = labelSum;
+      const ok = Math.abs(total - 100) <= 2;
+      pushCheck("pie_total", ok, `图注合计 ${round(total)}%（角度合计 ${round(geoSum)}%）`);
+      if (!ok) {
+        conflicts.push({
+          target: { seriesId },
+          kind: "pie_sum",
+          sources: [
+            { path: "sum", value: round(total) },
+            { path: "geometry_sum", value: round(geoSum) },
+          ],
+          messageToUser: `这张饼图的各块标注加起来是 ${round(total)}%，不是百分之百，可能有一块没读准。`,
+          resolution: "保留读数并标注冲突",
+        });
+      }
     }
   }
 
@@ -362,27 +375,36 @@ export function verify(ir: ChartIR): VerificationReport {
   }
 
   // 7. point_count：点数非空，且与横轴刻度数一致（漏读/多读一个点时能报警）
+  // 且至少有一个点读出了数值（全为 null 不能算 pass）
   const pointCount = points.length;
   const xTickCount = ir.xAxis?.ticks.length ?? 0;
-  const countOk = pointCount > 0 && (xTickCount === 0 || xTickCount === pointCount);
+  const valuedCount = points.filter((p) => p.value !== null && Number.isFinite(p.value)).length;
+  const countOk =
+    pointCount > 0 && valuedCount > 0 && (xTickCount === 0 || xTickCount === pointCount);
+  let hasNoValues = false;
   pushCheck(
     "point_count",
     countOk,
-    `系列 ${ir.series.length} 个，点 ${pointCount} 个${xTickCount > 0 ? `，横轴刻度 ${xTickCount} 个` : ""}`,
+    `系列 ${ir.series.length} 个，点 ${pointCount} 个，有数值 ${valuedCount} 个${xTickCount > 0 ? `，横轴刻度 ${xTickCount} 个` : ""}`,
   );
   if (!countOk) {
+    const noValues = pointCount > 0 && valuedCount === 0;
+    hasNoValues = noValues;
     conflicts.push({
       target: { seriesId },
-      kind: "value_mismatch",
-      sources: [
-        { path: "series.points", value: pointCount },
-        { path: "xAxis.ticks", value: xTickCount },
-      ],
-      messageToUser:
-        pointCount === 0
+      kind: noValues ? "label_missing" : "value_mismatch",
+      sources: noValues
+        ? [{ path: "series.points", value: valuedCount }]
+        : [
+            { path: "series.points", value: pointCount },
+            { path: "xAxis.ticks", value: xTickCount },
+          ],
+      messageToUser: noValues
+        ? "这张图里我没读出一个有把握的数值，建议换一张更清晰的图。"
+        : pointCount === 0
           ? "这张图里我没读到任何数据点，建议换一张更清晰的图。"
           : `横轴有 ${xTickCount} 个刻度，但只读到 ${pointCount} 个数据点，可能漏了一个；建议听逐点数据核对。`,
-      resolution: "保留已读点并标注数量不一致",
+      resolution: noValues ? "保留空读数；整体置信度上限 0.4" : "保留已读点并标注数量不一致",
     });
   }
 
@@ -421,6 +443,8 @@ export function verify(ir: ChartIR): VerificationReport {
   let overall = Math.min(0.95, 1 - miss);
   if (ir.typeConfidence < 0.8) overall *= 0.9;
   if (hasNoCalibration) overall = Math.min(overall, 0.45);
+  if (hasNoValues) overall = Math.min(overall, 0.4);
+  if (hasLabelMissing) overall = Math.min(overall, 0.7);
   if (hasDualAxis) overall = Math.min(overall, 0.6);
   if (hasStacked) overall = Math.min(overall, 0.5);
 

@@ -68,6 +68,7 @@ export const ConflictKindSchema = z.enum([
   "vlm_only",
   "dual_axis",
   "stacked_chart",
+  "label_missing",
 ]);
 
 export const ConflictSchema = z.strictObject({

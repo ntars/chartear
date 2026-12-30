@@ -39,6 +39,7 @@ function adoptedPath(c: Conflict): string | null {
     return "geometry";
   if (c.kind === "vlm_only") return "vlm";
   if (c.kind === "no_calibration") return "ocr_label";
+  if (c.kind === "label_missing") return "geometry_sum";
   return null;
 }
 

@@ -10,8 +10,19 @@ import { analyzeChart } from "./pipeline";
 
 export interface BenchPredictionDto {
   chartType: string;
-  points: { label: string | null; value: number | null }[];
+  points: {
+    label: string | null;
+    value: number | null;
+    source?: string;
+    flags?: string[];
+  }[];
   conflictReported: boolean;
+  /** 融合层标注的不支持项（如 stacked / dual-axis）。 */
+  unsupported?: string[];
+  seriesCount?: number;
+  /** 数值轴标定状态（左轴；右轴看 yAxisRight）。 */
+  calibrated?: boolean;
+  calibSource?: string | null;
 }
 
 export interface BenchConflictDto {
@@ -31,6 +42,8 @@ export interface BenchCaseRunResult {
   confidence: number | null;
   /** 核验冲突明细（调试与 --verbose 用）。 */
   conflicts?: BenchConflictDto[];
+  /** 右轴标定（双轴柱状图）。 */
+  rightCalibrated?: boolean;
   /** 失败阶段或原因（ok=false 时）。 */
   error?: string;
 }
@@ -290,6 +303,8 @@ async function runCase(
     const points = (ir.series[0]?.points ?? []).map((p) => ({
       label: p.label ?? null,
       value: p.value,
+      source: p.source,
+      ...(p.flags ? { flags: p.flags } : {}),
     }));
     const ms = Math.round(performance.now() - t0);
     return {
@@ -308,7 +323,12 @@ async function runCase(
         chartType: ir.chartType,
         points,
         conflictReported: ir.verification.status !== "pass",
+        ...(ir.unsupported ? { unsupported: ir.unsupported } : {}),
+        seriesCount: ir.series.length,
+        calibrated: ir.yAxis?.calibrated ?? false,
+        calibSource: ir.yAxis?.calibSource ?? null,
       },
+      rightCalibrated: ir.yAxisRight?.calibrated ?? false,
       answered: answer(ir, question).text,
     };
   } catch (error) {
@@ -354,6 +374,8 @@ async function runRasterCase(dataUrl: string, question: string): Promise<BenchCa
     const points = (ir.series[0]?.points ?? []).map((p) => ({
       label: p.label ?? null,
       value: p.value,
+      source: p.source,
+      ...(p.flags ? { flags: p.flags } : {}),
     }));
     const ms = Math.round(performance.now() - t0);
     return {
@@ -372,7 +394,12 @@ async function runRasterCase(dataUrl: string, question: string): Promise<BenchCa
         chartType: ir.chartType,
         points,
         conflictReported: ir.verification.status !== "pass",
+        ...(ir.unsupported ? { unsupported: ir.unsupported } : {}),
+        seriesCount: ir.series.length,
+        calibrated: ir.yAxis?.calibrated ?? false,
+        calibSource: ir.yAxis?.calibSource ?? null,
       },
+      rightCalibrated: ir.yAxisRight?.calibrated ?? false,
       answered: answer(ir, question).text,
     };
   } catch (error) {

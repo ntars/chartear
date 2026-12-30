@@ -368,3 +368,37 @@ describe("@chartear/ir fuseBarChart 横向条形图", () => {
     expect(points[1]!.source).toBe("fused");
   });
 });
+
+describe("@chartear/ir fuseBarChart 刻度列聚类", () => {
+  it("同一列刻度右边缘抖动 10px 仍归为一簇（不被固定分桶边界劈开）→ 正常标定", () => {
+    // 0 的框右边缘 35、50 的框右边缘 45：旧固定桶（/12）分别落在 2 与 3 桶，各只剩 1 个刻度
+    const t0: FuseOcrItem = {
+      text: "0",
+      value: 0,
+      bbox: { x: 25, y: 322, width: 10, height: 16 },
+      confidence: 0.9,
+    };
+    const t50: FuseOcrItem = {
+      text: "50",
+      value: 50,
+      bbox: { x: 29, y: 72, width: 16, height: 16 },
+      confidence: 0.9,
+    };
+    const ir = fuseBarChart({
+      imageHash: "sha256:tick-column-jitter",
+      geo: {
+        imageWidth: 400,
+        imageHeight: 400,
+        plotBox: null,
+        bars: [
+          { x0: 60, x1: 110, yTop: 130, yBottom: 330 },
+          { x0: 160, x1: 210, yTop: 80, yBottom: 330 },
+        ],
+      },
+      ocr: [t0, t50],
+    });
+    expect(ir.yAxis?.calibrated).toBe(true);
+    expect(ir.series[0]!.points[0]!.value).toBeCloseTo(40, 1);
+    expect(ir.series[0]!.points[1]!.value).toBeCloseTo(50, 1);
+  });
+});

@@ -129,3 +129,62 @@ describe("@chartear/verify 折线/饼图", () => {
     expect(report.conflicts.some((c) => c.kind === "vlm_only")).toBe(true);
   });
 });
+
+describe("@chartear/verify pass 口径收紧（无对照证据不判 pass）", () => {
+  it("饼图全部缺百分比标注（仅角度）→ warn + label_missing，pie_total 不通过，置信度 ≤ 0.7", () => {
+    const ir = base("pie", [
+      { label: "A", value: 40 },
+      { label: "B", value: 35 },
+      { label: "C", value: 25 },
+    ]);
+    const report = verify(ir);
+    expect(report.status).toBe("warn");
+    const conflict = report.conflicts.find((c) => c.kind === "label_missing");
+    expect(conflict).toBeDefined();
+    expect(conflict?.sources.map((s) => s.path)).toEqual(["geometry_sum", "ocr_label"]);
+    expect(conflict?.sources[1]?.value).toBe("0/3");
+    expect(report.checks.find((c) => c.id === "pie_total")?.passed).toBe(false);
+    expect(report.overallConfidence).toBeLessThanOrEqual(0.7);
+  });
+
+  it("饼图部分扇区缺百分比标注 → warn label_missing（写明缺几个）", () => {
+    const ir = base("pie", [
+      { label: "研发", value: 40, valueText: "研发 40%" },
+      { label: "市场", value: 25, valueText: "市场 25%" },
+      { label: "销售", value: 20, valueText: "销售 20%" },
+      { label: "管理", value: 15 },
+    ]);
+    const report = verify(ir);
+    expect(report.status).toBe("warn");
+    const conflict = report.conflicts.find((c) => c.kind === "label_missing");
+    expect(conflict?.sources[1]?.value).toBe("3/4");
+    expect(report.checks.find((c) => c.id === "pie_total")?.passed).toBe(false);
+  });
+
+  it("饼图标注齐全但无 % 符号（纯数字图注）→ 仍按图注核对合计并 pass", () => {
+    const ir = base("pie", [
+      { label: "研发", value: 40, valueText: "研发 40" },
+      { label: "市场", value: 25, valueText: "市场 25" },
+      { label: "销售", value: 20, valueText: "销售 20" },
+      { label: "管理", value: 15, valueText: "管理 15" },
+    ]);
+    const report = verify(ir);
+    expect(report.status).toBe("pass");
+    expect(report.checks.find((c) => c.id === "pie_total")?.passed).toBe(true);
+  });
+
+  it("柱状图所有点都没读出数值 → warn + label_missing，point_count 不通过，置信度 ≤ 0.4", () => {
+    const ir = base("bar", [
+      { label: "A", value: null },
+      { label: "B", value: null },
+    ]);
+    const report = verify(ir);
+    expect(report.status).toBe("warn");
+    const conflict = report.conflicts.find((c) => c.kind === "label_missing");
+    expect(conflict).toBeDefined();
+    expect(conflict?.sources).toEqual([{ path: "series.points", value: 0 }]);
+    expect(report.checks.find((c) => c.id === "point_count")?.passed).toBe(false);
+    expect(report.checks.find((c) => c.id === "point_count")?.detail).toContain("有数值 0 个");
+    expect(report.overallConfidence).toBeLessThanOrEqual(0.4);
+  });
+});
