@@ -108,4 +108,53 @@ describe("@chartear/extract-geo 多系列折线拆分", () => {
     expect(geo.chartType).toBe("line");
     expect(geo.series).toBeUndefined();
   });
+
+  it("底部一行图例色点 → 按图例色拆出全部系列（含水平直线，不被边框/填充率过滤）", () => {
+    const data = blank(W, H);
+    const cols: [number, number, number][] = [
+      [30, 110, 185],
+      [220, 120, 30],
+      [40, 160, 90],
+    ];
+    drawPolyline(
+      data,
+      W,
+      XS.map((x, i) => ({ x, y: [240, 150, 200, 110, 170][i]! })),
+      2.2,
+      cols[0]!,
+    );
+    drawPolyline(
+      data,
+      W,
+      XS.map((x, i) => ({ x, y: [100, 190, 130, 210, 90][i]! })),
+      2.2,
+      cols[1]!,
+    );
+    // 第三条是水平直线：包围盒高度只有线宽，旧逻辑会当图框剔除
+    drawPolyline(
+      data,
+      W,
+      [
+        { x: 70, y: 160 },
+        { x: 400, y: 160 },
+      ],
+      1.6,
+      cols[2]!,
+    );
+    // 图例色点：三个 14×14 实心方块排成一行
+    cols.forEach((rgb, i) => {
+      const sx = 60 + i * 70;
+      for (let y = 292; y < 306; y += 1) {
+        for (let x = sx; x < sx + 14; x += 1) setPx(data, W, x, y, rgb);
+      }
+    });
+    const geo = analyzePixels(data, W, H);
+    expect(geo.chartType).toBe("line");
+    expect(geo.series?.length ?? 0).toBe(3);
+    const ysAtMid = geo.series!.map((s) => {
+      const mid = s.trace[Math.floor(s.trace.length / 2)]!;
+      return Math.round(mid.y);
+    });
+    expect(ysAtMid.some((y) => Math.abs(y - 160) <= 2)).toBe(true);
+  });
 });

@@ -677,6 +677,7 @@ function pickLinePoints(
   minSeedWidth?: number,
   minAspectRatio?: number,
   maxGapPx?: number,
+  allowFlat?: boolean,
 ): { points: GeoPoint[]; trace: GeoPoint[] } | null {
   const minW = minSeedWidth ?? Math.max(36, width * 0.08);
   const minAspect = minAspectRatio ?? 1.2;
@@ -684,16 +685,19 @@ function pickLinePoints(
   for (const comp of comps) {
     const cw = comp.x1 - comp.x0 + 1;
     const ch = comp.y1 - comp.y0 + 1;
-    if (comp.area < 100 || cw < 10 || ch < 6) continue;
+    if (comp.area < 100 || cw < 10 || (ch < 6 && !(allowFlat && ch >= 2 && cw >= 24))) continue;
     // 多道网格线可能把折线切成较短的段：门槛放宽，选中后再向两侧续接回整条线
     if (cw < minW || cw < ch * minAspect) continue;
     const fill = comp.area / (cw * ch);
-    if (fill > 0.35) continue;
+    // 近水平的平直数据线（整段高 ≤10px 且足够宽扁）填充率可接近 1，边框像素也全落在上下边，
+    // 不能按「实心块/图框」剔除；方形色块/图例块因不满足宽扁比仍走原门槛
+    const flatOk = allowFlat && ch <= 10 && cw >= ch * 8;
+    if (fill > (flatOk ? 1.001 : 0.35)) continue;
     // 多系列折线交叉相连时合并域的每列像素数可到 40（单条线约 3–10）；实心块已由 fill 排除。
     // 放宽只对「跨大半图宽、每列多段」的合并域生效（多系列交叉）；手绘图局部墨迹团块会误选
     const perColumn = comp.area / cw;
     const baseLimit = Math.max(18, height * 0.06);
-    if (perColumn > baseLimit) {
+    if (perColumn > baseLimit && !flatOk) {
       if (perColumn > Math.max(36, height * 0.1)) continue;
       if (cw < width * 0.6) continue;
       const runsPerCol: number[] = [];
@@ -721,7 +725,8 @@ function pickLinePoints(
         }
       }
     }
-    if (borderPix > comp.area * 0.7) continue;
+    // 近水平的平直数据线（整段高度 ≤10px）所有像素都贴着自身包围盒上下边，不能按图框剔除
+    if (!flatOk && borderPix > comp.area * 0.7) continue;
     const score = cw * (1 - fill);
     if (!best || score > best.score) best = { comp, score };
   }
@@ -2441,6 +2446,130 @@ function tracesCoincide(a: GeoPoint[], b: GeoPoint[]): boolean {
  * 过滤掉横向跨度不足 / 点数过少 / 与更强候选轨迹重合的候选；至少剩 2 条才返回。
  */
 
+interface LegendSwatch {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  r: number;
+  g: number;
+  b: number;
+}
+
+/**
+ * 图例色点检测：小尺寸（8–36px）实心高饱和连通块，且至少 3 个中心落在同一行（|Δcy|≤12）
+ * 或同一列（|Δcx|≤12）才算图例。折线节点与线条相连不会形成孤立小块，散点也不会排成一行；
+ * 多行图例（如 7+7）按行聚类后全部并入。返回图例主色与包围盒（供追踪时剔除图例区）。
+ */
+function detectLegendSwatches(
+  data: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+): { colors: { r: number; g: number; b: number }[]; boxes: LegendSwatch[] } {
+  const total = width * height;
+  const satMask = new Uint8Array(total);
+  const chromaArr = new Uint16Array(total);
+  for (let i = 0; i < total; i += 1) {
+    const o = i * 4;
+    if (data[o + 3]! < 16) continue;
+    const r = data[o]!;
+    const g = data[o + 1]!;
+    const b = data[o + 2]!;
+    const c = Math.max(r, g, b) - Math.min(r, g, b);
+    if (c >= 40) {
+      satMask[i] = 1;
+      chromaArr[i] = c;
+    }
+  }
+  const labeled = labelComponents(satMask, width, height);
+  const cands: LegendSwatch[] = [];
+  for (const c of labeled.comps) {
+    const w = c.x1 - c.x0 + 1;
+    const h = c.y1 - c.y0 + 1;
+    if (w < 8 || w > 36 || h < 8 || h > 36) continue;
+    if (c.area < w * h * 0.45) continue;
+    const ratio = w / h;
+    if (ratio < 0.55 || ratio > 1.85) continue;
+    let maxC = 0;
+    let sumR = 0;
+    let sumG = 0;
+    let sumB = 0;
+    let n = 0;
+    for (let y = c.y0; y <= c.y1; y += 1) {
+      for (let x = c.x0; x <= c.x1; x += 1) {
+        const i = y * width + x;
+        if (labeled.labels[i] !== c.id) continue;
+        if (chromaArr[i]! > maxC) maxC = chromaArr[i]!;
+      }
+    }
+    const coreT = Math.max(40, maxC * 0.8);
+    for (let y = c.y0; y <= c.y1; y += 1) {
+      for (let x = c.x0; x <= c.x1; x += 1) {
+        const i = y * width + x;
+        if (labeled.labels[i] !== c.id) continue;
+        if (chromaArr[i]! < coreT) continue;
+        const o = i * 4;
+        sumR += data[o]!;
+        sumG += data[o + 1]!;
+        sumB += data[o + 2]!;
+        n += 1;
+      }
+    }
+    if (n < 16) continue;
+    cands.push({
+      x0: c.x0,
+      y0: c.y0,
+      x1: c.x1,
+      y1: c.y1,
+      r: sumR / n,
+      g: sumG / n,
+      b: sumB / n,
+    });
+  }
+  if (cands.length < 3) return { colors: [], boxes: [] };
+  const inGroup = new Uint8Array(cands.length);
+  const cyOf = (c: LegendSwatch) => (c.y0 + c.y1) / 2;
+  const cxOf = (c: LegendSwatch) => (c.x0 + c.x1) / 2;
+  const markRows = (key: "row" | "col"): void => {
+    for (let i = 0; i < cands.length; i += 1) {
+      const a = cands[i]!;
+      const members: number[] = [i];
+      for (let j = 0; j < cands.length; j += 1) {
+        if (i === j) continue;
+        const b = cands[j]!;
+        if (key === "row" ? Math.abs(cyOf(a) - cyOf(b)) <= 12 : Math.abs(cxOf(a) - cxOf(b)) <= 12) {
+          members.push(j);
+        }
+      }
+      if (members.length >= 3) {
+        // 同行/同列色点尺寸应大体一致（数据点标记与图例混排时也能分辨）
+        const aw = a.x1 - a.x0 + 1;
+        const ah = a.y1 - a.y0 + 1;
+        const ok = members.every((m) => {
+          const b = cands[m]!;
+          const bw = b.x1 - b.x0 + 1;
+          const bh = b.y1 - b.y0 + 1;
+          return bw / aw <= 1.8 && aw / bw <= 1.8 && bh / ah <= 1.8 && ah / bh <= 1.8;
+        });
+        if (ok) for (const m of members) inGroup[m] = 1;
+      }
+    }
+  };
+  markRows("row");
+  markRows("col");
+  const boxes = cands.filter((_, i) => inGroup[i] === 1);
+  if (boxes.length < 3) return { colors: [], boxes: [] };
+  // 图例色去重（同一颜色重复出现时只取一次）
+  const colors: { r: number; g: number; b: number }[] = [];
+  for (const b of boxes) {
+    const near = colors.find(
+      (c) => (c.r - b.r) ** 2 + (c.g - b.g) ** 2 + (c.b - b.b) ** 2 < 14 * 14,
+    );
+    if (!near) colors.push({ r: b.r, g: b.g, b: b.b });
+  }
+  return { colors, boxes };
+}
+
 /** 按「沿白底混合方向」的色相射线归属：抗锯齿/扫描变浅的同色线像素仍归同一主色。 */
 function rayFit(r: number, g: number, b: number, p: InkColorMode): { t: number; res: number } {
   const vr = p.r - 255;
@@ -2623,7 +2752,34 @@ function extractColorLineSeries(
   );
   const coloredMax = colored[0]?.weight ?? 0;
   const minColorWeight = Math.max(90, coloredMax * 0.03);
-  const coloredProtos = colored.filter((m) => m.weight >= minColorWeight).slice(0, 16);
+  // 图例色点：颜色最准、数量与系列数一致（14 系列多色折线靠聚类只能分出 11 条且混入图例噪声）。
+  // 检到 ≥3 个图例色点就以其为主原型，聚类色只补「远离所有图例色」的额外线条（图内直接标注/无图例色）。
+  const legend = detectLegendSwatches(data, width, height);
+  let coloredProtos = colored.filter((m) => m.weight >= minColorWeight).slice(0, 16);
+  let tightColored = false;
+  const swatchMask = new Uint8Array(width * height);
+  if (legend.colors.length >= 3) {
+    const legendProtos: InkColorMode[] = legend.colors.map((c) => ({
+      r: c.r,
+      g: c.g,
+      b: c.b,
+      weight: 1000,
+    }));
+    const extra = colored.filter(
+      (m) =>
+        m.weight >= Math.max(200, maxWeight * 0.15) &&
+        legendProtos.every((l) => (l.r - m.r) ** 2 + (l.g - m.g) ** 2 + (l.b - m.b) ** 2 > 45 * 45),
+    );
+    coloredProtos = [...legendProtos, ...extra].slice(0, 24);
+    tightColored = true;
+    for (const sw of legend.boxes) {
+      for (let y = Math.max(0, sw.y0 - 2); y <= Math.min(height - 1, sw.y1 + 2); y += 1) {
+        for (let x = Math.max(0, sw.x0 - 2); x <= Math.min(width - 1, sw.x1 + 2); x += 1) {
+          swatchMask[y * width + x] = 1;
+        }
+      }
+    }
+  }
   const grayProtos = dedupe(
     modes.filter((m) => {
       if (chromaOf(m) > 25) return false;
@@ -2638,14 +2794,17 @@ function extractColorLineSeries(
   const assignColored = (protos: InkColorMode[]) => {
     owner.fill(-1);
     const k = protos.length;
+    // 图例原型色彼此可能只差 30–40（如三种蓝），射线归属阈值收紧到 22 才能分开相邻色系
+    const limit = tightColored ? 22 : 42;
     for (let i = 0; i < total; i += 1) {
+      if (tightColored && swatchMask[i]) continue;
       const o = i * 4;
       if (data[o + 3]! < 16) continue;
       const r = data[o]!;
       const g = data[o + 1]!;
       const b = data[o + 2]!;
       let best = -1;
-      let bestRes = 42;
+      let bestRes = limit;
       for (let m = 0; m < k; m += 1) {
         const fit = rayFit(r, g, b, protos[m]!);
         if (fit.t < 0.3 || fit.t > 1.4) continue;
@@ -2744,6 +2903,9 @@ function extractColorLineSeries(
     // 按横向跨度从大到小试候选连通域：图例色条可能比两交叉点之间的线段更宽，
     // 单次 pick 会被它骗走；逐个试到能向两侧续接出足够宽的轨迹为止
     const comps = [...labeled.comps].sort((a, b) => b.x1 - b.x0 - (a.x1 - a.x0)).slice(0, 8);
+    // 平直线放宽只给彩色主色：中性灰主色下的宽扁水平线多是网格线/坐标轴，放宽会多拆出假系列
+    const protoChroma = Math.max(proto.r, proto.g, proto.b) - Math.min(proto.r, proto.g, proto.b);
+    const allowFlat = protoChroma >= 50;
     for (const comp of comps) {
       const pick = pickLinePoints(
         [comp],
@@ -2754,8 +2916,9 @@ function extractColorLineSeries(
         minW,
         0.5,
         Math.max(12, Math.round(width * 0.06)),
+        allowFlat,
       );
-      if (!pick || pick.points.length < 3 || pick.points.length > 26) continue;
+      if (!pick || pick.points.length < 2 || pick.points.length > 26) continue;
       let minX = Infinity;
       let maxX = -Infinity;
       for (const p of pick.trace) {
@@ -2799,6 +2962,7 @@ function extractColorLineSeries(
     kept: (GeoLineSeries & { weight: number })[],
   ) => {
     assign(protos);
+    const skipSep = tightColored ? 14 : 42;
     for (let m = 0; m < protos.length; m += 1) {
       const proto = protos[m]!;
       if (
@@ -2807,7 +2971,7 @@ function extractColorLineSeries(
             (s.color[0] - proto.r) ** 2 +
               (s.color[1] - proto.g) ** 2 +
               (s.color[2] - proto.b) ** 2 <
-            42 * 42,
+            skipSep * skipSep,
         )
       ) {
         continue;
@@ -3138,5 +3302,3 @@ export async function extractGeometry(img: ImageBitmap): Promise<GeoResult> {
   }
   return analyzePixels(data, width, height);
 }
-
-/** TEMP DIAG */
