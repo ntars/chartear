@@ -1072,6 +1072,14 @@ export function fillYearLabels(labels: (string | undefined)[]): void {
   }
 }
 
+/** 解析横轴类目文字中的数值（支持 1998.6 / 23日 / 第1天 / 2020年 等前后缀写法）。 */
+function parseCategoryTickNumber(text: string): number | null {
+  const match = /^[^\d]*(\d{1,4}(?:\.\d{1,2})?)[^\d]*$/.exec(text.replace(/\s+/g, ""));
+  if (!match) return null;
+  const value = Number(match[1]);
+  return Number.isFinite(value) ? value : null;
+}
+
 /**
  * 折线数据点按横轴类目重采样：几何层在带圆点/手绘抖动/多系列合并的折线上常给出多于类目数的
  * 拐点（如 10 个年份读出 20 个点），横轴标签也会被相邻点重复占用。此时取最低点下方同一行、
@@ -1120,8 +1128,8 @@ export function resampleLineByCategoryTicks(input: {
   }
   let best: { cy: number; items: FuseOcrItem[] } | null = null;
   for (const row of rows) {
-    // 只接受数字类目（年份/序号/刻度值）；非数字行多为 OCR 噪声（如 "on"/"PF"），重采样会丢点
-    const numeric = row.items.filter((i) => /^\d{1,4}$/.test(i.text.trim()));
+    // 只接受带数字的类目（年份/小数日期/序号/「第1天」）；纯文字行多为 OCR 噪声，重采样会丢点
+    const numeric = row.items.filter((i) => parseCategoryTickNumber(i.text) !== null);
     if (numeric.length < 2) continue;
     if (
       !best ||
@@ -1140,14 +1148,15 @@ export function resampleLineByCategoryTicks(input: {
   for (const item of sorted) {
     const cx = item.bbox.x + item.bbox.width / 2;
     const last = ticks[ticks.length - 1];
+    const numValue = parseCategoryTickNumber(item.text)!;
     if (last === undefined || cx - last > Math.max(8, imageWidth * 0.012)) {
       // 同一数值重复（常见：纵轴原点 0 被当成横轴刻度混进来）：保留更靠右的那个
-      if (tickValues.length > 0 && Number(item.text.trim()) === tickValues[tickValues.length - 1]) {
+      if (tickValues.length > 0 && numValue === tickValues[tickValues.length - 1]) {
         ticks[ticks.length - 1] = cx;
         continue;
       }
       ticks.push(cx);
-      tickValues.push(Number(item.text.trim()));
+      tickValues.push(numValue);
     }
   }
   let n = ticks.length;
@@ -1260,6 +1269,70 @@ export function fuseLineChart(input: FuseLineInput): ChartIR {
     });
     return resampled ?? s.points;
   });
+  if (multiSeries) {
+    // 多系列点数对齐：优先取被类目重采样过的系列（长度与原始拐点不同）的 x 序列；
+    // 其余系列若点数/x 不一致，就在各自 trace 上按同一组 x 线性插值（越界按端点夹紧），
+    // 保证各系列点数和 xAxis.ticks 一致（point_count 不再因各线拐点数不同误报）。
+    const sampleAt = (
+      series: { points: FuseLinePointGeo[]; trace?: FuseLinePointGeo[] },
+      xs: number[],
+    ): FuseLinePointGeo[] | null => {
+      const line = (series.trace && series.trace.length >= 2 ? series.trace : series.points)
+        .slice()
+        .sort((a, b) => a.x - b.x);
+      if (line.length < 2) return null;
+      const first = line[0]!;
+      const last = line[line.length - 1]!;
+      const out: FuseLinePointGeo[] = [];
+      for (const x of xs) {
+        if (x <= first.x) {
+          out.push({ x, y: first.y });
+          continue;
+        }
+        if (x >= last.x) {
+          out.push({ x, y: last.y });
+          continue;
+        }
+        let lo = 0;
+        let hi = line.length - 1;
+        while (hi - lo > 1) {
+          const mid = (lo + hi) >> 1;
+          if (line[mid]!.x <= x) lo = mid;
+          else hi = mid;
+        }
+        const a = line[lo]!;
+        const b = line[hi]!;
+        const t = b.x === a.x ? 0 : (x - a.x) / (b.x - a.x);
+        out.push({ x, y: a.y + (b.y - a.y) * t });
+      }
+      return out;
+    };
+    let refIdx = 0;
+    for (let i = 0; i < rawSeries.length; i += 1) {
+      const changed = seriesPoints[i]!.length !== rawSeries[i]!.points.length;
+      if (changed && seriesPoints[i]!.length >= 2) {
+        if (
+          seriesPoints[refIdx]!.length === rawSeries[refIdx]!.points.length ||
+          seriesPoints[i]!.length > seriesPoints[refIdx]!.length
+        ) {
+          refIdx = i;
+        }
+      }
+    }
+    const refXs = seriesPoints[refIdx]!.map((p) => p.x);
+    if (refXs.length >= 2) {
+      const aligned = seriesPoints.every(
+        (pts) =>
+          pts.length === refXs.length && pts.every((p, k) => Math.abs(p.x - refXs[k]!) < 0.01),
+      );
+      if (!aligned) {
+        for (let i = 0; i < seriesPoints.length; i += 1) {
+          const sampled = sampleAt(rawSeries[i]!, refXs);
+          if (sampled) seriesPoints[i] = sampled;
+        }
+      }
+    }
+  }
   const rawPoints = seriesPoints[0]!;
   if (rawPoints.length < 2) throw new Error("fuseLineChart: 至少需要 2 个数据点");
   const allPoints = seriesPoints.flat();

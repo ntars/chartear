@@ -58,8 +58,12 @@ const VERT_MIN_DEG = 68;
 const MIN_HLINES = 4;
 const MAX_HLINES = 8;
 const FIT_MAX_RESIDUAL = 2.5;
-/** 低于此强度视为已方正/纯旋转，不做重采样。 */
-const MIN_STRENGTH = 0.012;
+/**
+ * 低于此强度视为已方正/纯旋转（或扫描/翻拍带来的 <2% 边缘误差，属测量噪声），不做重采样。
+ * 0.012 时 17c79247 这类扫描印刷折线（实测强度 0.0128、m=4）会被误拉正，
+ * 拍平后细线颜色/图例色点被重采样冲淡，14 条系列掉到 9 条；提到 0.02 后回到原图直接提取。
+ */
+const MIN_STRENGTH = 0.02;
 
 function lineAtX(l: HoughLine, x: number): number | null {
   if (Math.abs(l.b) < 1e-6) return null;

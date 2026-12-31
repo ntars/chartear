@@ -158,3 +158,63 @@ describe("@chartear/extract-geo 多系列折线拆分", () => {
     expect(ysAtMid.some((y) => Math.abs(y - 160) <= 2)).toBe(true);
   });
 });
+
+describe("@chartear/extract-geo 黑白线型多系列拆分（第十八轮）", () => {
+  it("同色黑色实线 + 虚线折线 → 拆出 ≥2 条系列", () => {
+    const data = blank(W, H);
+    // 黑色实线（粗）与黑色虚线（短划 + 缺口），两条都在 x70..400 内
+    drawPolyline(
+      data,
+      W,
+      XS.map((x, i) => ({ x, y: [240, 180, 210, 120, 160][i]! })),
+      2.4,
+      [20, 20, 20],
+    );
+    const dashedPts = XS.map((x, i) => ({ x, y: [80, 50, 100, 70, 40][i]! }));
+    for (let i = 1; i < dashedPts.length; i += 1) {
+      const a = dashedPts[i - 1]!;
+      const b = dashedPts[i]!;
+      const steps = Math.ceil(Math.hypot(b.x - a.x, b.y - a.y));
+      for (let s = 0; s < steps; s += 1) {
+        // 每 18px 画 9px、空 9px
+        if (Math.floor(s / 9) % 2 === 1) continue;
+        const t = s / steps;
+        setPx(data, W, a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, [20, 20, 20]);
+        setPx(data, W, a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t + 1, [20, 20, 20]);
+      }
+    }
+    // 实线端点/关键点加小圆点，像素抗锯齿不需要
+    for (const x of XS) {
+      const p = dashedPts[XS.indexOf(x)]!;
+      setPx(data, W, x, p.y, [20, 20, 20]);
+    }
+    const geo = analyzePixels(data, W, H);
+    expect(geo.chartType).toBe("line");
+    expect(geo.series?.length ?? 0).toBeGreaterThanOrEqual(2);
+    for (const s of geo.series!) {
+      expect(s.points.length).toBeGreaterThanOrEqual(2);
+      expect(s.trace.length).toBeGreaterThan(20);
+    }
+  });
+
+  it("单条黑线叠在网格上 → 不误拆系列", () => {
+    const data = blank(W, H);
+    // 网格线：浅灰横竖线
+    for (let x = 40; x <= 440; x += 40) {
+      for (let y = 40; y <= 280; y += 1) setPx(data, W, x, y, [170, 170, 170]);
+    }
+    for (let y = 40; y <= 280; y += 40) {
+      for (let x = 40; x <= 440; x += 1) setPx(data, W, x, y, [170, 170, 170]);
+    }
+    drawPolyline(
+      data,
+      W,
+      XS.map((x, i) => ({ x, y: [240, 180, 210, 120, 160][i]! })),
+      2.2,
+      [20, 20, 20],
+    );
+    const geo = analyzePixels(data, W, H);
+    expect(geo.chartType).toBe("line");
+    expect(geo.series).toBeUndefined();
+  });
+});

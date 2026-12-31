@@ -2992,6 +2992,790 @@ function extractColorLineSeries(
   return kept.map(({ points, trace, color }) => ({ points, trace, color }));
 }
 
+/** 8 连通域标记（黑白线拆分用：1px 细斜线在 4 连通下会断成碎点）。 */
+function labelComponents8(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+): { labels: Int32Array; comps: Component[] } {
+  const labels = new Int32Array(width * height).fill(-1);
+  const comps: Component[] = [];
+  const stack = new Int32Array(width * height);
+  for (let start = 0; start < width * height; start += 1) {
+    if (labels[start] !== -1 || !mask[start]) continue;
+    const id = comps.length;
+    let sp = 0;
+    stack[sp++] = start;
+    labels[start] = id;
+    let x0 = width;
+    let y0 = height;
+    let x1 = -1;
+    let y1 = -1;
+    let area = 0;
+    while (sp > 0) {
+      const idx = stack[--sp]!;
+      const x = idx % width;
+      const y = (idx - x) / width;
+      area += 1;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+      for (let dy = -1; dy <= 1; dy += 1) {
+        const yy = y + dy;
+        if (yy < 0 || yy >= height) continue;
+        for (let dx = -1; dx <= 1; dx += 1) {
+          if (dx === 0 && dy === 0) continue;
+          const xx = x + dx;
+          if (xx < 0 || xx >= width) continue;
+          const ni = yy * width + xx;
+          if (labels[ni] === -1 && mask[ni]) {
+            labels[ni] = id;
+            stack[sp++] = ni;
+          }
+        }
+      }
+    }
+    comps.push({ id, x0, y0, x1, y1, area });
+  }
+  return { labels, comps };
+}
+
+/**
+ * 中性（黑/灰）折线候选掩膜：
+ * 1) 局部对比度 = 局部均值 − 亮度（抗纸面阴影），在对比度上做 Otsu 取线墨迹（保留淡灰线、压住浅网格）；
+ * 2) 抹掉长横竖直线（坐标轴/网格/图框）、近水平细直线（斜率 ±0.06 的 Hough 投票，跨度 ≥45% 图宽），
+ *    再剔除紧凑文字/数字块；
+ * 3) 若 Otsu 把 1px 细线打得太碎（最长线状连通域不足 15% 图宽），退回更低的局部对比度阈值重建。
+ */
+function buildNeutralLineMask(
+  data: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+): Uint8Array {
+  const total = width * height;
+  const lum = new Float32Array(total);
+  const chroma = new Uint8Array(total);
+  for (let i = 0; i < total; i += 1) {
+    const o = i * 4;
+    const r = data[o]!;
+    const g = data[o + 1]!;
+    const b = data[o + 2]!;
+    lum[i] = 0.299 * r + 0.587 * g + 0.114 * b;
+    chroma[i] = Math.max(r, g, b) - Math.min(r, g, b);
+  }
+  const rad = Math.max(8, Math.min(28, Math.round(Math.min(width, height) * 0.02)));
+  const stride = width + 1;
+  const integ = new Float64Array(stride * (height + 1));
+  for (let y = 0; y < height; y += 1) {
+    let row = 0;
+    for (let x = 0; x < width; x += 1) {
+      row += lum[y * width + x]!;
+      integ[(y + 1) * stride + x + 1] = integ[y * stride + x + 1]! + row;
+    }
+  }
+  const contrast = new Float32Array(total);
+  const hist = new Float64Array(201);
+  let count = 0;
+  for (let y = 0; y < height; y += 1) {
+    const y0 = Math.max(0, y - rad);
+    const y1 = Math.min(height, y + rad + 1);
+    for (let x = 0; x < width; x += 1) {
+      const i = y * width + x;
+      if (chroma[i]! >= 45) continue;
+      const x0 = Math.max(0, x - rad);
+      const x1 = Math.min(width, x + rad + 1);
+      const sum =
+        integ[y1 * stride + x1]! -
+        integ[y0 * stride + x1]! -
+        integ[y1 * stride + x0]! +
+        integ[y0 * stride + x0]!;
+      const c = sum / ((x1 - x0) * (y1 - y0)) - lum[i]!;
+      if (c >= 12) {
+        contrast[i] = c;
+        hist[Math.min(200, Math.round(c))]! += 1;
+        count += 1;
+      }
+    }
+  }
+  if (count < 80) return new Uint8Array(total);
+  let sumAll = 0;
+  for (let t = 0; t <= 200; t += 1) sumAll += t * hist[t]!;
+  let wB = 0;
+  let sumB = 0;
+  let maxVar = -1;
+  let otsu = 12;
+  for (let t = 0; t <= 200; t += 1) {
+    wB += hist[t]!;
+    if (wB === 0) continue;
+    const wF = count - wB;
+    if (wF <= 0) break;
+    sumB += t * hist[t]!;
+    const mB = sumB / wB;
+    const mF = (sumAll - sumB) / wF;
+    const v = wB * wF * (mB - mF) * (mB - mF);
+    if (v > maxVar) {
+      maxVar = v;
+      otsu = t;
+    }
+  }
+  const refine = (base: Uint8Array): Uint8Array => {
+    const out = stripGridLines(base, width, height);
+    // 纵向厚度（用于识别细横线）
+    const vrun = new Uint16Array(total);
+    for (let x = 0; x < width; x += 1) {
+      let y = 0;
+      while (y < height) {
+        if (out[y * width + x]) {
+          let y1 = y;
+          while (y1 < height && out[y1 * width + x]) y1 += 1;
+          const len = y1 - y;
+          for (let k = y; k < y1; k += 1) vrun[k * width + x] = len;
+          y = y1;
+        } else y += 1;
+      }
+    }
+    // 细长横线段（网格/边框）
+    const minRun = Math.max(24, Math.round(width * 0.09));
+    for (let y = 0; y < height; y += 1) {
+      let x = 0;
+      while (x < width) {
+        if (!out[y * width + x]) {
+          x += 1;
+          continue;
+        }
+        let x1 = x;
+        while (x1 < width && out[y * width + x1]) x1 += 1;
+        if (x1 - x >= minRun) {
+          const vr: number[] = [];
+          for (let k = x; k < x1; k += 1) vr.push(vrun[y * width + k]!);
+          vr.sort((a, b) => a - b);
+          if ((vr[vr.length >> 1] ?? 0) <= 3) {
+            for (let k = x; k < x1; k += 1) out[y * width + k] = 0;
+          }
+        }
+        x = x1;
+      }
+    }
+    // 近水平长直线两步清理：
+    // ① 细线（厚度 ≤3）：坐标轴/图框/细网格，斜率 ±0.06 Hough 投票，跨度 ≥45% 图宽直接抹掉；
+    // ② 粗线（厚度 ≤8，抗拍摄模糊）：只把「≥3 条近似平行、跨度 ≥35% 图宽」的线族当网格，
+    //    避免误删 21269f28 这类整体接近水平的 2 条数据折线。
+    const slopes: number[] = [];
+    for (let sl = -0.06; sl <= 0.0601; sl += 0.01) slopes.push(Math.round(sl * 1000) / 1000);
+    const thinIdx: number[] = [];
+    for (let i = 0; i < total; i += 1) if (out[i] && vrun[i]! <= 3) thinIdx.push(i);
+    const hough = (
+      indices: number[],
+      slopeList: number[],
+      minSupport: number,
+      minSpan: number,
+      tol: number,
+      maxIter: number,
+      erase: boolean,
+      blockTol = tol,
+    ): { minX: number; maxX: number; slope: number; y0: number; sel: number[] }[] => {
+      const blocked = new Uint8Array(total);
+      const result: { minX: number; maxX: number; slope: number; y0: number; sel: number[] }[] = [];
+      for (let iter = 0; iter < maxIter; iter += 1) {
+        let bestCnt = 0;
+        let bestSlope = 0;
+        let bestY0 = 0;
+        const buckets = new Map<number, number>();
+        let live = 0;
+        for (const sl of slopeList) {
+          buckets.clear();
+          live = 0;
+          for (const i of indices) {
+            if (blocked[i] || !out[i]) continue;
+            live += 1;
+            const x = i % width;
+            const y = (i - x) / width;
+            const yr = Math.round(y - sl * (x - width / 2));
+            buckets.set(yr, (buckets.get(yr) ?? 0) + 1);
+          }
+          for (const [yr, cnt] of buckets) {
+            if (cnt > bestCnt) {
+              bestCnt = cnt;
+              bestSlope = sl;
+              bestY0 = yr;
+            }
+          }
+        }
+        if (bestCnt < minSupport || live === 0) break;
+        let minX = width;
+        let maxX = -1;
+        const sel: number[] = [];
+        for (const i of indices) {
+          if (blocked[i] || !out[i]) continue;
+          const x = i % width;
+          const y = (i - x) / width;
+          const yr = y - bestSlope * (x - width / 2);
+          if (Math.abs(yr - bestY0) <= blockTol) blocked[i] = 1;
+          if (Math.abs(yr - bestY0) <= tol) {
+            sel.push(i);
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+          }
+        }
+        for (const i of sel) blocked[i] = 1;
+        if (maxX - minX + 1 < minSpan) continue;
+        result.push({ minX, maxX, slope: bestSlope, y0: bestY0, sel });
+        if (erase) for (const i of sel) out[i] = 0;
+      }
+      return result;
+    };
+    hough(
+      thinIdx,
+      slopes,
+      Math.max(30, Math.round(width * 0.06)),
+      Math.round(width * 0.45),
+      1.5,
+      12,
+      true,
+    );
+    // 紧凑文字/数字块（高度较高且填充率高），保留扁/细的虚线短划
+    const labeled = labelComponents8(out, width, height);
+    const kill = new Uint8Array(total);
+    for (const c of labeled.comps) {
+      const cw = c.x1 - c.x0 + 1;
+      const ch = c.y1 - c.y0 + 1;
+      const fill = c.area / (cw * ch);
+      if (
+        cw <= Math.max(24, width * 0.03) &&
+        ch >= Math.max(8, height * 0.012) &&
+        ch <= Math.max(30, height * 0.055) &&
+        fill >= 0.24 &&
+        c.area >= 18
+      ) {
+        for (let y = c.y0; y <= c.y1; y += 1) {
+          for (let x = c.x0; x <= c.x1; x += 1) {
+            const i = y * width + x;
+            if (labeled.labels[i] === c.id) kill[i] = 1;
+          }
+        }
+      }
+    }
+    for (let i = 0; i < total; i += 1) if (kill[i]) out[i] = 0;
+    return out;
+  };
+  const build = (thr: number): Uint8Array => {
+    const m = new Uint8Array(total);
+    for (let i = 0; i < total; i += 1) if (contrast[i]! >= thr) m[i] = 1;
+    return refine(m);
+  };
+  const strong = build(Math.max(12, otsu));
+  const sl = labelComponents8(strong, width, height);
+  let maxSpan = 0;
+  for (const c of sl.comps) {
+    const span = c.x1 - c.x0 + 1;
+    const ch = c.y1 - c.y0 + 1;
+    const fill = c.area / (span * ch);
+    if (fill < 0.35 && ch >= 3) maxSpan = Math.max(maxSpan, span);
+  }
+  if (maxSpan >= width * 0.15) return strong;
+  return build(12);
+}
+
+/** 从一段种子轨迹向两侧延伸（按斜率预测 + 跨缺口；交叉处保持预测值穿过，不被另一条线拉偏）。 */
+function traceNeutralCurve(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+  seedPts: GeoPoint[],
+  maxTh: number,
+): { trace: GeoPoint[]; matched: number } {
+  const pts = [...seedPts].sort((a, b) => a.x - b.x);
+  const maxGap = Math.max(14, Math.round(width * 0.045));
+  const runsAt = (x: number): { y0: number; y1: number; yc: number }[] => {
+    const out: { y0: number; y1: number; yc: number }[] = [];
+    let start = -1;
+    for (let y = 0; y <= height; y += 1) {
+      const on = y < height && mask[y * width + x] === 1;
+      if (on) {
+        if (start < 0) start = y;
+      } else if (start >= 0) {
+        if (y - start <= maxTh) out.push({ y0: start, y1: y - 1, yc: (start + y - 1) / 2 });
+        start = -1;
+      }
+    }
+    return out;
+  };
+  const slopeOf = (arr: GeoPoint[]): number => {
+    const take = Math.min(arr.length, 18);
+    const seg = arr.slice(arr.length - take);
+    if (seg.length < 2) return 0;
+    let mx = 0;
+    let my = 0;
+    for (const p of seg) {
+      mx += p.x;
+      my += p.y;
+    }
+    mx /= seg.length;
+    my /= seg.length;
+    let sxx = 0;
+    let sxy = 0;
+    for (const p of seg) {
+      sxx += (p.x - mx) ** 2;
+      sxy += (p.x - mx) * (p.y - my);
+    }
+    if (sxx < 1e-6) return 0;
+    return Math.max(-4, Math.min(4, sxy / sxx));
+  };
+  const extendFrom = (dir: 1 | -1, base: GeoPoint[]): GeoPoint[] => {
+    const out = dir === 1 ? [...base] : [...base].reverse();
+    let slope = slopeOf(out);
+    let gap = 0;
+    let lx = out[out.length - 1]!.x;
+    let ly = out[out.length - 1]!.y;
+    const sx = Math.max(0, Math.min(width - 1, lx + dir));
+    for (let x = sx; x >= 0 && x < width; x += dir) {
+      if (gap > maxGap) break;
+      const runs = runsAt(x);
+      if (runs.length === 0) {
+        gap += 1;
+        continue;
+      }
+      const pred = ly + slope * (x - lx);
+      const tol = Math.max(5, height * 0.012) + Math.min(gap, 30) * 0.9 + Math.min(gap, 60) * 0.3;
+      let best: { y0: number; y1: number; yc: number } | null = null;
+      let bestD = tol;
+      for (const r of runs) {
+        const d = Math.abs(r.yc - pred);
+        if (d < bestD) {
+          bestD = d;
+          best = r;
+        }
+      }
+      if (!best) {
+        gap += 1;
+        continue;
+      }
+      const inside = pred >= best.y0 - 1 && pred <= best.y1 + 1;
+      const y = inside ? Math.max(best.y0, Math.min(best.y1, pred)) : best.yc;
+      out.push({ x, y });
+      lx = x;
+      ly = y;
+      gap = 0;
+      if (out.length >= 6) slope = slopeOf(out);
+    }
+    return out;
+  };
+  const left = extendFrom(-1, pts).reverse();
+  const right = extendFrom(1, pts);
+  const merged = new Map<number, number>();
+  for (const p of [...left, ...right]) merged.set(Math.round(p.x), p.y);
+  const trace = [...merged.entries()].sort((a, b) => a[0] - b[0]).map(([x, y]) => ({ x, y }));
+  let matched = 0;
+  for (const p of trace) {
+    const xi = Math.round(p.x);
+    const yi = Math.round(p.y);
+    let hit = false;
+    for (let dy = -2; dy <= 2; dy += 1) {
+      const yy = yi + dy;
+      if (yy >= 0 && yy < height && mask[yy * width + xi]) {
+        hit = true;
+        break;
+      }
+    }
+    if (hit) matched += 1;
+  }
+  return { trace, matched };
+}
+
+/** 轨迹平滑度指标：逐列插值后每 6px 二阶差分绝对值的中位 / P90。 */
+function neutralTraceRoughness(trace: GeoPoint[]): { p90: number; yrange: number } {
+  if (trace.length < 3) return { p90: 0, yrange: 0 };
+  const x0 = Math.round(trace[0]!.x);
+  const x1 = Math.round(trace[trace.length - 1]!.x);
+  const span = x1 - x0 + 1;
+  if (span < 3) return { p90: 0, yrange: 0 };
+  const arr = new Float64Array(span).fill(NaN);
+  for (const p of trace) arr[Math.round(p.x) - x0] = p.y;
+  let prev = -1;
+  for (let i = 0; i < span; i += 1) {
+    if (!Number.isNaN(arr[i]!)) {
+      if (prev >= 0 && i - prev > 1) {
+        const a = arr[prev]!;
+        const b = arr[i]!;
+        for (let k = prev + 1; k < i; k += 1) arr[k] = a + ((b - a) * (k - prev)) / (i - prev);
+      }
+      prev = i;
+    }
+  }
+  const w = 6;
+  const curv: number[] = [];
+  for (let i = w; i + w < span; i += 1) {
+    curv.push(Math.abs(arr[i - w]! + arr[i + w]! - 2 * arr[i]!) / 2);
+  }
+  curv.sort((a, b) => a - b);
+  const p90 = curv[Math.floor(curv.length * 0.9)] ?? 0;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const p of trace) {
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  return { p90, yrange: maxY - minY };
+}
+
+/**
+ * 虚线折线重建（第十八轮补充）：虚线被阈值/遮挡切成短划，单划不足当种子。
+ * 把短划线按右向顺序 + 斜率外推串成链（跨短缺口/交叉遮挡），链需跨 ≥25% 图宽、
+ * 至少 4 段、纵向起伏 ≥12% 图高（排除水平网格/文字行），再把各划的逐列中心插值成完整轨迹。
+ */
+function extractDashedNeutralCurves(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+): GeoLineSeries[] {
+  const { labels, comps } = labelComponents8(mask, width, height);
+  interface Dash {
+    id: number;
+    x0: number;
+    x1: number;
+    y0: number;
+    y1: number;
+    cx: number;
+    cy: number;
+    slope: number;
+    cols: { x: number; y: number }[];
+  }
+  const dashes: Dash[] = [];
+  for (const c of comps) {
+    const w = c.x1 - c.x0 + 1;
+    const h = c.y1 - c.y0 + 1;
+    if (c.area < 6 || w < 3 || w > width * 0.08) continue;
+    if (h > Math.max(28, Math.round(height * 0.05))) continue;
+    const fill = c.area / (w * h);
+    if (fill > 0.9) continue;
+    // 逐列中心 + 最小二乘斜率
+    let sx = 0,
+      sy = 0,
+      sxx = 0,
+      sxy = 0,
+      n = 0;
+    const cols: { x: number; y: number }[] = [];
+    for (let x = c.x0; x <= c.x1; x += 1) {
+      let sum = 0,
+        cnt = 0;
+      for (let y = c.y0; y <= c.y1; y += 1) {
+        const i = y * width + x;
+        if (labels[i] === c.id) {
+          sum += y;
+          cnt += 1;
+        }
+      }
+      if (cnt > 0) {
+        const cy = sum / cnt;
+        cols.push({ x, y: cy });
+        sx += x;
+        sy += cy;
+        sxx += x * x;
+        sxy += x * cy;
+        n += 1;
+      }
+    }
+    if (n < 2) continue;
+    const denom = n * sxx - sx * sx;
+    const slope =
+      Math.abs(denom) > 1e-6 ? Math.max(-4, Math.min(4, (n * sxy - sx * sy) / denom)) : 0;
+    dashes.push({
+      id: c.id,
+      x0: c.x0,
+      x1: c.x1,
+      y0: c.y0,
+      y1: c.y1,
+      cx: (c.x0 + c.x1) / 2,
+      cy: sy / n,
+      slope,
+      cols,
+    });
+  }
+  if (dashes.length < 4) return [];
+  dashes.sort((a, b) => a.x0 - b.x0);
+  const maxGap = Math.max(24, Math.round(width * 0.07));
+  const minChainSpan = Math.max(50, Math.round(width * 0.25));
+  interface Chain {
+    idx: number[];
+  }
+  const chains: Chain[] = [];
+  const tryChain = (start: number): Chain | null => {
+    const usedLocal = new Set<number>([start]);
+    const chain = [start];
+    for (;;) {
+      const last = dashes[chain[chain.length - 1]!]!;
+      // 用最近至多 4 段中心做线性拟合估斜率
+      const recent = chain.slice(-4).map((k) => dashes[k]!);
+      let sx = 0,
+        sy = 0,
+        sxx = 0,
+        sxy = 0;
+      for (const d of recent) {
+        sx += d.cx;
+        sy += d.cy;
+        sxx += d.cx * d.cx;
+        sxy += d.cx * d.cy;
+      }
+      const n = recent.length;
+      const den = n * sxx - sx * sx;
+      const slope = n >= 2 && Math.abs(den) > 1e-6 ? (n * sxy - sx * sy) / den : last.slope;
+      let best = -1;
+      let bestScore = Infinity;
+      for (let j = 0; j < dashes.length; j += 1) {
+        if (usedLocal.has(j)) continue;
+        const d = dashes[j]!;
+        const gap = d.x0 - last.x1;
+        if (gap < -2 || gap > maxGap) continue;
+        const pred = last.cy + slope * (d.cx - last.cx);
+        const tol = Math.max(10, height * 0.025) + Math.min(gap, 40) * 0.5;
+        const dy = Math.abs(d.cy - pred);
+        if (dy > tol) continue;
+        if (d.x0 <= last.x0) continue;
+        const score = dy + Math.max(0, gap) * 0.25;
+        if (score < bestScore) {
+          bestScore = score;
+          best = j;
+        }
+      }
+      if (best < 0) break;
+      usedLocal.add(best);
+      chain.push(best);
+    }
+    return chain.length >= 4 ? { idx: chain } : null;
+  };
+  for (let i = 0; i < dashes.length; i += 1) {
+    const ch = tryChain(i);
+    if (ch) chains.push(ch);
+  }
+  if (chains.length === 0) return [];
+  // 计算每条链的跨度/起伏，按跨度降序贪心取不重复链
+  const stats = chains
+    .map((ch, ci) => {
+      const ds = ch.idx.map((k) => dashes[k]!);
+      const x0 = ds[0]!.x0;
+      const x1 = ds[ds.length - 1]!.x1;
+      const ys = ds.map((d) => d.cy);
+      const yRange = Math.max(...ys) - Math.min(...ys);
+      return { ci, x0, x1, span: x1 - x0 + 1, yRange, count: ds.length };
+    })
+    .filter((r) => r.span >= minChainSpan && r.yRange >= Math.max(24, height * 0.12));
+  stats.sort((a, b) => b.span - a.span || b.count - a.count);
+  const usedDash = new Set<number>();
+  const out: GeoLineSeries[] = [];
+  for (const st of stats) {
+    const ds = chains[st.ci]!.idx.map((k) => dashes[k]!);
+    if (ds.some((d) => usedDash.has(d.id))) continue;
+    // 拼接逐列点并线性补全缺口
+    const map = new Map<number, number>();
+    for (const d of ds) for (const p of d.cols) map.set(p.x, p.y);
+    const xs = [...map.keys()].sort((a, b) => a - b);
+    if (xs.length < 4) continue;
+    const trace: GeoPoint[] = [];
+    for (let x = xs[0]!; x <= xs[xs.length - 1]!; x += 1) {
+      // 找左右锚点插值
+      let lo = 0;
+      while (lo + 1 < xs.length && xs[lo + 1]! <= x) lo += 1;
+      const xa = xs[lo]!;
+      const ya = map.get(xa)!;
+      const xb = xs[Math.min(lo + 1, xs.length - 1)]!;
+      const yb = map.get(xb)!;
+      const y = xb === xa ? ya : ya + ((yb - ya) * (x - xa)) / (xb - xa);
+      trace.push({ x, y });
+    }
+    let matched = 0;
+    for (const p of trace) {
+      const xi = Math.round(p.x);
+      const yi = Math.round(p.y);
+      for (let dy = -2; dy <= 2; dy += 1) {
+        const yy = yi + dy;
+        if (yy >= 0 && yy < height && mask[yy * width + xi]) {
+          matched += 1;
+          break;
+        }
+      }
+    }
+    if (matched / trace.length < 0.2) continue;
+    for (const d of ds) usedDash.add(d.id);
+    let simplified: GeoPoint[] = trace;
+    for (const epsilon of [
+      Math.max(2, height * 0.008),
+      Math.max(3, height * 0.014),
+      height * 0.024,
+      height * 0.04,
+    ]) {
+      simplified = simplifyPath(trace, epsilon);
+      if (simplified.length <= 26) break;
+    }
+    out.push({ points: simplified, trace, color: [80, 80, 80] });
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+
+/**
+ * 黑白/同色线型多系列折线拆分（第十八轮）：同色/灰度多条线无法按颜色分组时，
+ * 基于局部对比度墨迹掩膜逐条“种子—沿斜率追踪—擦除走廊”迭代：
+ *  - 每次取最长（且低填充率）的线状连通段作种子，按最近 18px 最小二乘斜率向两侧延伸，
+ *    允许虚线/遮挡缺口（≤4.5% 图宽），交叉处保持预测 y 穿过；
+ *  - 过滤跨度不足、墨迹覆盖过稀、或近水平/文字噪声轨迹；
+ *  - 至少拆出 2 条才返回（沿用 GeoResult.series 约定）。
+ */
+function extractNeutralLineSeries(
+  data: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+): GeoLineSeries[] {
+  const mask = buildNeutralLineMask(data, width, height);
+  const remain = new Uint8Array(mask);
+  const dashMask = new Uint8Array(mask);
+  const maxTh = Math.max(10, Math.min(20, Math.round(height * 0.03)));
+  const minSpan = Math.max(40, Math.round(width * 0.35));
+  const found: { trace: GeoPoint[]; matched: number; color: [number, number, number] }[] = [];
+  for (let round = 0; round < 20; round += 1) {
+    const { labels, comps } = labelComponents8(remain, width, height);
+    const cands = comps.filter((c) => {
+      const span = c.x1 - c.x0 + 1;
+      const ch = c.y1 - c.y0 + 1;
+      if (c.area < 12 || span < 6) return false;
+      // 近水平长直线段（网格/横线/图框）：跨度较大且包围盒极扁，不能当折线种子；
+      // 短虚线/小线段不套用（否则虚线短划会被误杀）
+      if (span >= width * 0.12 && ch <= Math.max(8, span * 0.12)) return false;
+      if (span >= width * 0.5 && ch <= 3) return false;
+      if (ch > height * 0.2 && span < width * 0.06) return false;
+      return true;
+    });
+    if (cands.length === 0) break;
+    const scoreOf = (c: Component): number => {
+      const span = c.x1 - c.x0 + 1;
+      const ch = c.y1 - c.y0 + 1;
+      const fill = c.area / (span * ch);
+      return span * (1 - fill * 0.7);
+    };
+    cands.sort((a, b) => scoreOf(b) - scoreOf(a));
+    const seedComp = cands[0]!;
+    const seedSum = new Map<number, number>();
+    const seedCnt = new Map<number, number>();
+    for (let y = seedComp.y0; y <= seedComp.y1; y += 1) {
+      for (let x = seedComp.x0; x <= seedComp.x1; x += 1) {
+        const i = y * width + x;
+        if (labels[i] !== seedComp.id) continue;
+        seedSum.set(x, (seedSum.get(x) ?? 0) + y);
+        seedCnt.set(x, (seedCnt.get(x) ?? 0) + 1);
+      }
+    }
+    const seedPts: GeoPoint[] = [...seedSum.entries()]
+      .map(([x, sy]) => ({ x, y: sy / (seedCnt.get(x) ?? 1) }))
+      .sort((a, b) => a.x - b.x);
+    const eraseSeed = (): void => {
+      for (let y = seedComp.y0; y <= seedComp.y1; y += 1) {
+        for (let x = seedComp.x0; x <= seedComp.x1; x += 1) {
+          const i = y * width + x;
+          if (labels[i] === seedComp.id) remain[i] = 0;
+        }
+      }
+    };
+    if (seedPts.length < 2) {
+      eraseSeed();
+      continue;
+    }
+    const { trace, matched } = traceNeutralCurve(remain, width, height, seedPts, maxTh);
+    const span = trace.length >= 2 ? trace[trace.length - 1]!.x - trace[0]!.x + 1 : 0;
+    const density = span > 0 ? matched / span : 0;
+    const rough = neutralTraceRoughness(trace);
+    // 近水平直线（网格/纸面横线/文字行）纵向起伏很小：直接拒绝，避免把网格当系列
+    const flatNoise = rough.yrange < Math.max(24, height * 0.12);
+    const textNoise =
+      (rough.yrange < Math.max(40, height * 0.07) && rough.p90 > 2.0 && density < 0.65) ||
+      (rough.p90 > 3.2 && density < 0.55);
+    // 种子段足够长（真折线段），或虽短但追踪后墨迹覆盖率很高（淡灰/断续线的连续段）才认；
+    // 单线图上的网格交点碎片/标题文字碎片通常种子短且覆盖率中等，据此挡住误拆。
+    const seedSpan = seedComp.x1 - seedComp.x0 + 1;
+    const seedStrong = seedSpan >= width * 0.09 || density >= 0.68;
+    const accept =
+      span >= minSpan && matched >= 20 && density >= 0.35 && seedStrong && !flatNoise && !textNoise;
+    if (accept) {
+      let sr = 0;
+      let sg = 0;
+      let sb = 0;
+      let sn = 0;
+      for (const p of trace) {
+        const xi = Math.max(0, Math.min(width - 1, Math.round(p.x)));
+        const yi = Math.max(0, Math.min(height - 1, Math.round(p.y)));
+        const o = (yi * width + xi) * 4;
+        sr += data[o]!;
+        sg += data[o + 1]!;
+        sb += data[o + 2]!;
+        sn += 1;
+      }
+      found.push({
+        trace,
+        matched,
+        color:
+          sn > 0 ? [Math.round(sr / sn), Math.round(sg / sn), Math.round(sb / sn)] : [60, 60, 60],
+      });
+    }
+    if (accept || seedComp.area >= 40) {
+      // 接受或较像线的轨迹：擦掉走廊，避免下一轮再次抽到同一条线
+      let th = 3;
+      const ths: number[] = [];
+      for (const p of seedPts) {
+        let n = 0;
+        const xi = Math.max(0, Math.min(width - 1, Math.round(p.x)));
+        const yi = Math.max(0, Math.min(height - 1, Math.round(p.y)));
+        for (let yy = yi - 6; yy <= yi + 6; yy += 1) {
+          if (yy >= 0 && yy < height && remain[yy * width + xi]) n += 1;
+        }
+        ths.push(n);
+      }
+      ths.sort((a, b) => a - b);
+      th = ths[ths.length >> 1] ?? 3;
+      const eraseR = Math.min(7, Math.max(3, Math.ceil(th / 2) + 2));
+      for (const p of trace) {
+        const xi = Math.round(p.x);
+        const yi = Math.round(p.y);
+        for (let dy = -eraseR; dy <= eraseR; dy += 1) {
+          for (let dx = -2; dx <= 2; dx += 1) {
+            const xx = xi + dx;
+            const yy = yi + dy;
+            if (xx >= 0 && xx < width && yy >= 0 && yy < height) {
+              remain[yy * width + xx] = 0;
+              dashMask[yy * width + xx] = 0;
+            }
+          }
+        }
+      }
+      eraseSeed();
+    } else {
+      eraseSeed();
+    }
+  }
+  for (const dashCurve of extractDashedNeutralCurves(dashMask, width, height)) {
+    if (found.some((f) => tracesCoincide(f.trace, dashCurve.trace))) continue;
+    found.push({
+      trace: dashCurve.trace,
+      matched: Math.round(dashCurve.trace.length * 0.5),
+      color: dashCurve.color,
+    });
+  }
+  if (found.length < 2) return [];
+  found.sort((a, b) => b.matched - a.matched);
+  const kept = found.slice(0, 6);
+  return kept.map(({ trace, color }) => {
+    let simplified: GeoPoint[] = trace;
+    for (const epsilon of [
+      Math.max(2, height * 0.008),
+      Math.max(3, height * 0.014),
+      height * 0.024,
+      height * 0.04,
+    ]) {
+      simplified = simplifyPath(trace, epsilon);
+      if (simplified.length <= 26) break;
+    }
+    return { points: simplified, trace, color };
+  });
+}
+
 /**
  * 纯像素分析：在 RGBA 缓冲上识别柱状图 / 饼图 / 折线图。
  * 先按饱和度（chroma ≥ 40）分割，避免与灰网格/坐标轴粘连；柱与线/饼无彩色结果时退回深色分割。
@@ -3260,6 +4044,8 @@ export function analyzePixels(
     const plotY0 = Math.min(...ys);
     const plotY1 = Math.max(...ys);
     const colorSeries = extractColorLineSeries(data, width, height);
+    const series =
+      colorSeries.length >= 2 ? colorSeries : extractNeutralLineSeries(data, width, height);
     return {
       chartType: "line",
       imageWidth: width,
@@ -3270,7 +4056,7 @@ export function analyzePixels(
       slices: [],
       axisPixels: [],
       trace: linePick.trace,
-      ...(colorSeries.length >= 2 ? { series: colorSeries } : {}),
+      ...(series.length >= 2 ? { series } : {}),
     };
   }
 

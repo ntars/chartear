@@ -94,3 +94,74 @@ describe("@chartear/ir 多系列折线融合", () => {
     expect(xs[4]).toBeCloseTo(260, 0);
   });
 });
+
+describe("@chartear/ir 多系列折线对齐与类目解析（第十八轮）", () => {
+  it("多系列原始拐点数不同且无横轴类目行 → 按同一组 x 对齐为等长", () => {
+    const yTicks: FuseOcrItem[] = [item("0", 0, 40, 250), item("100", 100, 40, 60)];
+    const s1Trace: { x: number; y: number }[] = [];
+    const s2Trace: { x: number; y: number }[] = [];
+    for (let x = 100; x <= 280; x += 4) {
+      s1Trace.push({ x, y: 200 - (x - 100) * 0.4 });
+      s2Trace.push({ x, y: 120 + (x - 100) * 0.3 });
+    }
+    const ir = fuseLineChart({
+      imageHash: "sha256:align",
+      geo: {
+        imageWidth: 400,
+        imageHeight: 300,
+        plotBox: null,
+        points: [
+          { x: 100, y: 200 },
+          { x: 280, y: 128 },
+        ],
+        series: [
+          {
+            points: [
+              { x: 100, y: 200 },
+              { x: 190, y: 164 },
+              { x: 280, y: 128 },
+            ],
+            trace: s1Trace,
+          },
+          {
+            points: [
+              { x: 100, y: 120 },
+              { x: 160, y: 138 },
+              { x: 220, y: 156 },
+              { x: 250, y: 165 },
+              { x: 280, y: 174 },
+            ],
+            trace: s2Trace,
+          },
+        ],
+      },
+      ocr: yTicks,
+    });
+    expect(ir.series).toHaveLength(2);
+    expect(ir.series[0]!.points).toHaveLength(ir.series[1]!.points.length);
+    expect(ir.series[0]!.points).toHaveLength(ir.xAxis!.ticks.length);
+    expect(() => parseChartIR(ir)).not.toThrow();
+  });
+
+  it("横轴类目支持小数与前后缀（1998.6 / 第1天）重采样", () => {
+    const ocr2: FuseOcrItem[] = [
+      item("0", 0, 40, 250),
+      item("100", 100, 40, 60),
+      item("1998.6", null, 100, 275),
+      item("2000.6", null, 180, 275),
+      item("2002.6", null, 260, 275),
+    ];
+    const geoLine = line(100, 260, (x) => 200 - (x - 100) * 0.4);
+    const out = resampleLineByCategoryTicks({
+      points: geoLine.points,
+      trace: geoLine.trace,
+      ocr: ocr2,
+      imageWidth: 400,
+      imageHeight: 300,
+      force: true,
+    });
+    expect(out).toHaveLength(3);
+    expect(out![0]!.x).toBeCloseTo(100, 0);
+    expect(out![2]!.x).toBeCloseTo(260, 0);
+  });
+});
