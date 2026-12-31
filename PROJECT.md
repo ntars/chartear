@@ -46,17 +46,18 @@
 | 单元测试 | 31 个文件 230 条通过（新增 Tier 1 解析 11 条、透视压力集 1 条、透视校正 3 条、ChartArena 抽数/匹配 5 条、几何层误判回归 13 条（第一/二轮各 3 条、第四/五/六/七轮各 2/2/2/1 条）、横向条形图 4 条、探索画布冲突高亮 4 条、核验证据芯片 4 条、冲突定位联动 1 条、等比（对数）刻度重建 3 条、堆叠柱分段求和 4 条、双轴右轴解析 2 条、核验 pass 口径收紧 4 条、标定聚类/可信度/放宽回退 3 条、几何/融合第十四轮 7 条（多系列合并域放宽与图框排除 2 条、按类目重采样 5 条）、几何/融合第十五轮 8 条（多系列主色拆分 2 条、多系列融合 2 条、多系列核验 2 条、多系列播报 2 条）、几何/融合第十六轮 10 条（堆叠柱分段 1 条、分组柱拆列与浅黄柱 2 条、标定去重与外推 2 条、时间轴降序 2 条、数字碎片合并 3 条）、几何/融合第十七轮 1 条（图例色点 + 彩色水平直线）、几何/融合第十八轮 4 条（黑白/同色线型多系列拆分与点数对齐）、几何/融合第十九轮 5 条（手绘彩色饼描边+笔触 1、灰阶白缝饼图 1、饼外环绕标注角度配对 1、单数字碎片与两位裸数字 1、低置信明确百分比候选 1）；其中核验包含双轴/堆叠/标注缺失/多系列 12 条） |
 | 浏览器 E2E | `pnpm e2e`（PWA）与 `pnpm e2e:offline`（离线包）通过：三张示例图、规则问答、核验；交互控件均有可访问名称；模式页签方向键且焦点跟随；探索画布方向键与空格钉住；读屏接管常驻状态区非空；390×844 窄屏仿真无横向溢出且主按钮 ≥44px；非预期外网请求 0、页面异常 0 |
 | 构建产物 | PWA 首屏 JS 241.67 kB（gzip 82.97 kB）；单文件 `chartear.html` 249.15 kB（gzip 85.33 kB）；完整离线包 11 个文件 10.34 MB（zip 10.34 MB） |
-| CI（`.github/workflows/ci.yml`） | 格式、lint、类型、单测、构建、单文件、离线包、两条 E2E、`bench:real`/`bench:degraded`/`bench:perspective` 各 3 例冒烟、三份快照离线复算（含 perspective-30） |
-| Tier 1 VLM | 提示词改为 SmolVLM 友好的单行 JSON 示例，解析器容错重写并以 11 条单测锁定（`packages/extract-vlm` 3 文件 21 条通过）；2026-12-29 有头 Chrome 159 + Apple Metal-3 真实 WebGPU 复测（`pnpm probe:vlm`，`docs/bench-tier1.md`）：示例柱状图加载 14.2–15.1 s（全新 profile 冷启动 18.98 s，未再遇 429/CORS）、单次推理 7.3–12.9 s，解析出 2020=20 / 2021=26 / 2022=32 / 2023=38（漏 2024、2023 错序、标题与轴语义乱码），金标命中 4/5、按序 3/5；仅单样本、无多样本定量对照；**不参与主流程与自检** |
+| CI（`.github/workflows/ci.yml`） | 格式、lint、类型、单测、构建、单文件、离线包、两条 E2E、`check:a11y --all --no-write`（axe-core 审计）、`bench:real`/`bench:degraded`/`bench:perspective` 各 3 例冒烟、三份快照离线复算（含 perspective-30） |
+| Tier 1 VLM | 提示词为单行 JSON 示例 + 解析器容错重写并以单测锁定（新增截断 JSON 修复与 vlm-suite 单测）；**2027-01-01 多样本定量对照**（`pnpm probe:vlm`，13 样本，`docs/bench-tier1.md`，有头 Chrome 159 + Apple Metal-3）：Tier 0 图型 13/13、数值命中 63/70（按序 59/70，全对 10/13）；Tier 1 原始读数 4/70（按序 2/70，图型 0/13，解析成功 2/13、为空 10、推理超时 1 静默回退）；补缺消融净增益 +0（仅 1 例补标题/轴名）；单例耗时中位 772 ms vs 7785 ms；仍只作 `vlm_only` 补缺参考，**不参与主流程与自检** |
 | 内核包独立安装（2026-12-29，`pnpm pack:kernel`） | 8 个 `@chartear/*` 包编译为 ESM 并 `npm pack` 到 `dist-npm/*.tgz`（约 80 KB 合计）；不含仓库源码的空项目 `examples/npm-consumer` 只装 `ir`/`verify`/`narrate` 三个 tarball 即跑通：Chart-IR 校验通过、核验状态 pass / 置信度 0.95 / 规则通过 **8 / 8**、播报与规则问答输出正确（`docs/npm-kernel.md`） |
 | 一行 iframe 嵌入（2026-12-29，`pnpm check:embed`） | `examples/blank-embed.html` 全文一行 `<iframe>` 嵌入离线包；无头 Chromium 实测 iframe 内示例柱状图概览出现（柱状图 / 共 5 根）、页面异常 0、非预期外网请求 0（可选 Tier 1 请求 1 次，已拦截并静默回退） |
 | `<chart-reader>` Web Component 嵌入（2026-12-29，`pnpm check:embed`） | `examples/chart-reader.js`（无依赖 ES module，`customElements.define("chart-reader", …)`）把离线包封装为 Shadow DOM 内一个 iframe，属性 `src`（默认 `./chartear.html`）/`height`（默认 640）/`title`（默认「听图 ChartEar 图表阅读器」）；`examples/chart-reader.html` 无头 Chromium 实测 Shadow DOM 挂载、iframe `title` 正确、宿主计算高度 600px、`chartear-result` 回传 `bar` · 5 点 · 核验 pass / 置信度 0.95 / 冲突 0；页面异常 0、非预期外网请求 0 |
 | 浏览器性能打点（2026-12-29，`pnpm perf` → `docs/perf.md`） | 桌面无头 Chromium（M5 Max）首句文本就绪：柱状图 956.5 ms、折线图 434.6 ms、饼图 396.7 ms；探索按键→transcript 文本更新 n=33：中位 0.6 ms / P90 0.9 ms / 最大 1.1 ms。**口径**：桌面机、键盘路径，不含系统 TTS 起播、Web Audio 起音与振动，**不是中端 Android 真机** |
+| 无障碍自动化审计（2027-01-01，`pnpm check:a11y` → `docs/a11y-audit.md`） | axe-core 4.14.1（MPL-2.0，仅 devDependency）+ 无头 Chromium：对 PWA 构建与离线包在 1280×900（浅色+深色）与 390×844 视口按 WCAG 2.2 A/AA 扫描 66 次（教程、空闲、三张示例图四页签、设置、最近记录、读屏接管、冲突核验、错误态）：通过 926 规则 / 8705 实例（每种构建），**0 违规（critical/serious/moderate/minor 全 0），0 待复核**；首次基线发现并修复 5 项 serious/incomplete（窄屏滚动区键盘不可达、证据芯片容器 aria-label 无效、深色徽章 2 处对比度不足 4.5:1、窄屏表头背景不可判定）；已入 CI（`check:a11y --all --no-write`）；**自动化审计 ≠ VoiceOver/TalkBack 人工走查**（人工清单仍待填） |
 | 交付文档与演示素材（2026-12-29） | `docs/one-pager.md`（1 页说明）；`docs/npm-kernel.md`；`docs/assets/` 5 张真实界面截图（overview/explore/ask/verify/mobile）+ 10 秒 `demo.gif`（`pnpm assets`）；`docs/demo/chartear-demo-1.0.0.mp4`（约 1′37″、1.8 MB、无头脚本截帧 + 系统合成中文旁白）与 `.srt`（`pnpm video`，**底稿非真机实拍**，口径见 `docs/demo/README.md`）；标签 `v1.0.0` 已推送 |
 
 **本轮三集复跑环境说明（2026-12-31）**：`pnpm bench:perspective` 30/30 零未通过、误报 0.0%；`pnpm bench:real` 合成 300 例 5 例未通过（误报率 0.4%）、`pnpm bench:degraded` 降质 60 例 14 例未通过（误报率 13.3%）；同环境对 main 基线 7db5915 独立复测得到相同 5/14 例与相同原因（当前 Chrome/OCR 渲染环境差异，非本轮改动回归），因此本轮保留原归档报告 `docs/bench.md`/`docs/bench-degraded.md` 不覆盖，待环境对齐后复跑；ChartArena 前后对比为同一环境实测。
 
-**还没有做到的**：真实手机翻拍与相机照片（目前是合成退化集与 30 例合成透视压力集，合成透视集已 30/30 通过但不等同真实翻拍）、Tier 1 多样本定量对照与 Tier 0 vs Tier 1 消融量化（2026-12-29 已做有头 Chrome + Apple Metal-3 单样本真实 WebGPU 复测，见 `docs/bench-tier1.md`，金标命中 4/5、按序 3/5）、读屏软件人工全流程走查（VoiceOver / TalkBack，清单见 `docs/a11y-walkthrough.md`，尚未人工走查）、三设备真机 E2E（自动化已含 390×844 窄屏仿真，非真机）、真实视障用户测试、Safari/Firefox 与移动端；双轴只检测并明示不支持、不解析右轴（堆叠柱已拆段求和）；npm 内核发布到公共 registry（tarball 独立安装、两种嵌入形态与 GitHub Release `v1.0.0` 三资产均已验证，npm 发布需账号凭据）；中端 Android 真机的首句与探索手感打点（当前只有桌面无头口径）；真人实拍版 2′30″ Demo 视频（当前 1′37″ 脚本化底稿）。**以上均属 1.0 后续，不递增版本号。**
+**还没有做到的**：真实手机翻拍与相机照片（目前是合成退化集与 30 例合成透视压力集，合成透视集已 30/30 通过但不等同真实翻拍）、读屏软件人工全流程走查（VoiceOver / TalkBack，清单见 `docs/a11y-walkthrough.md`，尚未人工走查；自动化审计已 0 违规）、三设备真机 E2E（自动化已含 390×844 窄屏仿真，非真机）、真实视障用户测试（item 44 已与 owner 约定等识别指标更高后再做）、Safari/Firefox 与移动端；折线双轴仍只检测并明示不支持、不解析右轴（柱状图已解析右轴，堆叠柱已拆段求和）；npm 内核发布到公共 registry（tarball 独立安装、两种嵌入形态与 GitHub Release `v1.0.0` 三资产均已验证，npm 发布需账号凭据）；中端 Android 真机的首句与探索手感打点（当前只有桌面无头口径）；真人实拍版 2′30″ Demo 视频（当前 1′37″ 脚本化底稿）。**以上均属 1.0 后续，不递增版本号。**
 
 ## 5. 关键文件与目录（方便人工核对）
 
@@ -81,6 +82,8 @@
 | `docs/bench/v1.0.0.md` | 版本评测归档（合成集 + 降质集 + 透视压力集 + 对照实验四部分，`pnpm bench:all` 生成；历史归档 `v1.0.0-alpha.7.md` 保留） | 已生成 |
 | `docs/handbook.md` | 开发总纲（v0.8）：产品定义、Chart-IR、核验规则、评测、排期 | 已同步 |
 | `docs/a11y-walkthrough.md` | 读屏人工走查清单（13 屏表、手势/键盘等价、记录表待填；顶部标注未人工走查） | 已建立，人工待填 |
+| `docs/a11y-audit.md`、`scripts/check-a11y.ts` | axe-core 自动化无障碍审计报告（PWA+离线包 66 次扫描 0 违规，口径声明自动化≠人工走查）与审计脚本（`pnpm check:a11y`，CI 已纳入） | 已实现并实测 |
+| `scripts/probe-vlm.ts`、`scripts/lib/vlm-suite.ts`、`docs/bench-tier1.md` | Tier 1 VLM 多样本定量对照探针（13 样本，Tier 0 vs Tier 1、补缺消融、耗时与回退） | 已实测（开发机有头 Chrome WebGPU，非 CI） |
 | `docs/adr/0001`–`0004` | 架构决策：零服务器、Tier 0 不依赖大模型、monorepo、降质鲁棒性与离线包 | 已记录 |
 | `scripts/bench-real.ts`、`scripts/bench-compare.ts`、`scripts/bench-chartarena.ts`、`scripts/lib/chartarena.ts` | 无头 Chromium 驱动真实管线：`bench:real` / `bench:degraded` / `bench:perspective` / `bench:compare` / `bench:chartarena`（外部 ChartArena 子集，本地按需下载，不进 CI；`lib/chartarena.ts` 为标注抽数与宽松数值召回纯函数，5 条单测） | 已实现 |
 | `scripts/e2e.ts`、`scripts/package-offline.ts`、`scripts/fetch-ocr-assets.mjs` | 浏览器 E2E（含自动化无障碍与窄屏仿真）、离线包打包、OCR 资源准备 | 已实现 |
@@ -127,10 +130,10 @@
 | 双轴图数值解析 | **柱状图已完成（1.0.0 第十二轮）**：右轴刻度列标定写入 `yAxisRight`，点位按「标签更接近哪组刻度（右轴 ≤2% 且小于左轴）」归属右轴并标 `right_axis`，标定失败才明示 `dual-axis` 封顶 0.6；折线图仍只检测并明示 `dual-axis`，无标签柱默认左轴 | 双轴图读错轴会系统性偏差 |
 | 刻度不规则后自动按 log/时间轴重标定 | **部分完成（1.0.0 第十轮）**：`rebuildTickModel` 新增等比（对数）刻度模型（×10 / ×2 / ×2.5 / ×4 / ×5），个别刻度读错/截断时补全，配合 `fuse` 的 log 回归择优与 `axis_linear` 对数判据；残留：倍率交替的 1/2/5/10 刻度不重建，横轴（时间/对数）不重标定，仍只报 `tick_irregular` | 对数轴图表此前无法正确读数 |
 | 冲突逐点图上高亮与「三路芯片」 | **已完成（1.0.0 第八、九轮）**：探索画布把带点位索引的核验冲突画红圈（外环；内圈蓝=当前指向、中圈绿=已钉住，同心错开不遮挡），画布下显示图例，当前点有冲突时状态行文字提示；核验面板每条冲突附 `conflictChips` 证据芯片（几何/图上标注/模型…，采信一路描边高亮）；带点位索引的冲突附「在图上定位」按钮 → 切探索页签、`pinPoint` 钉住该点、聚焦画布并朗读（系列级冲突无单点可定位） | 陪跑者与低视力用户定位更快 |
-| VLM 读数参与交叉核验 | 提示词与解析器已重写并单测锁定；2026-12-29 有头 Chrome + Apple Metal-3 单样本真实 WebGPU 复测已取到读数（示例图金标 4/5、按序 3/5，漏读/错序/标题轴语义乱码），仍只作 `vlm_only` 参考点 | 三路证据变四路前需先让 VLM 输出可靠 |
+| VLM 读数参与交叉核验 | 提示词与解析器已重写并单测锁定；**2027-01-01 多样本定量对照已完成**（13 样本，有头 Chrome + Apple Metal-3 真实 WebGPU）：Tier 1 原始读数仅命中 4/70、按序 2/70、图型 0/13，解析成功 2/13、为空 10、超时回退 1，补缺净增益 +0；仍只作 `vlm_only` 参考点 | 三路证据变四路前需先让 VLM 输出可靠 |
 | 阈值自校准 / 按退化程度调整 | 现为固定阈值（柱 5%、折线 8%、饼 5 个百分点、软 2%）；末位精度采信已吸收 ±1 量化误差 | 阈值与 OCR 误读叠加可能仍造成个别误报 |
 | 真实视障用户对「更信谁、为什么」话术的理解度测试 | 未开始 | 话术是设计假设，需要真人验证 |
-| Tier 0 vs Tier 1 定量对照 | 未量化（无头评测环境无 VLM 运行时；仅有 2026-12-29 有头 Chrome + Apple Metal-3 单样本复测，见 `docs/bench-tier1.md`）；仅有代码层约束与单测 | 手册 §20.3 要求证明 Tier 1 只是增益 |
+| Tier 0 vs Tier 1 定量对照 | **已完成（2027-01-01 多样本）**：13 样本（示例 3 + 合成干净 3 + 注入故障 5 + 缺值 1 + 降质 1），Tier 0 数值命中 63/70（按序 59/70、全对 10/13）vs Tier 1 原始读数 4/70（按序 2/70），补缺净增益 +0、静默回退 11/13，单例耗时中位 772 ms vs 7785 ms（`docs/bench-tier1.md`）；仅单机型 Apple Metal-3 / 13 样本，结论是 Tier 1 当前只作补缺参考、不接入自检 | 手册 §20.3 要求证明 Tier 1 只是增益 |
 | 透视校正与真实翻拍 | 合成透视校正已完成（30/30，0 例未通过）；残留：无坐标轴网格的饼图不估计单应（靠椭圆参数角近似）、强透视+缺线/强反光可能估计失败回退、未做镜头畸变与卷曲校正 | 真实翻拍仍缺样本验证（强反光、摩尔纹、阴影、遮挡、镜头畸变） |
 
 ### 6.3 下一步打算验证什么（按优先级）
@@ -144,9 +147,9 @@
 | 合成透视压力集 | 单应变形 keystone/oblique 各 15 张，跑真实管线 | 如实记录，不隐藏失败样本 | **已通过（1.0.0）**：30/30，0 例未通过；透视校正已实现 |
 | 核验规则补强 | 实现 `point_count` 与几何目标数比对；补 `stacked_sum` 或明确标为不支持；`axis_linear` 未标定分支与对数轴判断 | 新增单测覆盖，合成集召回不降、误报不升 | **已完成（alpha.7）**：`point_count` 点数—横轴刻度交叉核对、`axis_linear` 对数轴判据、堆叠柱检测并明示不支持（`stacked_chart` 封顶 0.5）；**后续第十一轮已补堆叠柱分段解析与段和核验（`sum_mismatch`）、第十二轮已补柱状图右轴刻度解析与点位归属（`yAxisRight`）、第十三轮已收紧外部集 `pass` 口径（`label_missing`）** |
 | 双轴与图型不确定 | 检测双纵轴并降权或提示 | 遇到双轴图不给出误导性读数 | **已完成（alpha.7）**：右侧刻度列检测 → `dual_axis` 冲突、只按左轴读、置信度封顶 0.6 |
-| 视障用户试用 | 邀请 2–3 位视障读者远程试用，记录探索、提问、听冲突话术的理解情况 | 至少 2 份可引用记录；修正明显听不懂的话术 | 2027-01 第 2 周 |
-| Tier 1 提示词与输出解析 | 按 SmolVLM 对话模板约束 JSON 输出，有头硬件 WebGPU 重测 | 能解析出非空读数再谈接入自检；否则保持回退 | **部分完成（1.0.0）**：提示词改为单行 JSON 示例、解析器容错重写 + 11 条单测；2026-12-29 有头 Chrome + Apple Metal-3 单样本真实 WebGPU 复测已取到输出（示例柱状图金标 4/5、按序 3/5，加载 14.2–15.1 s / 冷启动 18.98 s、推理 7.3–12.9 s，见 `docs/bench-tier1.md`），仍漏读/错序；多样本定量对照未做；1.0 后续（不递增版本号） |
-| 读屏与多浏览器 | VoiceOver（macOS/iOS）走一遍主流程；Safari/Firefox 冒烟 | 主流程无阻断；记录差异 | **部分完成（1.0.0）**：读屏接管常驻 `aria-live` 状态区 + E2E 自动化无障碍与 390×844 窄屏仿真 + `docs/a11y-walkthrough.md` 清单；VoiceOver / TalkBack 人工走查未做，三设备真机未做；1.0 后续（不递增版本号） |
+| 视障用户试用 | 邀请 2–3 位视障读者远程试用，记录探索、提问、听冲突话术的理解情况 | 至少 2 份可引用记录；修正明显听不懂的话术 | **已与 owner 约定（2026-12-31）：暂缓，等识别指标更高后再做**；测试方案与记录表模板已备好 |
+| Tier 1 提示词与输出解析 | 按 SmolVLM 对话模板约束 JSON 输出，有头硬件 WebGPU 重测 | 能解析出非空读数再谈接入自检；否则保持回退 | **已完成多样本定量对照（2027-01-01）**：13 样本有头 Chrome + Apple Metal-3 实跑，Tier 1 原始读数 4/70（按序 2/70、图型 0/13），解析成功 2/13、为空 10、超时回退 1；补缺净增益 +0，仍只作补缺参考、不接入自检（`docs/bench-tier1.md`） |
+| 读屏与多浏览器 | VoiceOver（macOS/iOS）走一遍主流程；Safari/Firefox 冒烟 | 主流程无阻断；记录差异 | **部分完成（1.0.0）**：读屏接管常驻 `aria-live` 状态区 + E2E 自动化无障碍与 390×844 窄屏仿真 + `docs/a11y-walkthrough.md` 清单 + **`pnpm check:a11y` axe-core WCAG 2.2 A/AA 自动化审计**（PWA+离线包 66 次扫描 0 违规，`docs/a11y-audit.md`，已入 CI）；VoiceOver / TalkBack 人工走查与三设备真机未做（owner 暂缓）；1.0 后续（不递增版本号） |
 
 > 「计划」是排期，不代表已完成；完成后会写入当周周报与对应版本 CHANGELOG。
 
@@ -167,6 +170,7 @@ pnpm bench:compare    # 有/无核验层对照实验，写 docs/bench-compare.md
 pnpm bench:all        # 一次重跑三项基准 + 对照实验并归档 docs/bench/v1.0.0.md（四部分）
 pnpm bench:chartarena # 外部 ChartArena 中文 72 张真实照片子集（本地按需下载到 .cache/chartarena，不进 CI），写 docs/bench-chartarena.md
 pnpm check:screenreader  # 前置 pnpm package:offline；虚拟读屏器整树遍历离线包（@guidepup/virtual-screen-reader，非人工走查）
+pnpm check:a11y       # 前置 pnpm build（--all 另需 package:offline）；axe-core WCAG 2.2 A/AA 自动化审计，写 docs/a11y-audit.md（自动化 ≠ VoiceOver/TalkBack 人工走查）
 pnpm probe:vlm        # 有头系统 Chrome + Apple Metal-3 真实 WebGPU 单样本复测，写 docs/bench-tier1.md（dev 由脚本自起；开发机探针，非 CI）
 pnpm pack:kernel      # 8 个 @chartear/* 包 → dist-npm/*.tgz（不污染源码入口）
 (cd examples/npm-consumer && npm install && npm start)  # 空项目只装 tarball：校验 → 核验 8/8 → 播报 → 问答
@@ -183,7 +187,7 @@ pnpm video            # 前置 pnpm package:offline；重录 docs/demo/chartear-
 - 只支持柱状图、折线图、饼图三类；地图、流程图、公式、工程图、三维图不在范围，会明确提示不支持。
 - 只在桌面 Chromium（无头 PWA + 离线包 E2E，含 390×844 窄屏仿真，非真机）与有头 Chrome（macOS 硬件 WebGPU 探针）上实测；Safari、Firefox、三设备真机与读屏软件人工全流程未验证。
 - 未在真实手机翻拍/相机照片上验证；降质集为合成 SVG 栅格化后叠加六种退化；透视压力集为合成单应变形（keystone/oblique）且已 30/30 通过，但真实翻拍（强反光、摩尔纹、阴影、遮挡、镜头畸变）仍未量化。
-- 读屏接管常驻状态区与窄屏仿真已自动化，但 VoiceOver / TalkBack 人工走查尚未进行（`docs/a11y-walkthrough.md` 记录表待填）；Tier 1 仅在 2026-12-29 做有头 Chrome + Apple Metal-3 单样本真实 WebGPU 复测（`docs/bench-tier1.md`：金标 4/5、按序 3/5，仍漏读/错序），未做多样本定量对照。
+- 读屏接管常驻状态区与窄屏仿真已自动化，`pnpm check:a11y` 的 axe-core WCAG 2.2 A/AA 审计在 PWA 与离线包 66 次扫描中 0 违规（`docs/a11y-audit.md`），但 VoiceOver / TalkBack 人工走查尚未进行（`docs/a11y-walkthrough.md` 记录表待填），自动化审计不能替代真机人工走查；Tier 1 已完成 13 样本有头 Chrome + Apple Metal-3 真实 WebGPU 多样本对照（`docs/bench-tier1.md`：Tier 0 数值命中 63/70 vs Tier 1 4/70，补缺净增益 +0，超时回退 1，仍只作补缺参考、不接入自检），仅单机型、样本量 13。
 - 核验只说明「多路证据是否一致」，不判断图表本身对错，不构成审计、医疗或财务结论。
 - 性能数字来自桌面无头 Chromium 的脚本打点（首句为「概览文本渲染到页面」、探索为按键→transcript 文本更新，不含系统 TTS 起播、Web Audio 起音与振动），不是中端 Android 真机实测；演示视频为无头脚本截帧 + 系统合成中文旁白，没有真人手指特写、真实读屏画面与真实播报音频，是 2′30″ 正式版的底稿。
 - npm 内核当前以 `dist-npm/*.tgz` tarball 独立安装验证，未发布到公共 npm registry；嵌入形态提供整页 iframe（`examples/blank-embed.html`）与 `<chart-reader>` Web Component（`examples/chart-reader.js`，Shadow DOM iframe + 属性 + 事件，仍是包装离线包而非内核重写），两者经 `pnpm check:embed` 自动验证；GitHub Release `v1.0.0` 已发布（标签 `v1.0.0` 指向当前 `main`，资产：`chartear-1.0.0.html`、`chartear-offline-1.0.0.zip`、`chartear-kernel-1.0.0.zip`）。
@@ -196,7 +200,7 @@ pnpm video            # 前置 pnpm package:offline；重录 docs/demo/chartear-
 - 版本变更：[CHANGELOG.md](./CHANGELOG.md)
 - 开发总纲：[docs/handbook.md](./docs/handbook.md)
 - 评测报告：[docs/bench.md](./docs/bench.md)（合成集）、[docs/bench-degraded.md](./docs/bench-degraded.md)（降质集）、[docs/bench-perspective.md](./docs/bench-perspective.md)（合成透视压力集）、[docs/bench-compare.md](./docs/bench-compare.md)（对照实验）、版本归档 [docs/bench/v1.0.0.md](./docs/bench/v1.0.0.md)（历史归档 [v1.0.0-alpha.7.md](./docs/bench/v1.0.0-alpha.7.md)）、外部真实照片子集 [docs/bench-chartarena.md](./docs/bench-chartarena.md)、Tier 1 真实 WebGPU 复测 [docs/bench-tier1.md](./docs/bench-tier1.md)
-- 无障碍走查：[docs/a11y-walkthrough.md](./docs/a11y-walkthrough.md)（清单与记录表，人工待填）
+- 无障碍走查：[docs/a11y-walkthrough.md](./docs/a11y-walkthrough.md)（人工清单与记录表，待填）；自动化审计报告：[docs/a11y-audit.md](./docs/a11y-audit.md)（`pnpm check:a11y`，PWA+离线包 66 次扫描 0 违规，自动化 ≠ 人工走查）
 - 1 页说明：[docs/one-pager.md](./docs/one-pager.md)
 - 性能打点：[docs/perf.md](./docs/perf.md)（桌面无头口径，`pnpm perf` 生成）
 - 内核包与嵌入：[docs/npm-kernel.md](./docs/npm-kernel.md)
