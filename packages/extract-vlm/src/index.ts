@@ -408,6 +408,9 @@ export function parseVlmOutput(text: string): VlmResult {
   // 先试「最外层」最长切片，再逐步收缩右边界，最后换下一个 `{`；
   // 这样正文里夹带多余花括号时仍能定位到真正的 JSON 对象。
   for (const start of starts) {
+    // 生成被截断到还没有任何 `}` 时（如 `{"data":[14,13,`），尾切片交给 closeTruncatedJson 补括号
+    const tail = tryParseObject(cleaned.slice(start));
+    if (tail) return normalizeVlmResult(tail);
     let end = cleaned.lastIndexOf("}");
     while (end > start) {
       const parsed = tryParseObject(cleaned.slice(start, end + 1));
@@ -416,6 +419,15 @@ export function parseVlmOutput(text: string): VlmResult {
     }
   }
   return { readings: [] };
+}
+
+/**
+ * 与 parseVlmOutput 相同的解析，但额外保留模型原始自由文本（`rawText`），
+ * 供开发机探针/诊断区分「模型没按 JSON 输出」与「解析器丢弃了合法 JSON」。
+ * 归一化（normalizeVlmResult / describeChart）仍只消费 VlmResult 字段，不把 rawText 带入融合。
+ */
+export function parseVlmOutputWithRaw(text: string): VlmResult & { rawText: string } {
+  return { ...parseVlmOutput(text), rawText: text };
 }
 
 /** 单次推理默认超时：无头/软件 WebGPU 上生成可能卡死，超时后放弃并回退 Tier 0。 */
@@ -468,7 +480,7 @@ export function makeVlmBackend(
           ? outputs.slice(null, [promptLen, outputs.dims[1]])
           : outputs;
       const decoded = processor.batch_decode(generated, { skip_special_tokens: true });
-      return parseVlmOutput(decoded[0] ?? "");
+      return parseVlmOutputWithRaw(decoded[0] ?? "");
     },
   };
 }

@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { VLM_CONFIDENCE_MAX, VLM_PROMPT, normalizeVlmResult, parseVlmOutput } from "../src/index";
+import {
+  VLM_CONFIDENCE_MAX,
+  VLM_PROMPT,
+  normalizeVlmResult,
+  parseVlmOutput,
+  parseVlmOutputWithRaw,
+} from "../src/index";
 
 describe("@chartear/extract-vlm 输出解析容错", () => {
   it("提示词按 SmolVLM 模板写死 schema：单行 JSON 例子、禁解释、置信度 0.1–0.6", () => {
@@ -49,6 +55,17 @@ describe("@chartear/extract-vlm 输出解析容错", () => {
     expect(result.readings).toEqual([{ index: 0, label: "A", value: 40, confidence: 0.5 }]);
   });
 
+  it("截断到没有任何右花括号时也能补全（如 data 数字数组截断）", () => {
+    const raw = ` { "data": [${[14, ...Array(13).fill(13)].join(", ")},`;
+    const result = parseVlmOutput(raw);
+    expect(result.readings).toHaveLength(14);
+    expect(result.readings[0]).toEqual({ index: 0, value: 14, confidence: 0.5 });
+    expect(result.readings[13]).toEqual({ index: 13, value: 13, confidence: 0.5 });
+    // 截断在对象/字符串中途也应补全或安全返回空，不抛错
+    expect(() => parseVlmOutput('{"chartType":"bar","title":"abc')).not.toThrow();
+    expect(parseVlmOutput('{"chartType":"bar","readings":[{"value":')).toEqual({ readings: [] });
+  });
+
   it("无引号键与单引号 JSON 能修复", () => {
     const text = "{chartType:'bar', title:'Sales', readings:[{value:5, confidence:0.4}]}";
     const result = parseVlmOutput(text);
@@ -91,6 +108,23 @@ describe("@chartear/extract-vlm 输出解析容错", () => {
     const result = parseVlmOutput('chartType: "line", title: "Trend", readings: []');
     expect(result.chartType).toBe("line");
     expect(result.title).toBe("Trend");
+  });
+
+  it("parseVlmOutputWithRaw 保留原始输出供探针区分模型乱码与解析器丢弃，归一化后不带 rawText", () => {
+    const rawJson = '{"chartType":"bar","readings":[{"value":12}]}';
+    const parsed = parseVlmOutputWithRaw(rawJson);
+    expect(parsed.chartType).toBe("bar");
+    expect(parsed.readings).toEqual([{ index: 0, value: 12, confidence: 0.5 }]);
+    expect(parsed.rawText).toBe(rawJson);
+    expect(normalizeVlmResult(parsed)).toEqual({
+      chartType: "bar",
+      readings: [{ index: 0, value: 12, confidence: 0.5 }],
+    });
+
+    const prose = parseVlmOutputWithRaw(" 40%");
+    expect(prose).toEqual({ readings: [], rawText: " 40%" });
+    const garbage = parseVlmOutputWithRaw("b_b_b_b_b");
+    expect(garbage).toEqual({ readings: [], rawText: "b_b_b_b_b" });
   });
 
   it("普通散文仍不猜：返回空读数", () => {

@@ -91,6 +91,7 @@ describe("@chartear/extract-vlm 后端适配", () => {
     expect(backend.id).toBe("fake-model");
     expect(raw.title).toBe("{not json}");
     expect(raw.readings[0]).toEqual({ index: 2, value: 7.5, confidence: 0.6 });
+    expect((raw as { rawText?: string }).rawText).toContain('"readings"');
     expect(
       calls.some((c) => c.startsWith("template:") && c.includes("add_generation_prompt")),
     ).toBe(true);
