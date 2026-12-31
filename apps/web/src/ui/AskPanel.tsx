@@ -91,14 +91,18 @@ export function AskPanel({ ir, pinnedIndex, onSpeak }: AskPanelProps) {
   };
 
   const pinned = pinnedIndex !== null ? ir.series[0]?.points[pinnedIndex] : undefined;
+  const multi = ir.series.length > 1;
 
   return (
     <section id="ask-panel" class="panel" role="tabpanel" aria-labelledby="mode-ask">
       <h2 id="qa-title">问这张图</h2>
       <p class="hint">
         点预设问句，或直接打字问。规则问答按图中读数计算，答不了会直说。
+        {multi
+          ? ` 图里有 ${ir.series.length} 条线，可以点名第几条线（如“第 2 条线最高是哪年”），或直接问“各条线最高是哪里”。`
+          : ""}
         {pinned
-          ? ` 已钉住第 ${pinnedIndex! + 1} 个读数${pinned.label ? `（${pinned.label}）` : ""}，问“这个是多少”即可读它。`
+          ? ` 已钉住${multi ? "第 1 条线的" : ""}第 ${pinnedIndex! + 1} 个读数${pinned.label ? `（${pinned.label}）` : ""}，问“这个是多少”即可读它。`
           : ""}
       </p>
       <div class="presets">
@@ -114,7 +118,7 @@ export function AskPanel({ ir, pinnedIndex, onSpeak }: AskPanelProps) {
           ev.preventDefault();
           const q = question.trim();
           if (q === "这个是多少" && pinnedIndex !== null) {
-            ask(`第 ${pinnedIndex + 1} 个`);
+            ask(multi ? `第 1 条线第 ${pinnedIndex + 1} 个` : `第 ${pinnedIndex + 1} 个`);
             return;
           }
           ask(question);
@@ -124,7 +128,11 @@ export function AskPanel({ ir, pinnedIndex, onSpeak }: AskPanelProps) {
           type="text"
           class="text-input"
           value={question}
-          placeholder="例如：最高是哪年 / 2021 到 2023 涨了多少"
+          placeholder={
+            multi
+              ? "例如：第 2 条线最高是哪年 / 2021 到 2023 涨了多少"
+              : "例如：最高是哪年 / 2021 到 2023 涨了多少"
+          }
           aria-label="输入你的问题"
           onInput={(ev) => setQuestion((ev.currentTarget as HTMLInputElement).value)}
         />
