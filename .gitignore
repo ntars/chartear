@@ -8,6 +8,8 @@ dist/
 dist-single/
 dist-offline/
 dist-offline.zip
+dist-institution/
+dist-institution.zip
 dist-ssr/
 coverage/
 .vite/

@@ -58,6 +58,12 @@ jobs:
       - name: Install Chromium for browser E2E
         run: pnpm exec playwright-core install chromium-headless-shell
 
+      - name: Package institution bundle
+        run: pnpm package:institution
+
+      - name: Verify institution bundle (manifest/SHA-256/zip + headless smoke)
+        run: pnpm check:institution
+
       - name: Browser E2E (PWA, offline network)
         run: pnpm e2e
 

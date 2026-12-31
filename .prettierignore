@@ -3,6 +3,8 @@ dist
 dist-single
 dist-offline
 dist-offline.zip
+dist-institution
+dist-institution.zip
 coverage
 pnpm-lock.yaml
 packages/bench/datasets

@@ -6,6 +6,7 @@ export default tseslint.config(
       "**/dist/**",
       "**/dist-single/**",
       "**/dist-offline/**",
+      "**/dist-institution/**",
       "**/node_modules/**",
       "**/coverage/**",
       "**/test-results/**",
