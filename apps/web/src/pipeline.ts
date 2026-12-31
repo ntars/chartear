@@ -496,6 +496,47 @@ async function analyzeBitmap(bitmap: ImageBitmap, options: AnalyzeOptions): Prom
     const box = geo.plotBox;
     const regionTop = Math.max(0, box.y - 90);
     const regionBottom = Math.min(geo.imageHeight, box.y + box.height + 90);
+    // 低清/缩略图上整页 OCR 常把刻度列读残（只读出 3 个刻度或整列漏读），
+    // 标定可疑时先对绘图区左侧刻度栏做一次区域复核（放大 5×），把新读到的刻度并入
+    // observed 再重建模型；只在刻度栏宽度足够时触发，找不到新刻度时不影响原标定。
+    let regionAdded = false;
+    {
+      const x1 = geo.chartType === "bar" ? box.x - 2 : Math.max(box.x + 36, geo.imageWidth * 0.22);
+      const width = Math.min(geo.imageWidth, Math.round(x1));
+      const top = Math.max(0, Math.round(box.y - 60));
+      const bottom = Math.min(geo.imageHeight, Math.round(box.y + box.height + 60));
+      // 仅 3 个及以上刻度且模型可疑时复核：只有 2 个刻度时本来无法验证，区域复核
+      // 反而可能用 3 个噪声读数替换掉原本可用的两刻度标定（实测 0c6cf721 回退）。
+      if (yAxis.ticks.length >= 3 && width >= 16 && bottom - top >= 16) {
+        try {
+          const items = await recognizeRegion(
+            bitmap,
+            { x: 0, y: top, width, height: bottom - top },
+            ocrOptions,
+          );
+          for (const item of items) {
+            if (item.text.trim().length === 0) continue;
+            const cx = item.bbox.x + item.bbox.width / 2;
+            const cy = item.bbox.y + item.bbox.height / 2;
+            const dup = observed.some((o) => {
+              const ox = o.bbox.x + o.bbox.width / 2;
+              const oy = o.bbox.y + o.bbox.height / 2;
+              return o.text === item.text && Math.abs(ox - cx) <= 10 && Math.abs(oy - cy) <= 10;
+            });
+            if (dup) continue;
+            observed.push({
+              text: item.text,
+              value: parseNumberText(item.text),
+              bbox: item.bbox,
+              confidence: item.confidence,
+            });
+            regionAdded = true;
+          }
+        } catch {
+          // 区域复核失败不阻断整体识别
+        }
+      }
+    }
     const inColumn = observed.filter((item) => {
       const cx = item.bbox.x + item.bbox.width / 2;
       const cy = item.bbox.y + item.bbox.height / 2;
@@ -508,7 +549,7 @@ async function analyzeBitmap(bitmap: ImageBitmap, options: AnalyzeOptions): Prom
       );
     });
     const numeric = inColumn.filter((item) => item.value !== null);
-    if (numeric.length < 2) return false;
+    if (numeric.length < 2) return regionAdded;
     const cols = numeric.map((item) => item.bbox.x + item.bbox.width / 2).sort((a, b) => a - b);
     const colX = cols[Math.floor(cols.length / 2)] ?? 0;
 
@@ -564,7 +605,7 @@ async function analyzeBitmap(bitmap: ImageBitmap, options: AnalyzeOptions): Prom
       inputs.push({ pixel: group.cy, rawValues, cropValues });
     }
     const model = rebuildTickModel(inputs);
-    if (!model) return false;
+    if (!model) return regionAdded;
 
     let changed = false;
     const removed = new Set<FuseOcrItem>();
@@ -588,7 +629,7 @@ async function analyzeBitmap(bitmap: ImageBitmap, options: AnalyzeOptions): Prom
       observed.push(...kept);
       changed = true;
     }
-    return changed;
+    return changed || regionAdded;
   };
 
   /**
@@ -637,11 +678,103 @@ async function analyzeBitmap(bitmap: ImageBitmap, options: AnalyzeOptions): Prom
     return added;
   };
 
+  /**
+   * 未标定时的刻度模型重建：手绘/低清图上刻度列可能读出一半错数（36.6/36.5/36.9/202…），
+   * 靠线性回归一致集选不出正确标定。这里对左侧刻度列的每个位置做裁剪多候选复核，
+   * 再用「等差 + 圆整步长」先验搜索最受支持的模型（同 recheckAxisTicks），
+   * 仅当模型解释足够多位置且原始读数不自洽时才把各位置归一为模型读数。
+   * 证据不足时返回 false，保持未标定（不猜刻度）。
+   */
+  const recheckUncalibratedTicks = async (ir: ChartIR): Promise<boolean> => {
+    if (geo.chartType === "pie" || !geo.plotBox) return false;
+    if (ir.yAxis?.calibrated) return false;
+    const box = geo.plotBox;
+    const leftBound =
+      geo.chartType === "bar" ? Math.min(box.x, geo.imageWidth * 0.25) : geo.imageWidth * 0.25;
+    const top = Math.max(0, box.y - Math.max(70, geo.imageHeight * 0.15));
+    const bottom = Math.min(geo.imageHeight, box.y + box.height + 24);
+    const inColumn = observed.filter((item) => {
+      const cx = item.bbox.x + item.bbox.width / 2;
+      const cy = item.bbox.y + item.bbox.height / 2;
+      return (
+        item.bbox.width <= 90 &&
+        item.bbox.height <= 32 &&
+        cx < leftBound &&
+        cy >= top &&
+        cy <= bottom
+      );
+    });
+    const numeric = inColumn.filter((item) => item.value !== null);
+    if (numeric.length < 2) return false;
+
+    interface TickGroup {
+      cy: number;
+      items: FuseOcrItem[];
+      numeric: boolean;
+    }
+    const groups: TickGroup[] = [];
+    for (const item of numeric) {
+      const cy = item.bbox.y + item.bbox.height / 2;
+      let group = groups.find((g) => Math.abs(g.cy - cy) <= 7);
+      if (group) {
+        group.items.push(item);
+        group.cy =
+          group.items.reduce((s, i) => s + i.bbox.y + i.bbox.height / 2, 0) / group.items.length;
+      } else {
+        group = { cy, items: [item], numeric: true };
+        groups.push(group);
+      }
+    }
+    groups.sort((a, b) => a.cy - b.cy);
+    if (groups.length < 2) return false;
+    // 只对前 14 个刻度位置做裁剪复核，避免异常图拖慢主流程
+    const limited = groups.slice(0, 14);
+    const inputs: TickCandidateGroup[] = [];
+    for (const group of limited) {
+      const rawValues = group.items
+        .map((item) => item.value)
+        .filter((v): v is number => v !== null);
+      let cropValues: number[] = [];
+      const rep = [...group.items].sort((a, b) => b.confidence - a.confidence)[0];
+      if (rep) {
+        try {
+          const results = await recognizeCropCandidates(bitmap, rep.bbox, ocrOptions);
+          cropValues = results
+            .filter((result) => result.value !== null && result.confidence >= 0.4)
+            .map((result) => result.value as number);
+        } catch {
+          // 单次复核失败不阻断整体识别
+        }
+      }
+      inputs.push({ pixel: group.cy, rawValues, cropValues });
+    }
+    const model = rebuildTickModel(inputs);
+    if (!model) return false;
+    let changed = false;
+    limited.forEach((group, k) => {
+      const value = model.values[k];
+      const anchor = group.items[0];
+      if (value === undefined || !anchor) return;
+      const text = String(value);
+      if (anchor.value !== value || anchor.text !== text) {
+        anchor.text = text;
+        anchor.value = value;
+        anchor.confidence = Math.max(anchor.confidence, 0.85);
+        changed = true;
+      }
+    });
+    return changed;
+  };
+
   let fused = fuseObserved();
   const withVerification = options.verification !== false;
   if (withVerification) {
     let rechecked = false;
     if (await recheckUncalibratedAxis(fused)) {
+      fused = fuseObserved();
+      rechecked = true;
+    }
+    if (await recheckUncalibratedTicks(fused)) {
       fused = fuseObserved();
       rechecked = true;
     }

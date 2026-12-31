@@ -40,6 +40,15 @@ function niceStepWeight(step: number): number {
   const m = s / 10 ** exp;
   if (Math.abs(m - 1) <= 1e-6 || Math.abs(m - 2) <= 1e-6 || Math.abs(m - 5) <= 1e-6) return 2;
   if (Math.abs(m - 2.5) <= 1e-6) return 1;
+  // 教材/手绘坐标轴常见 3、4、6、8 起步的整数步长（0/6/12/18、0/4/8/12、0/8/16/24 等），
+  // 只给低权重 1，避免压过 1/2/5 这类更圆整的模型；仍要求多数刻度位置被同一模型解释。
+  if (
+    Math.abs(m - 3) <= 1e-6 ||
+    Math.abs(m - 4) <= 1e-6 ||
+    Math.abs(m - 6) <= 1e-6 ||
+    Math.abs(m - 8) <= 1e-6
+  )
+    return 1;
   return 0;
 }
 

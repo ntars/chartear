@@ -202,3 +202,34 @@ describe("@chartear/ir rebuildTickModel 对数（等比）刻度", () => {
     expect(model?.values).toEqual([1000, 100, 10, 1]);
   });
 });
+
+describe("@chartear/ir rebuildTickModel 常见整数步长（3/4/6/8）", () => {
+  it("步长 6（42/36/30/24/18/12，其中 36 被读成 6）可重建", () => {
+    const model = rebuildTickModel([
+      group(50, [42]),
+      group(64, [6]),
+      group(78, [30]),
+      group(92, [24]),
+      group(106, [18]),
+      group(120, [12]),
+    ]);
+    expect(model).not.toBeNull();
+    expect(model?.step).toBe(-6);
+    expect(model?.values).toEqual([42, 36, 30, 24, 18, 12]);
+  });
+
+  it("步长 4（0/4/8/12）可重建，且 1/2/5 模型仍优先", () => {
+    // 4 被读成 40（截尾/多写一位），等差步长 -4 的模型仍可解释（40 ÷ 10 = 4）
+    const four = rebuildTickModel([
+      group(100, [12]),
+      group(120, [8]),
+      group(140, [40]),
+      group(160, [0]),
+    ]);
+    expect(four?.step).toBe(-4);
+    expect(four?.values).toEqual([12, 8, 4, 0]);
+    // 原始读数已经自洽（100/50/0 完美等差）时不重建，保持原标定
+    const nice = rebuildTickModel([group(100, [100]), group(150, [50]), group(200, [0])]);
+    expect(nice).toBeNull();
+  });
+});

@@ -465,3 +465,33 @@ describe("@chartear/ir fuseBarChart 第十六轮标定补强", () => {
     expect(values[1]).toBeCloseTo(30, 0);
   });
 });
+
+describe("@chartear/ir fuseBarChart 手绘柱纵轴刻度栏", () => {
+  it("柱顶上方（超过 60px）的刻度数字也进入标定候选", () => {
+    const ir = fuseBarChart({
+      imageHash: "sha256:bar-tall-ticks",
+      geo: {
+        imageWidth: 400,
+        imageHeight: 300,
+        plotBox: { x: 100, y: 240, width: 120, height: 10 },
+        bars: [
+          { x0: 100, x1: 120, yTop: 240, yBottom: 250 },
+          { x0: 150, x1: 170, yTop: 240, yBottom: 250 },
+        ],
+      },
+      ocr: [
+        { text: "0", value: 0, bbox: { x: 62, y: 242, width: 16, height: 16 }, confidence: 0.9 },
+        { text: "50", value: 50, bbox: { x: 58, y: 142, width: 24, height: 16 }, confidence: 0.9 },
+        {
+          text: "100",
+          value: 100,
+          bbox: { x: 54, y: 42, width: 32, height: 16 },
+          confidence: 0.9,
+        },
+      ],
+    });
+    expect(ir.yAxis?.calibrated).toBe(true);
+    expect(ir.yAxis?.ticks.map((t) => t.value)).toEqual([0, 50]);
+    expect(ir.series[0]!.points[0]!.value).toBe(5);
+  });
+});

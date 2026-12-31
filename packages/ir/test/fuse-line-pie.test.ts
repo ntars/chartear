@@ -561,3 +561,88 @@ describe("@chartear/ir resampleLineByCategoryTicks", () => {
     expect(noTrace).toBeNull();
   });
 });
+
+describe("@chartear/ir fuseLineChart 双轴右轴标定", () => {
+  it("右轴刻度列可标定：按图上标签归属右轴并标 right_axis，写入 yAxisRight", () => {
+    const ir = fuseLineChart({
+      imageHash: "sha256:line-dual",
+      geo: {
+        imageWidth: 400,
+        imageHeight: 300,
+        plotBox: null,
+        points: [
+          { x: 100, y: 210 },
+          { x: 150, y: 160 },
+          { x: 200, y: 180 },
+        ],
+      },
+      ocr: [
+        // 左轴 0/300/600（x=70）
+        item("0", 0, 70, 250),
+        item("300", 300, 70, 150),
+        item("600", 600, 70, 50),
+        // 右轴 0/30/60（x=330）
+        item("0", 0, 330, 250),
+        item("30", 30, 330, 150),
+        item("60", 60, 330, 50),
+        // 图上标签：12、21 与右轴读数一致；中间点无标签
+        item("12", 12, 100, 196),
+        item("21", 21, 200, 166),
+      ],
+    });
+    expect(ir.yAxis?.calibrated).toBe(true);
+    expect(ir.yAxisRight?.calibrated).toBe(true);
+    expect(ir.unsupported ?? []).not.toContain("dual-axis");
+    const points = ir.series[0]!.points;
+    expect(points[0]!.value).toBe(12);
+    expect(points[0]!.flags).toContain("right_axis");
+    expect(points[1]!.value).toBe(270);
+    expect(points[1]!.flags ?? []).not.toContain("right_axis");
+    expect(points[2]!.value).toBe(21);
+    expect(points[2]!.flags).toContain("right_axis");
+  });
+
+  it("检测到右轴但刻度不足以标定时仍明示 dual-axis", () => {
+    const ir = fuseLineChart({
+      imageHash: "sha256:line-dual-fail",
+      geo: {
+        imageWidth: 400,
+        imageHeight: 300,
+        plotBox: null,
+        points: [
+          { x: 100, y: 210 },
+          { x: 150, y: 160 },
+          { x: 200, y: 180 },
+        ],
+      },
+      ocr: [
+        item("0", 0, 70, 250),
+        item("600", 600, 70, 50),
+        item("10", 10, 330, 250),
+        item("60", 60, 330, 50),
+      ],
+    });
+    // 右轴只有 2 个刻度但能拟合 → 应标定成功；这里构造右轴刻度缺失（只有 1 个）时明示不支持
+    const ir2 = fuseLineChart({
+      imageHash: "sha256:line-dual-fail2",
+      geo: {
+        imageWidth: 400,
+        imageHeight: 300,
+        plotBox: null,
+        points: [
+          { x: 100, y: 210 },
+          { x: 150, y: 160 },
+          { x: 200, y: 180 },
+        ],
+      },
+      ocr: [
+        item("0", 0, 70, 250),
+        item("600", 600, 70, 50),
+        item("60", 60, 330, 60),
+        item("120", 120, 330, 120),
+      ],
+    });
+    expect(ir.yAxis?.calibrated).toBe(true);
+    expect(ir2.unsupported ?? []).toContain("dual-axis");
+  });
+});

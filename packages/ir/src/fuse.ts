@@ -561,7 +561,9 @@ export function fuseBarChart(input: FuseBarInput): ChartIR {
     if (item.value === null) return false;
     const cx = item.bbox.x + item.bbox.width / 2;
     const cy = item.bbox.y + item.bbox.height / 2;
-    return cx < plotLeft - 2 && cy > topMost - 60 && cy < baseline + 40;
+    return (
+      cx < plotLeft - 2 && cy > topMost - Math.max(120, imageHeight * 0.35) && cy < baseline + 40
+    );
   });
   const rawCalibrated = calibrateY(tickItems, imageHeight);
   const calibrated =
@@ -1371,14 +1373,23 @@ export function fuseLineChart(input: FuseLineInput): ChartIR {
     });
     calibrated = plausible(calibrateY(relaxedTicks, imageHeight));
   }
-  const rightAxis =
-    rightAxisTicks(
-      usable,
-      right,
-      top - Math.max(120, imageHeight * 0.35),
-      Math.min(imageHeight, bottom + 110),
-      Math.max(30, bottom - top),
-    ) !== null;
+  const rightTicks = rightAxisTicks(
+    usable,
+    right,
+    top - Math.max(120, imageHeight * 0.35),
+    Math.min(imageHeight, bottom + 110),
+    Math.max(30, bottom - top),
+  );
+  const rightAxis = rightTicks !== null;
+  const rawRightCal = rightTicks ? calibrateY(rightTicks, imageHeight) : null;
+  const rightCal =
+    rawRightCal &&
+    calibrationPlausible(
+      rawRightCal,
+      allPoints.map((p) => p.y),
+    )
+      ? rawRightCal
+      : null;
 
   // 横轴类目标签：落在最低数据点下方一段距离之外（避免把点下方的数据标签当类目）
   const xMinY = bottom + Math.max(18, imageHeight * 0.035);
@@ -1505,27 +1516,45 @@ export function fuseLineChart(input: FuseLineInput): ChartIR {
       let source: PointIR["source"] = "geometry";
       let confidence = 0.5;
 
-      if (calibrated) {
-        const geoValue = roundToStep(applyCalibration(calibrated.reg, point.y), calibrated.step);
-        value = geoValue;
-        source = "geometry";
-        confidence = 0.85;
-        if (label && label.value !== null) {
-          const diff = Math.abs(geoValue - label.value);
-          const rel = diff / Math.max(Math.abs(label.value), Math.abs(geoValue), 1e-6);
-          // 同柱状图：末位精度内（|差| ≤ 1 个标注单位）或 2% 内采信印刷标签
-          if (diff <= labelPrecisionUnit(label.text) + 1e-9 || rel <= 0.02) {
-            value = label.value;
-            source = "fused";
-            confidence = Math.min(CONFIDENCE_MAX, 0.85 + 0.1);
-          } else if (rel <= 0.08) {
-            flags.push("label_soft");
-            confidence = 0.68;
-          } else {
-            flags.push("label_mismatch");
-            confidence = 0.425;
+      if (calibrated || rightCal) {
+        const geoLeft = calibrated
+          ? roundToStep(applyCalibration(calibrated.reg, point.y), calibrated.step)
+          : null;
+        const geoRight = rightCal
+          ? roundToStep(applyCalibration(rightCal.reg, point.y), rightCal.step)
+          : null;
+        // 双轴归属：左轴缺刻度时只能用右轴；否则按图上标签更接近哪组刻度判定（右轴误差 ≤2% 且小于左轴）
+        let onRight = false;
+        if (geoLeft === null && geoRight !== null) {
+          onRight = true;
+        } else if (geoLeft !== null && geoRight !== null && label && label.value !== null) {
+          const relL = Math.abs(geoLeft - label.value) / Math.max(Math.abs(label.value), 1e-6);
+          const relR = Math.abs(geoRight - label.value) / Math.max(Math.abs(label.value), 1e-6);
+          if (relR <= 0.02 && relR < relL) onRight = true;
+        }
+        const geoValue = (onRight ? geoRight : geoLeft) as number | null;
+        if (geoValue !== null) {
+          value = geoValue;
+          source = "geometry";
+          confidence = 0.85;
+          if (label && label.value !== null) {
+            const diff = Math.abs(geoValue - label.value);
+            const rel = diff / Math.max(Math.abs(label.value), Math.abs(geoValue), 1e-6);
+            // 同折线图：末位精度内（|差| ≤ 1 个标注单位）或 2% 内采信印刷标签
+            if (diff <= labelPrecisionUnit(label.text) + 1e-9 || rel <= 0.02) {
+              value = label.value;
+              source = "fused";
+              confidence = Math.min(CONFIDENCE_MAX, 0.85 + 0.1);
+            } else if (rel <= 0.08) {
+              flags.push("label_soft");
+              confidence = 0.68;
+            } else {
+              flags.push("label_mismatch");
+              confidence = 0.425;
+            }
           }
         }
+        if (onRight) flags.push("right_axis");
       } else {
         flags.push("no_calibration");
         if (label && label.value !== null) {
@@ -1604,7 +1633,16 @@ export function fuseLineChart(input: FuseLineInput): ChartIR {
       overallConfidence: points.reduce((m, p) => Math.min(m, p.confidence), 1),
     },
   };
-  if (rightAxis) result.unsupported = ["dual-axis"];
+  if (rightCal) {
+    result.yAxisRight = {
+      kind: rightCal.reg.log ? "log" : "linear",
+      ticks: rightCal.ticks,
+      calibrated: true,
+      calibSource: "ticks",
+    };
+  }
+  // 右轴刻度已标定时不再写 unsupported；只有检测到右轴但标定时失败才明示
+  if (rightAxis && !rightCal) result.unsupported = ["dual-axis"];
   if (title) result.title = title;
   return result;
 }
