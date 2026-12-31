@@ -306,7 +306,7 @@ export function renderVlmReport(
     "- **设备依赖**：本轮为有头系统 Chrome + Apple Metal-3 WebGPU（macOS）；无头模式 WebGPU 退化为 SwiftShader 软件适配器，耗时不可比；其他 GPU/驱动/浏览器版本可能不同。",
   );
   lines.push(
-    "- **模型源与缓存**：默认从 `https://hf-mirror.com/` 下载权重（307 重定向的 `Access-Control-Allow-Origin` 当前指向 `https://huggingface.co`，策略可能变化导致全新 profile 下载失败；可用 `--host` 或 `VITE_VLM_HOST` 指向可放行 CORS 的源）；本 worktree 初始无 `.cache/vlm-profile`，本轮首次冷启动加载 48.8 s（含权重下载，hf-mirror 直连可用、未遇 429/CORS），之后沿用缓存 profile 加载 24–35 s；本轮实际加载结果见「环境与加载」。模型缓存目录 `.cache/vlm-profile` 不入库。",
+    "- **模型源与缓存**：默认从 `https://hf-mirror.com/` 下载权重（307 重定向的 `Access-Control-Allow-Origin` 当前指向 `https://huggingface.co`，策略可能变化导致全新 profile 下载失败；可用 `--host` 或 `VITE_VLM_HOST` 指向可放行 CORS 的源）；本 worktree 初始无 `.cache/vlm-profile`，本轮首次冷启动加载 48.8 s（含权重下载，hf-mirror 直连可用、未遇 429/CORS），之后沿用缓存 profile 加载 21–35 s；本轮实际加载结果见「环境与加载」。模型缓存目录 `.cache/vlm-profile` 不入库。",
   );
   lines.push(
     "- **未验证**：真实手机翻拍/相机样本下的 Tier 1 表现、重复多次推理的稳定性、其他设备档位与无 WebGPU 环境的真实回退体验（无头/无 GPU 的自动回退已由单测与 `pnpm check:embed` 覆盖）。",

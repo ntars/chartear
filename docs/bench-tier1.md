@@ -188,7 +188,7 @@ Tier 0 核验状态：pass 7 / fail 4 / warn 2。
 - **提示词示例复读/幻觉**：个别样本（见逐样本明细）模型直接复读 `VLM_PROMPT` 里的示例 JSON（`"chartType":"bar"`、`"title":"Monthly sales"`、`Jan=12…`），并非图上的真实读数；这属于小模型的提示词泄漏/幻觉失败模式。融合只在 Tier 0 缺值时补缺、不覆盖 A/B 已有数值，因此该类输出不会污染 Tier 0 结果。
 - **模型能力**：`HuggingFaceTB/SmolVLM-500M-Instruct` q4 只有 0.5B 级，中文标题/轴语义常乱码，读数会漏读、错序、多读或把柱高/标签读错；VLM 原始读数只作补缺参考（`vlm_only`、置信度 ≤0.6），不覆盖 A/B 几何/OCR，不参与主流程与 8 条核验规则，失败/超时/空输出静默回退 Tier 0。
 - **设备依赖**：本轮为有头系统 Chrome + Apple Metal-3 WebGPU（macOS）；无头模式 WebGPU 退化为 SwiftShader 软件适配器，耗时不可比；其他 GPU/驱动/浏览器版本可能不同。
-- **模型源与缓存**：默认从 `https://hf-mirror.com/` 下载权重（307 重定向的 `Access-Control-Allow-Origin` 当前指向 `https://huggingface.co`，策略可能变化导致全新 profile 下载失败；可用 `--host` 或 `VITE_VLM_HOST` 指向可放行 CORS 的源）；本 worktree 初始无 `.cache/vlm-profile`，本轮首次冷启动加载 48.8 s（含权重下载，hf-mirror 直连可用、未遇 429/CORS），之后沿用缓存 profile 加载 24–35 s；本轮实际加载结果见「环境与加载」。模型缓存目录 `.cache/vlm-profile` 不入库。
+- **模型源与缓存**：默认从 `https://hf-mirror.com/` 下载权重（307 重定向的 `Access-Control-Allow-Origin` 当前指向 `https://huggingface.co`，策略可能变化导致全新 profile 下载失败；可用 `--host` 或 `VITE_VLM_HOST` 指向可放行 CORS 的源）；本 worktree 初始无 `.cache/vlm-profile`，本轮首次冷启动加载 48.8 s（含权重下载，hf-mirror 直连可用、未遇 429/CORS），之后沿用缓存 profile 加载 21–35 s；本轮实际加载结果见「环境与加载」。模型缓存目录 `.cache/vlm-profile` 不入库。
 - **未验证**：真实手机翻拍/相机样本下的 Tier 1 表现、重复多次推理的稳定性、其他设备档位与无 WebGPU 环境的真实回退体验（无头/无 GPU 的自动回退已由单测与 `pnpm check:embed` 覆盖）。
 
 ## 复现
