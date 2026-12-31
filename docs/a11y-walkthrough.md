@@ -4,6 +4,7 @@
 >
 > 当前状态：**未人工走查**（2026-12-28，v1.0.0 时点）。需要真机（iOS Safari + VoiceOver、Android Chrome + TalkBack）与真人操作，模型不得代替人宣称「已验收」。
 > 自动化补充（2026-12-29）：`pnpm check:screenreader` 用 `@guidepup/virtual-screen-reader`（无硬件虚拟读屏器，MIT，仅开发依赖）遍历离线包无障碍树，已核对概览摘要、示例按钮可访问名称、模式页签 tab 角色、读屏接管状态区可读到播报；**虚拟读屏器 ≠ 人工 VoiceOver / TalkBack 走查**，本表仍全部待填。
+> 自动化审计补充（2026-12-31）：`pnpm check:a11y`（`scripts/check-a11y.ts`，axe-core 4.14.1，仅 devDependency）对构建产物按 WCAG 2.2 A/AA 规则做整页审计，默认 PWA 构建、`--all` 同时审计离线包；覆盖教程、空闲态、三张示例图（概览 / 探索 / 提问 / 核验四页签）、设置、最近记录、冲突核验、错误态，以及桌面 1280×900（浅色 + 深色）与 390×844 窄屏视口仿真。结果写入 [`docs/a11y-audit.md`](./a11y-audit.md)：当前 **0 critical / 0 serious / 0 moderate / 0 minor 违规，0 待人工复核**（历史修复记录与执行口径见该报告）。**自动化审计 ≠ VoiceOver / TalkBack 人工走查**，本表仍全部待填。
 
 ## 0. 自动化已覆盖的部分（每次 CI 跑）
 
@@ -16,6 +17,12 @@
 - 窄屏视口仿真（390×844，非真机）：示例图可识别、无横向溢出、主操作按钮高度 ≥ 44px。
 
 不覆盖：真实读屏软件的朗读顺序、语速、打断、手势冲突、焦点陷阱与系统级交互；需按下表人工走查。
+
+`pnpm check:a11y` / `pnpm check:a11y --all --no-write`（CI，无头 Chromium，axe-core WCAG 2.2 A/AA；报告见 [`docs/a11y-audit.md`](./a11y-audit.md)）：
+
+- 教程、空闲态、三张示例图各自的概览 / 探索（画布聚焦 + 方向键选中 + 空格钉住）/ 提问（预设 + 输入）/ 核验四页签、设置、最近记录（空列表与有记录）、读屏接管常驻状态区、冲突核验（冲突列表 / 证据芯片 / 在图上定位）与错误态整页扫描。
+- 桌面 1280×900 浅色与深色配色、390×844 窄屏视口仿真（非真机）；按 WCAG 2.2 A/AA 标签规则跑 axe-core，发现并修复了窄屏滚动表格键盘不可聚焦（`scrollable-region-focusable`）、证据芯片 `aria-label` 无角色（`aria-prohibited-attr`）及深色徽章对比度不足（`color-contrast`）等问题。
+- 自动审计 0 critical / 0 serious 不等于人工走查通过；读屏软件在真实设备上的朗读与手势仍按下表人工验收。
 
 ## 1. 走查前置
 

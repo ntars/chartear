@@ -36,6 +36,7 @@
     "pack:kernel": "node scripts/pack-kernel.mjs",
     "check:embed": "tsx scripts/check-embed.ts",
     "check:screenreader": "tsx scripts/screen-reader-smoke.ts",
+    "check:a11y": "tsx scripts/check-a11y.ts",
     "perf": "tsx scripts/perf.ts",
     "assets": "tsx scripts/capture-assets.ts",
     "video": "tsx scripts/record-demo-video.ts"
@@ -43,6 +44,7 @@
   "devDependencies": {
     "@guidepup/virtual-screen-reader": "0.36.0",
     "@types/node": "^26.6.12",
+    "axe-core": "^4.14.1",
     "eslint": "^10.17.0",
     "playwright-core": "^1.66.1",
     "prettier": "^3.10.3",

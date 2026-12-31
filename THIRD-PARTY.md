@@ -29,6 +29,7 @@
 | tsx | `^4.23.16` | MIT | 运行 TypeScript 脚本 | tsx 贡献者 |
 | playwright-core | `^1.66.1` | Apache-2.0 | 无头 Chromium 驱动真实管线评测（`pnpm bench:real` / `pnpm bench:degraded`）与浏览器 E2E（`pnpm e2e` / `pnpm e2e:offline`，仅开发/评测，不进产品包） | Microsoft Corporation |
 | @guidepup/virtual-screen-reader | `0.36.0` | MIT | 虚拟读屏器冒烟（`pnpm check:screenreader`，无硬件按无障碍树遍历；仅 devDependency，用其自包含浏览器包注入页面，不进产品包；该包声明 `engines node >= 24`，仓库 Node 22 下 pnpm 仅提示引擎不匹配，实测脚本可跑） | Guidepup 贡献者 |
+| axe-core | `^4.14.1` | MPL-2.0 | 自动化无障碍审计（`pnpm check:a11y`，按 WCAG 2.2 A/AA 规则扫描构建产物并生成 `docs/a11y-audit.md`；仅 devDependency，由审计脚本注入无头浏览器页面运行，不进产品包，未修改源码） | Deque Systems, Inc. |
 | @types/node | `^26.6.12` | MIT | Node.js 类型定义 | DefinitelyTyped 贡献者 |
 | tesseract.js | `^7.0.0` | Apache-2.0 | 浏览器内 OCR（Tier 0 B 路） | Tesseract.js 贡献者 |
 | tesseract.js-core（经 `pnpm fetch:ocr` 下载） | `7.0.0`（simd-lstm） | Apache-2.0 | Tesseract WASM 核心 | Tesseract.js 贡献者 |
@@ -41,6 +42,7 @@
 
 - Apache-2.0 组件：TypeScript（`typescript`）、playwright-core、tesseract.js、tesseract.js-core、tessdata_fast `eng`、tessdata_fast `chi_sim`（可切换 tessdata_best `chi_sim`）、@huggingface/transformers、SmolVLM-500M-Instruct。许可证全文见 <https://www.apache.org/licenses/LICENSE-2.0>；本项目未修改其源码。
 - 其余直接依赖均为 MIT，许可证全文见 <https://opensource.org/license/mit>；本项目未修改其源码。
+- `axe-core` 为 MPL-2.0，许可证全文见 <https://www.mozilla.org/MPL/2.0/>；仅作为开发依赖由审计脚本注入页面运行，不随产品包分发，本项目未修改其源码。
 
 ## 4. 修改声明
 

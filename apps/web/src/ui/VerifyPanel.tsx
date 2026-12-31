@@ -98,6 +98,7 @@ export function VerifyPanel({
               {c.sources.length > 0 && (
                 <span
                   class="src-chips"
+                  role="group"
                   aria-label={`证据：${conflictChips(c)
                     .map((ch) => `${ch.label} ${ch.value}${ch.adopted ? "（采信）" : ""}`)
                     .join("，")}`}
@@ -146,8 +147,8 @@ export function VerifyPanel({
         </ul>
       </details>
       <h2 id="data-title">逐点数据</h2>
-      <div class="table-wrap">
-        <table>
+      <div class="table-wrap" role="region" aria-labelledby="data-title" tabIndex={0}>
+        <table aria-labelledby="data-title">
           <thead>
             <tr>
               <th>#</th>

@@ -70,6 +70,9 @@ jobs:
       - name: Virtual screen-reader smoke
         run: pnpm check:screenreader
 
+      - name: Automated accessibility audit (axe-core WCAG 2.2 A/AA, PWA + offline)
+        run: pnpm check:a11y --all --no-write
+
       - name: Kernel pack and standalone npm consumer demo
         run: pnpm pack:kernel && cd examples/npm-consumer && npm install --silent && npm start
 

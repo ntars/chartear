@@ -6,6 +6,12 @@
   --border: #d1d5db;
   --accent: #1d4ed8;
   --accent-fg: #ffffff;
+  --ok: #15803d;
+  --ok-border: #16a34a;
+  --warn: #b45309;
+  --warn-border: #d97706;
+  --danger: #b91c1c;
+  --danger-border: #dc2626;
   font-family:
     system-ui,
     -apple-system,
@@ -24,6 +30,12 @@
     --border: #334155;
     --accent: #60a5fa;
     --accent-fg: #0b1020;
+    --ok: #86efac;
+    --ok-border: #4ade80;
+    --warn: #fbbf24;
+    --warn-border: #f59e0b;
+    --danger: #fca5a5;
+    --danger-border: #f87171;
   }
 }
 
@@ -162,8 +174,8 @@ body {
 }
 
 .error {
-  border-color: #dc2626;
-  color: #b91c1c;
+  border-color: var(--danger-border);
+  color: var(--danger);
 }
 
 .panel {
@@ -230,7 +242,7 @@ body {
 }
 
 .note.warn {
-  color: #b45309;
+  color: var(--warn);
 }
 
 .badge {
@@ -241,18 +253,18 @@ body {
 }
 
 .badge.pass {
-  color: #15803d;
-  border-color: #16a34a;
+  color: var(--ok);
+  border-color: var(--ok-border);
 }
 
 .badge.warn {
-  color: #b45309;
-  border-color: #d97706;
+  color: var(--warn);
+  border-color: var(--warn-border);
 }
 
 .badge.fail {
-  color: #b91c1c;
-  border-color: #dc2626;
+  color: var(--danger);
+  border-color: var(--danger-border);
 }
 
 .confidence {
@@ -281,7 +293,7 @@ body {
 }
 
 .overlay-legend .swatch.conflict {
-  color: #b91c1c;
+  color: var(--danger-border);
 }
 
 .overlay-legend .swatch.hover {
@@ -354,11 +366,11 @@ body {
 }
 
 .dot.ok {
-  background: #16a34a;
+  background: var(--ok-border);
 }
 
 .dot.warn {
-  background: #d97706;
+  background: var(--warn-border);
 }
 
 .presets {
@@ -409,6 +421,12 @@ body {
 
 .table-wrap {
   overflow-x: auto;
+  border-radius: 6px;
+}
+
+.table-wrap:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
 }
 
 table {
@@ -423,6 +441,10 @@ td {
   padding: 8px 10px;
   border-bottom: 1px solid var(--border);
   white-space: nowrap;
+}
+
+th {
+  background: var(--bg);
 }
 
 tr.hover {
@@ -486,7 +508,7 @@ tr.hover {
 }
 
 .error-box {
-  border: 1px solid #dc2626;
+  border: 1px solid var(--danger-border);
   border-radius: 10px;
   padding: 12px 14px;
   display: flex;
@@ -496,7 +518,7 @@ tr.hover {
 
 .error-box .error-message {
   margin: 0;
-  color: #b91c1c;
+  color: var(--danger);
 }
 
 .mode-bar {
