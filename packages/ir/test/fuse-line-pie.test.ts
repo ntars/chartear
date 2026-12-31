@@ -269,6 +269,80 @@ describe("@chartear/ir 标题、年份与图例拆块", () => {
   });
 });
 
+describe("@chartear/ir 第十九轮：饼图环绕标注匹配与低置信百分比", () => {
+  const geo: FusePieGeo = {
+    imageWidth: 500,
+    imageHeight: 400,
+    cx: 250,
+    cy: 200,
+    radius: 100,
+    slices: [0, 1, 2, 3].map((i) => ({ startAngle: i * 90, endAngle: (i + 1) * 90 })),
+  };
+
+  it("饼外环绕标注落在同一水平行时仍按角度配对，不被按行合并丢掉", () => {
+    const outside = (text: string, value: number, angleDeg: number): FuseOcrItem => {
+      const rad = (angleDeg * Math.PI) / 180;
+      return item(text, value, 250 + Math.sin(rad) * 150, 200 - Math.cos(rad) * 150, 30, 14);
+    };
+    const ir = fusePieChart({
+      imageHash: "sha256:pie-around",
+      geo,
+      ocr: [
+        outside("A 40%", 40, 45),
+        outside("B 30%", 30, 135),
+        outside("C 20%", 20, 225),
+        outside("D 10%", 10, 315),
+      ],
+    });
+    const points = ir.series[0]!.points;
+    expect(points.map((p) => p.value)).toEqual([25, 25, 25, 25]);
+    expect(points.map((p) => p.valueText)).toEqual(["A 40%", "B 30%", "C 20%", "D 10%"]);
+    expect(points[0]!.flags).toContain("label_mismatch");
+    expect(points[1]!.flags).toContain("label_soft");
+    expect(points[2]!.flags).toContain("label_soft");
+    expect(points[3]!.flags).toContain("label_mismatch");
+  });
+
+  it("单个数字碎片（4/7）不当百分比标注，两位以上裸数字仍按百分比核对", () => {
+    const ir = fusePieChart({
+      imageHash: "sha256:pie-bare",
+      geo,
+      ocr: [item("4", 4, 285, 165, 10, 10), item("40", 40, 285, 235, 14, 10)],
+    });
+    const points = ir.series[0]!.points;
+    expect(points[0]!.value).toBe(25);
+    expect(points[0]!.flags).toContain("ocr_missing");
+    expect(points[0]!.flags).not.toContain("label_mismatch");
+    expect(points[1]!.value).toBe(25);
+    expect(points[1]!.flags).toContain("label_mismatch");
+  });
+
+  it("明确的百分比文字即使 OCR 行置信度为 0 仍作为候选（与几何一致时采信）", () => {
+    const lowConf = (text: string, value: number, cx: number, cy: number): FuseOcrItem => ({
+      text,
+      value,
+      bbox: { x: cx - 15, y: cy - 7, width: 30, height: 14 },
+      confidence: 0,
+    });
+    const ir = fusePieChart({
+      imageHash: "sha256:pie-lowconf",
+      geo: {
+        ...geo,
+        slices: [
+          { startAngle: 0, endAngle: 180 },
+          { startAngle: 180, endAngle: 360 },
+        ],
+      },
+      ocr: [lowConf("50%", 50, 250, 290)],
+    });
+    const points = ir.series[0]!.points;
+    expect(points[0]!.value).toBe(50);
+    expect(points[0]!.source).toBe("fused");
+    expect(points[0]!.flags).toBeUndefined();
+    expect(points[1]!.flags).toContain("ocr_missing");
+  });
+});
+
 describe("@chartear/ir 时间轴修复与饼图图例对齐", () => {
   it("fillYearLabels 清洗标点并稳健修复乱码/误读年份", () => {
     const labels: (string | undefined)[] = ["2010", "zo11", "2012", undefined, "ao14", "2015."];

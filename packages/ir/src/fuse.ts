@@ -1666,7 +1666,14 @@ export function fusePieChart(input: FusePieInput): ChartIR {
   });
   const rawSlices = [...sortedSlices.slice(firstIdx), ...sortedSlices.slice(0, firstIdx)];
   if (rawSlices.length < 2) throw new Error("fusePieChart: 至少需要 2 个扇区");
-  const usable = ocr.filter((item) => item.confidence >= MIN_OCR_CONF);
+  // 饼图百分比标注：Tesseract 对压在扇区/描边上的小字常给出正确文字但极低行置信度
+  // （外部集 0527 的「35.29%」文字正确、confidence=0.00）。只要文本是「数字+%」的明确百分比，
+  // 就保留为候选；是否采信仍由几何角度交叉核验决定（差 ≤2 采信标签、差 >5 报冲突）。
+  const usable = ocr.filter(
+    (item) =>
+      item.confidence >= MIN_OCR_CONF ||
+      /^[,.;:，。：；、]*\s*\d{1,3}(?:\.\d+)?\s*[%％]$/.test(item.text.trim()),
+  );
 
   interface Annotated {
     item: FuseOcrItem;
@@ -1674,6 +1681,7 @@ export function fusePieChart(input: FusePieInput): ChartIR {
     labelText: string;
     sliceIndex: number | null;
     radial: number;
+    angle: number;
   }
   const annotated: Annotated[] = usable.map((item) => {
     const ix = item.bbox.x + item.bbox.width / 2;
@@ -1689,13 +1697,19 @@ export function fusePieChart(input: FusePieInput): ChartIR {
     let percent = parsed.percent;
     let labelText = parsed.label;
     if (percent === null && item.value !== null && sliceIndex !== null) {
-      const yearLike = isYearLabel(item.text.trim()) !== null;
-      if (!yearLike && item.value >= 0 && item.value <= 100 && item.text.trim().length <= 6) {
+      // 没有 % 号的裸数字只在很像百分比时采信：两位以上整数或带小数；单个数字碎片
+      // （OCR 常把「37.3%」/「14.52%」读成孤立的 7、4、2）不是百分比标注，
+      // 否则会被当成扇区标签制造假冲突（外部集 1636/1847/1948/2600 的失败均源于此）。
+      const raw = item.text.trim();
+      const yearLike = isYearLabel(raw) !== null;
+      const bare = /^\d{1,3}(?:\.\d+)?$/.test(raw);
+      const credible = raw.includes(".") || item.value >= 10;
+      if (!yearLike && bare && credible && item.value >= 0 && item.value <= 100) {
         percent = item.value;
         labelText = labelText || "";
       }
     }
-    return { item, percent, labelText, sliceIndex, radial };
+    return { item, percent, labelText, sliceIndex, radial, angle };
   });
 
   // 图例行：饼外同一行里的「色块 + 名称片段 + 百分比」常被 OCR 拆成多个块，
@@ -1712,6 +1726,7 @@ export function fusePieChart(input: FusePieInput): ChartIR {
       (a, b) => a.item.bbox.y + a.item.bbox.height / 2 - (b.item.bbox.y + b.item.bbox.height / 2),
     );
   const legendEntries: LegendEntry[] = [];
+  let legendRowConflicts = false;
   {
     const rows: Annotated[][] = [];
     for (const a of external) {
@@ -1728,6 +1743,7 @@ export function fusePieChart(input: FusePieInput): ChartIR {
       rows.push([a]);
     }
     for (const row of rows) {
+      if (row.filter((a) => a.percent !== null).length > 1) legendRowConflicts = true;
       const percentItem = row.find((a) => a.percent !== null);
       if (!percentItem) continue;
       let nameItems = row
@@ -1780,7 +1796,7 @@ export function fusePieChart(input: FusePieInput): ChartIR {
   // 当图例行数与扇区数相同且逐行百分比都在合理范围（≤30 个百分点）内，直接按序号配对——
   // 即使某块标注被放大（故障图），也不会去抢相邻扇区的标注。
   const rowForSlice: (number | null)[] = rawSlices.map(() => null);
-  if (legendEntries.length === rawSlices.length) {
+  if (!legendRowConflicts && legendEntries.length === rawSlices.length) {
     const aligned = legendEntries.every(
       (entry, i) => Math.abs(entry.percent - (geoValues[i] as number)) <= 30,
     );
@@ -1817,24 +1833,64 @@ export function fusePieChart(input: FusePieInput): ChartIR {
     return inside;
   });
   {
-    const legendPercents = annotated.filter(
-      (a) => a.percent !== null && a.sliceIndex === null && a.radial > 0.95,
-    );
-    const pairs: { slice: number; legend: number; diff: number }[] = [];
-    for (let index = 0; index < rawSlices.length; index += 1) {
-      if (percentCandidates[index]) continue;
-      legendPercents.forEach((a, li) => {
-        const diff = Math.abs((a.percent as number) - (geoValues[index] as number));
-        if (diff <= 20) pairs.push({ slice: index, legend: li, diff });
-      });
-    }
-    pairs.sort((a, b) => a.diff - b.diff || a.slice - b.slice);
+    // 饼外标注：不能只按「图例行」分组——环绕饼图排布的标注常有两三个落在同一水平行，
+    // 按行分组会把它们并成一条并丢掉其余百分比。这里直接按「标注中心相对圆心的方向」
+    // 与扇区角度区间配对（环绕标注基本位于所属扇区外侧），角度相同再用百分比差值打破平局；
+    // 完全配不上的再按百分比最接近兜底（例如竖直图例列）。
+    const externalPercents = annotated.filter((a) => a.percent !== null && a.sliceIndex === null);
     const usedCandidates = new Set<Annotated>();
     const takenSlices = new Set<number>();
-    for (const pair of pairs) {
-      if (takenSlices.has(pair.slice) || usedCandidates.has(legendPercents[pair.legend]!)) continue;
-      percentCandidates[pair.slice] = legendPercents[pair.legend]!;
-      usedCandidates.add(legendPercents[pair.legend]!);
+    for (let index = 0; index < rawSlices.length; index += 1) {
+      if (percentCandidates[index]) {
+        takenSlices.add(index);
+        usedCandidates.add(percentCandidates[index]!);
+      }
+    }
+    const wrapDiff = (d: number): number => Math.abs(((((d + 540) % 360) + 360) % 360) - 180);
+    const angleDistance = (slice: FusePieSliceGeo, angle: number): number => {
+      if (sliceAtAngle(slice, angle)) return 0;
+      return Math.min(wrapDiff(angle - slice.startAngle), wrapDiff(angle - slice.endAngle));
+    };
+    // 几何被灰阶/花纹噪声切得过碎（扇区数明显多于饼外标注数）时，角度位置不可靠：
+    // 此时只接受百分比与几何差 ≤5 的配对，避免把远处标注硬配到噪声小段上制造假冲突
+    // （此时缺标注由 label_missing 如实提示；正常扇区数时仍按角度优先、可报告外部错标）。
+    const overSegmented = rawSlices.length > Math.max(2, Math.ceil(externalPercents.length * 1.5));
+    const maxPairDiff = overSegmented ? 5 : 20;
+    const percentWeight = overSegmented ? 2 : 0.5;
+    const anglePairs: { slice: number; item: Annotated; cost: number }[] = [];
+    for (let index = 0; index < rawSlices.length; index += 1) {
+      if (takenSlices.has(index)) continue;
+      const slice = rawSlices[index]!;
+      for (const a of externalPercents) {
+        if (usedCandidates.has(a)) continue;
+        const angD = angleDistance(slice, a.angle);
+        if (angD > 75) continue;
+        const pDiff = Math.abs((a.percent as number) - (geoValues[index] as number));
+        if (pDiff > maxPairDiff) continue;
+        anglePairs.push({ slice: index, item: a, cost: angD + pDiff * percentWeight });
+      }
+    }
+    anglePairs.sort((a, b) => a.cost - b.cost || a.slice - b.slice);
+    for (const pair of anglePairs) {
+      if (takenSlices.has(pair.slice) || usedCandidates.has(pair.item)) continue;
+      percentCandidates[pair.slice] = pair.item;
+      usedCandidates.add(pair.item);
+      takenSlices.add(pair.slice);
+    }
+    const leftoverPairs: { slice: number; item: Annotated; diff: number }[] = [];
+    for (let index = 0; index < rawSlices.length; index += 1) {
+      if (takenSlices.has(index)) continue;
+      for (const a of externalPercents) {
+        if (usedCandidates.has(a)) continue;
+        const diff = Math.abs((a.percent as number) - (geoValues[index] as number));
+        if (diff <= maxPairDiff) leftoverPairs.push({ slice: index, item: a, diff });
+      }
+    }
+    leftoverPairs.sort((a, b) => a.diff - b.diff || a.slice - b.slice);
+    for (const pair of leftoverPairs) {
+      if (takenSlices.has(pair.slice) || usedCandidates.has(pair.item)) continue;
+      percentCandidates[pair.slice] = pair.item;
+      usedCandidates.add(pair.item);
       takenSlices.add(pair.slice);
     }
   }

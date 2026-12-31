@@ -382,6 +382,115 @@ describe("extract-geo 评测回归（ChartArena 第二轮：彩铅/灰阶饼图�
   });
 });
 
+describe("extract-geo 第十九轮：手绘饼图分段与灰阶椭圆稳健性", () => {
+  it("手绘彩色饼：扇区内明暗笔触 + 深色分隔描边仍切出 4 个扇区（描边不被当成扇区、角度不丢）", () => {
+    const w = 360;
+    const h = 340;
+    const data = blank(w, h);
+    const cx = 180;
+    const cy = 170;
+    const r = 110;
+    const sectors: { sweep: number; color: [number, number, number] }[] = [
+      { sweep: 130, color: [40, 110, 190] },
+      { sweep: 100, color: [230, 190, 20] },
+      { sweep: 80, color: [50, 150, 60] },
+      { sweep: 50, color: [190, 50, 150] },
+    ];
+    let start = 0;
+    for (const slice of sectors) {
+      const end = start + slice.sweep;
+      for (let y = Math.floor(cy - r); y <= Math.ceil(cy + r); y += 1) {
+        for (let x = Math.floor(cx - r); x <= Math.ceil(cx + r); x += 1) {
+          const dx = x - cx;
+          const dy = y - cy;
+          if (dx * dx + dy * dy > r * r) continue;
+          const ang = ((Math.atan2(dx, -dy) * 180) / Math.PI + 360) % 360;
+          if (ang < start || ang >= end) continue;
+          // 马克笔/彩铅的明暗笔触：同色相、亮度沿角度起伏（不是换扇区）
+          const shade = 0.78 + 0.18 * Math.sin(((ang * Math.PI) / 180) * 5 + start);
+          setPx(data, w, x, y, [
+            Math.round(slice.color[0] * shade),
+            Math.round(slice.color[1] * shade),
+            Math.round(slice.color[2] * shade),
+          ]);
+        }
+      }
+      // 手绘深色分隔描边（3–4px 宽，早期实现会把描边切成独立窄扇区并丢掉覆盖角）
+      const rad = (end * Math.PI) / 180;
+      drawLine(
+        data,
+        w,
+        { x: cx, y: cy },
+        { x: cx + Math.sin(rad) * r, y: cy - Math.cos(rad) * r },
+        4,
+        [28, 28, 30],
+      );
+      start = end;
+    }
+    // 外圈深色描边
+    for (let i = 0; i < 720; i += 1) {
+      const rad = (i / 720) * Math.PI * 2;
+      fillCircle(data, w, cx + Math.sin(rad) * r, cy - Math.cos(rad) * r, 2, [28, 28, 30]);
+    }
+    const geo = analyzePixels(data, w, h);
+    expect(geo.chartType).toBe("pie");
+    expect(geo.pie).toBeDefined();
+    expect(Math.abs((geo.pie?.cx ?? 0) - cx)).toBeLessThanOrEqual(6);
+    expect(Math.abs((geo.pie?.cy ?? 0) - cy)).toBeLessThanOrEqual(6);
+    expect(geo.slices).toHaveLength(4);
+    const sweeps = geo.slices
+      .map((slice) => Array.from({ length: 1 }, () => slice.endAngle - slice.startAngle)[0]!)
+      .sort((a, b) => b - a);
+    const expected = [130, 100, 80, 50];
+    for (let i = 0; i < expected.length; i += 1) {
+      expect(Math.abs(sweeps[i]! - expected[i]!)).toBeLessThanOrEqual(10);
+    }
+    const total = sweeps.reduce((sum, v) => sum + v, 0);
+    expect(total).toBeGreaterThan(359);
+    expect(total).toBeLessThan(361);
+  });
+
+  it("灰阶白缝饼图：扇区间宽白缝（分离式）按亮缝/暗脊检出 3 个扇区，圆心不被白缝带偏", () => {
+    const w = 320;
+    const h = 300;
+    const data = blank(w, h);
+    const cx = 160;
+    const cy = 150;
+    const r = 95;
+    // 均匀灰填充（落在深色掩膜里）
+    fillCircle(data, w, cx, cy, r, [105, 105, 105]);
+    // 三条宽白缝把圆盘切开，同时外圈保留深色描边（模拟分离式灰阶饼图）
+    for (const deg of [0, 120, 240]) {
+      const rad = (deg * Math.PI) / 180;
+      drawLine(
+        data,
+        w,
+        { x: cx, y: cy },
+        { x: cx + Math.sin(rad) * r, y: cy - Math.cos(rad) * r },
+        9,
+        [252, 252, 252],
+      );
+    }
+    for (let i = 0; i < 720; i += 1) {
+      const rad = (i / 720) * Math.PI * 2;
+      fillCircle(data, w, cx + Math.sin(rad) * r, cy - Math.cos(rad) * r, 2.5, [60, 60, 60]);
+    }
+    const geo = analyzePixels(data, w, h);
+    expect(geo.chartType).toBe("pie");
+    expect(Math.abs((geo.pie?.cx ?? 0) - cx)).toBeLessThanOrEqual(7);
+    expect(Math.abs((geo.pie?.cy ?? 0) - cy)).toBeLessThanOrEqual(7);
+    expect(Math.abs((geo.pie?.radius ?? 0) - r)).toBeLessThanOrEqual(10);
+    const sweeps = geo.slices
+      .map((slice) => slice.endAngle - slice.startAngle)
+      .filter((sweep) => sweep >= 60)
+      .sort((a, b) => b - a);
+    expect(sweeps.length).toBeGreaterThanOrEqual(3);
+    for (const sweep of sweeps.slice(0, 3)) {
+      expect(Math.abs(sweep - 120)).toBeLessThanOrEqual(12);
+    }
+  });
+});
+
 describe("extract-geo 评测回归（ChartArena 第四轮：斜线填充手绘柱与花纹灰阶饼）", () => {
   it("斜线填充的低填充率手绘柱（填充率 ~0.33）靠密度闭包合回实心柱", () => {
     const w = 320;

@@ -338,7 +338,10 @@ export function verify(ir: ChartIR): VerificationReport {
           { path: "geometry_sum", value: round(geoSum) },
           { path: "ocr_label", value: `${labelCount}/${points.length}` },
         ],
-        messageToUser: "这张饼图有些块的百分比没读到，只能按扇形角度估，没法用图上标注核对。",
+        messageToUser:
+          labelCount === 0
+            ? "这张饼图上没读到百分比标注，只能按扇形角度估，没法用图上标注核对。"
+            : "这张饼图有些块的百分比没读到，只能按扇形角度估，没法用图上标注核对。",
         resolution: "保留几何读数并标注冲突；整体置信度上限 0.7",
       });
     } else {

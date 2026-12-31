@@ -1420,70 +1420,179 @@ function tryPieFromSeed(
 
   interface Run {
     start: number;
-    end: number;
+    len: number;
+    color: readonly [number, number, number, number];
   }
-  const runs: Run[] = [];
-  for (let k = 0; k < boundaries.length; k += 1) {
-    const start = boundaries[k]!;
+  const medianColorOf = (start: number, len: number): readonly [number, number, number, number] =>
+    medianRange(colors, start, len) ?? [245, 245, 245, 255];
+  const runs: Run[] = boundaries.map((b, k) => {
     const next = boundaries[(k + 1) % boundaries.length]!;
-    const end = next <= start ? next + BINS : next;
-    runs.push({ start, end });
-  }
-  const runMedian = (r: Run): readonly [number, number, number, number] =>
-    medianRange(colors, r.start, r.end - r.start) ?? [0, 0, 0, 255];
-  const sweepOf = (r: Run): number => ((r.end - r.start) / BINS) * 360;
-  const MERGE_T = 9;
-  // 合并相邻的同色段（噪声造成的伪边界）；首尾环绕同理
-  let mergedAny = true;
-  while (mergedAny && runs.length > 1) {
-    mergedAny = false;
+    const len = next > b ? next - b : next + BINS - b;
+    return { start: b, len, color: medianColorOf(b, len) };
+  });
+  if (runs.length < 2) return null;
+  const hueOf = (c: readonly [number, number, number, number]): { hue: number; sat: number } => {
+    const cb = -0.168736 * c[0] - 0.331264 * c[1] + 0.5 * c[2];
+    const cr = 0.5 * c[0] - 0.418688 * c[1] - 0.081312 * c[2];
+    return { hue: (Math.atan2(cr, cb) * 180) / Math.PI, sat: Math.hypot(cb, cr) };
+  };
+  const circularHueDiff = (a: number, b: number): number => {
+    const d = Math.abs(a - b) % 360;
+    return d > 180 ? 360 - d : d;
+  };
+  const mergePair = (i: number): void => {
+    const n = runs.length;
+    const a = runs[i]!;
+    const b = runs[(i + 1) % n]!;
+    const start = a.start;
+    const len = a.len + b.len;
+    const merged: Run = { start, len, color: medianColorOf(start, len) };
+    if (i === n - 1) {
+      runs[0] = merged;
+      runs.pop();
+    } else {
+      runs.splice(i, 2, merged);
+    }
+  };
+  // 合并同色段（噪声/JPEG 块造成的伪边界），再吸收窄段（描边/文字/过渡带）。
+  // 注意：窄段不能直接丢弃——早期实现把 <3.2° 的段从 slices 里删掉，导致其余扇区合计不足 100%、
+  // 角度整体偏移；这里把窄段并入颜色更近的邻段，夹在两个不同扇区之间则取窄段中点作为分界。
+  const RGB_MERGE = 20;
+  const NARROW_DEG = 3.5;
+  const absorbNarrow = (): boolean => {
+    let changed = false;
+    for (let guard = 0; guard < runs.length * 4 && runs.length > 2; guard += 1) {
+      const n = runs.length;
+      const lumOf = (c: readonly [number, number, number, number]): number =>
+        0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+      let idx = -1;
+      for (let k = 0; k < n; k += 1) {
+        const cur = runs[k]!;
+        const sweepDeg = (cur.len / BINS) * 360;
+        if (sweepDeg < NARROW_DEG) {
+          idx = k;
+          break;
+        }
+        // 手绘粗描边：很暗（亮度 < 70 且明显暗于两侧扇区）的窄带即使略宽于 NARROW_DEG 也按分隔线处理
+        const prev = runs[(k - 1 + n) % n]!;
+        const next = runs[(k + 1) % n]!;
+        const l = lumOf(cur.color);
+        const sideMin = Math.min(lumOf(prev.color), lumOf(next.color));
+        if (sweepDeg < 14 && l < 70 && l < sideMin * 0.65) {
+          idx = k;
+          break;
+        }
+      }
+      if (idx < 0) break;
+      const k = idx;
+      const cur = runs[k]!;
+      const prev = runs[(k - 1 + n) % n]!;
+      const next = runs[(k + 1) % n]!;
+      const dp = colorDist(cur.color, prev.color);
+      const dn = colorDist(cur.color, next.color);
+      const dpn = colorDist(prev.color, next.color);
+      if (dpn <= RGB_MERGE) {
+        const start = prev.start;
+        const len = prev.len + cur.len + next.len;
+        const merged: Run = { start, len, color: medianColorOf(start, len) };
+        if (k === 0) {
+          runs[n - 1] = merged;
+          runs.splice(0, 2);
+        } else if (k === n - 1) {
+          runs[n - 2] = merged;
+          runs.splice(n - 1, 1);
+          runs.splice(0, 1);
+        } else {
+          runs.splice(k - 1, 3, merged);
+        }
+      } else if (dp <= dn && dp <= RGB_MERGE) {
+        const start = prev.start;
+        const len = prev.len + cur.len;
+        const merged: Run = { start, len, color: medianColorOf(start, len) };
+        if (k === 0) {
+          runs[n - 1] = merged;
+          runs.splice(0, 1);
+        } else {
+          runs[k - 1] = merged;
+          runs.splice(k, 1);
+        }
+      } else if (dn < dp && dn <= RGB_MERGE) {
+        const start = cur.start;
+        const len = cur.len + next.len;
+        const merged: Run = { start, len, color: medianColorOf(start, len) };
+        if (k === n - 1) {
+          runs[0] = merged;
+          runs.splice(n - 1, 1);
+        } else {
+          runs[k] = merged;
+          runs.splice(k + 1, 1);
+        }
+      } else {
+        // 窄段夹在两个不同扇区之间：判为分隔描边/过渡，取窄段中点作为两扇区分界
+        const half = Math.floor(cur.len / 2);
+        prev.len += half;
+        const ni = (k + 1) % n;
+        runs[ni]!.start = cur.start + half;
+        runs[ni]!.len += cur.len - half;
+        runs.splice(k, 1);
+      }
+      changed = true;
+    }
+    return changed;
+  };
+  let refineGuard = 0;
+  while (refineGuard < 500) {
+    refineGuard += 1;
+    const n = runs.length;
+    let bestIdx = -1;
+    let bestDist = Infinity;
+    for (let k = 0; k < n; k += 1) {
+      const a = runs[k]!;
+      const b = runs[(k + 1) % n]!;
+      const d = colorDist(a.color, b.color);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = k;
+      }
+    }
+    if (bestIdx >= 0 && bestDist < RGB_MERGE) {
+      mergePair(bestIdx);
+      continue;
+    }
+    if (absorbNarrow()) continue;
+    // 手绘/彩铅/马克笔扇区内有明暗笔触：同色相、饱和度相近的相邻段合并；
+    // 印刷饼图相邻的浅色扇区（如浅蓝/浅紫）色相差异明显或饱和度不同，不会被误并。
+    let hueIdx = -1;
+    let hueScore = Infinity;
     for (let k = 0; k < runs.length; k += 1) {
       const a = runs[k]!;
       const b = runs[(k + 1) % runs.length]!;
-      if (colorDist(runMedian(a), runMedian(b)) >= MERGE_T) continue;
-      if (k === runs.length - 1) {
-        runs[0] = { start: a.start - BINS, end: b.end };
-        runs.pop();
-      } else {
-        runs[k] = { start: a.start, end: b.end };
-        runs.splice(k + 1, 1);
+      const sa = (a.len / BINS) * 360;
+      const sb = (b.len / BINS) * 360;
+      const ha = hueOf(a.color);
+      const hb = hueOf(b.color);
+      const minSat = Math.min(ha.sat, hb.sat);
+      if (minSat < 10) continue;
+      const dh = circularHueDiff(ha.hue, hb.hue);
+      const dSat = Math.abs(ha.sat - hb.sat);
+      const narrowRule = Math.min(sa, sb) <= 35 && dh <= 14 && dSat < minSat * 0.9;
+      const shadeRule = dh <= 8 && dSat <= Math.max(3, minSat * 0.18);
+      if ((narrowRule || shadeRule) && dh < hueScore) {
+        hueScore = dh;
+        hueIdx = k;
       }
-      mergedAny = true;
-      break;
     }
-  }
-  // 压在扇区上的图内文字/标注会在角度上切出一小段异色（两侧同色、中间一段暗色）。
-  // 若某段很窄（< 15°）且两侧颜色一致、它本身与两侧都差 > 20，判为覆盖层，剔掉并与两侧合并。
-  for (let k = 0; k < runs.length && runs.length >= 3;) {
-    const n = runs.length;
-    const prev = runs[(k - 1 + n) % n]!;
-    const cur = runs[k]!;
-    const next = runs[(k + 1) % n]!;
-    const mPrev = runMedian(prev);
-    const mCur = runMedian(cur);
-    const mNext = runMedian(next);
-    if (
-      sweepOf(cur) < 15 &&
-      colorDist(mPrev, mNext) < MERGE_T &&
-      colorDist(mCur, mPrev) > 20 &&
-      colorDist(mCur, mNext) > 20
-    ) {
-      if (k === 0) {
-        runs[n - 1] = { start: prev.start, end: next.end };
-        runs.splice(0, 2);
-      } else {
-        runs[k - 1] = { start: prev.start, end: next.end };
-        runs.splice(k, 2);
-      }
+    if (hueIdx >= 0) {
+      mergePair(hueIdx);
       continue;
     }
-    k += 1;
+    break;
   }
 
   const slices: GeoPieSlice[] = [];
   for (const r of runs) {
-    const sweep = sweepOf(r);
-    if (sweep < 3.2) continue;
+    const sweep = (r.len / BINS) * 360;
+    if (sweep < 0.5) continue;
     const startAngle = ((((r.start / BINS) * 360) % 360) + 360) % 360;
     const endAngle = startAngle + sweep;
     slices.push({ startAngle, endAngle });
@@ -1745,67 +1854,259 @@ function densityClosed(
  * 填充的扇区闭合成实心椭圆块，再按二阶矩拟合椭圆（兼容斜拍透视）、校验圆周墨迹覆盖，
  * 最后沿参数角找整条半径都深的径向分界线。
  */
-function detectPieGrayscale(
-  darkMask: Uint8Array,
-  data: Uint8ClampedArray | Uint8Array,
-  width: number,
-  height: number,
-): PieCandidate | null {
-  const total = width * height;
-  const tryBlobs = (regionMask: Uint8Array): PieCandidate | null => {
-    const labeled = labelComponents(regionMask, width, height);
-    const blobs = labeled.comps
-      .filter((c) => c.area >= Math.max(1500, total * 0.01))
-      .sort((a, b) => b.area - a.area)
-      .slice(0, 5);
-    for (const blob of blobs) {
-      // 贴住两条以上画面边缘的密度块多半是照片暗角/页面背景/装饰边，不是饼图（真实饼图最多被裁掉一侧）
-      const borders =
-        (blob.x0 <= 1 ? 1 : 0) +
-        (blob.y0 <= 1 ? 1 : 0) +
-        (blob.x1 >= width - 2 ? 1 : 0) +
-        (blob.y1 >= height - 2 ? 1 : 0);
-      if (borders >= 2) continue;
-      const pie = tryGrayscalePieFromBlob(blob, labeled.labels, darkMask, width, height);
-      if (pie) return pie;
-    }
-    return null;
-  };
-  // 1) 深色填充/暗块扇区：局部深色密度闭合
-  for (const density of [0.2, 0.14]) {
-    const pie = tryBlobs(densityClosed(darkMask, width, height, 8, density));
-    if (pie) return pie;
-  }
-  // 2) 花纹/斜线/点阵填充扇区：扇区整体偏灰、没有暗块，但内部纹理密（相邻像素亮度差大），
-  //    背景纸面平滑；用边缘密度闭合出圆盘。
-  const lum = new Float32Array(total);
-  for (let i = 0; i < total; i += 1) {
-    const o = i * 4;
-    lum[i] = 0.299 * data[o]! + 0.587 * data[o + 1]! + 0.114 * data[o + 2]!;
-  }
-  const edge = new Uint8Array(total);
-  for (let y = 0; y < height; y += 1) {
-    for (let x = 0; x < width; x += 1) {
-      const i = y * width + x;
-      const gx = x + 1 < width ? Math.abs(lum[i + 1]! - lum[i]!) : 0;
-      const gy = y + 1 < height ? Math.abs(lum[i + width]! - lum[i]!) : 0;
-      if (gx + gy >= 12) edge[i] = 1;
-    }
-  }
-  const texture = tryBlobs(densityClosed(edge, width, height, 8, 0.45));
-  if (texture) return texture;
-  // 3) 线稿饼图（内部无填充、纸面受光不匀）：Hough 径向线 + 外缘椭圆拟合
-  return detectPieOutline(data, width, height);
+interface FittedEllipse {
+  cx: number;
+  cy: number;
+  a: number;
+  b: number;
+  theta: number;
 }
 
-function tryGrayscalePieFromBlob(
+interface ConicModel {
+  a: number;
+  b: number;
+  c: number;
+  d: number;
+  e: number;
+  mx: number;
+  my: number;
+  sc: number;
+}
+
+function solveLinearSystem(matrix: number[][], rhs: number[]): number[] | null {
+  const n = rhs.length;
+  const m = matrix.map((row, i) => [...row, rhs[i]!]);
+  for (let col = 0; col < n; col += 1) {
+    let pivot = col;
+    for (let row = col + 1; row < n; row += 1) {
+      if (Math.abs(m[row]![col]!) > Math.abs(m[pivot]![col]!)) pivot = row;
+    }
+    if (Math.abs(m[pivot]![col]!) < 1e-12) return null;
+    if (pivot !== col) {
+      const tmp = m[col]!;
+      m[col] = m[pivot]!;
+      m[pivot] = tmp;
+    }
+    const div = m[col]![col]!;
+    for (let j = col; j <= n; j += 1) m[col]![j]! /= div;
+    for (let row = 0; row < n; row += 1) {
+      if (row === col) continue;
+      const factor = m[row]![col]!;
+      if (factor === 0) continue;
+      for (let j = col; j <= n; j += 1) m[row]![j]! -= factor * m[col]![j]!;
+    }
+  }
+  return m.map((row) => row[n]!);
+}
+
+/** 归一化坐标下的圆锥曲线最小二乘：a x² + b xy + c y² + d x + e y = 1。 */
+function fitConicLeastSquares(points: { x: number; y: number }[]): ConicModel | null {
+  if (points.length < 5) return null;
+  let sx = 0;
+  let sy = 0;
+  for (const p of points) {
+    sx += p.x;
+    sy += p.y;
+  }
+  const mx = sx / points.length;
+  const my = sy / points.length;
+  let vx = 0;
+  let vy = 0;
+  for (const p of points) {
+    vx += (p.x - mx) ** 2;
+    vy += (p.y - my) ** 2;
+  }
+  const sc = Math.max(Math.sqrt(vx / points.length), Math.sqrt(vy / points.length), 1) * 1.3;
+  const ata = Array.from({ length: 5 }, () => new Array<number>(5).fill(0));
+  const atb = new Array<number>(5).fill(0);
+  for (const p of points) {
+    const x = (p.x - mx) / sc;
+    const y = (p.y - my) / sc;
+    const row = [x * x, x * y, y * y, x, y];
+    for (let i = 0; i < 5; i += 1) {
+      atb[i]! += row[i]!;
+      for (let j = 0; j < 5; j += 1) ata[i]![j]! += row[i]! * row[j]!;
+    }
+  }
+  const sol = solveLinearSystem(ata, atb);
+  if (!sol) return null;
+  return { a: sol[0]!, b: sol[1]!, c: sol[2]!, d: sol[3]!, e: sol[4]!, mx, my, sc };
+}
+
+function conicToEllipse(con: ConicModel): FittedEllipse | null {
+  const { a, b, c, d, e, mx, my, sc } = con;
+  const det = b * b - 4 * a * c;
+  if (det >= -1e-9) return null;
+  const den = 4 * a * c - b * b;
+  const cxN = (b * e - 2 * c * d) / den;
+  const cyN = (b * d - 2 * a * e) / den;
+  const val = a * cxN * cxN + b * cxN * cyN + c * cyN * cyN + d * cxN + e * cyN - 1;
+  if (!Number.isFinite(val) || Math.abs(val) < 1e-12) return null;
+  const A = -a / val;
+  const B = -b / val;
+  const C = -c / val;
+  if (!(A > 0 && C > 0)) return null;
+  const tr = A + C;
+  const diff = A - C;
+  const disc = Math.sqrt(Math.max(0, (diff * diff) / 4 + (B * B) / 4));
+  const l1 = tr / 2 + disc;
+  const l2 = tr / 2 - disc;
+  if (!(l1 > 0 && l2 > 0)) return null;
+  const majorIsL2 = l2 >= l1;
+  // 特征向量：Q=[[A,B/2],[B/2,C]]。取较大半轴（较小特征值）方向作为 a 轴。
+  const lam = majorIsL2 ? l2 : l1;
+  const other = majorIsL2 ? l1 : l2;
+  let vx = B / 2;
+  let vy = lam - A;
+  if (Math.hypot(vx, vy) < 1e-9) {
+    vx = lam - C;
+    vy = B / 2;
+  }
+  const theta = Math.atan2(vy, vx);
+  const aPix = (1 / Math.sqrt(Math.max(lam, 1e-12))) * sc;
+  const bPix = (1 / Math.sqrt(Math.max(other, 1e-12))) * sc;
+  return { cx: cxN * sc + mx, cy: cyN * sc + my, a: aPix, b: bPix, theta };
+}
+
+function conicDistance(con: ConicModel, x: number, y: number): number {
+  const xn = (x - con.mx) / con.sc;
+  const yn = (y - con.my) / con.sc;
+  const val = con.a * xn * xn + con.b * xn * yn + con.c * yn * yn + con.d * xn + con.e * yn - 1;
+  const gx = 2 * con.a * xn + con.b * yn + con.d;
+  const gy = con.b * xn + 2 * con.c * yn + con.e;
+  return (Math.abs(val) / Math.max(Math.hypot(gx, gy), 1e-6)) * con.sc;
+}
+
+/** RANSAC 椭圆拟合：外缘点里混有粘连的文字/引线/阴影时，仍能锁定占多数的饼图外弧。 */
+function ransacEllipse(
+  points: { x: number; y: number }[],
+  width: number,
+  height: number,
+): FittedEllipse | null {
+  if (points.length < 12) return null;
+  const maxSide = Math.max(width, height);
+  const minSide = Math.min(width, height);
+  const sample: { x: number; y: number }[] = [];
+  let seed = 0x9e3779b1;
+  const rand = (): number => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 0x100000000;
+  };
+  let bestConic: ConicModel | null = null;
+  let bestInliers = 0;
+  let bestDist = Infinity;
+  const iterations = Math.min(500, points.length * 4);
+  for (let iter = 0; iter < iterations; iter += 1) {
+    sample.length = 0;
+    const used = new Set<number>();
+    while (sample.length < 5) {
+      const idx = Math.floor(rand() * points.length);
+      if (used.has(idx)) continue;
+      used.add(idx);
+      sample.push(points[idx]!);
+    }
+    const conic = fitConicLeastSquares(sample);
+    if (!conic) continue;
+    const fit = conicToEllipse(conic);
+    if (!fit) continue;
+    if (!Number.isFinite(fit.cx) || !Number.isFinite(fit.cy)) continue;
+    if (fit.cx < -0.2 * width || fit.cx > 1.2 * width) continue;
+    if (fit.cy < -0.2 * height || fit.cy > 1.2 * height) continue;
+    const hi = Math.max(fit.a, fit.b);
+    const lo = Math.min(fit.a, fit.b);
+    if (hi > maxSide * 0.65 || lo < Math.max(20, minSide * 0.12)) continue;
+    if (lo / hi < 0.42) continue;
+    let inliers = 0;
+    for (const p of points) {
+      if (conicDistance(conic, p.x, p.y) < 3.5) inliers += 1;
+    }
+    if (inliers > bestInliers || (inliers === bestInliers && hi * lo < bestDist)) {
+      bestInliers = inliers;
+      bestDist = hi * lo;
+      bestConic = conic;
+    }
+  }
+  if (!bestConic || bestInliers < Math.max(12, Math.floor(points.length * 0.35))) return null;
+  const inliers = points.filter((p) => conicDistance(bestConic!, p.x, p.y) < 4.2);
+  const refined = fitConicLeastSquares(inliers);
+  if (refined) {
+    const fit = conicToEllipse(refined);
+    if (fit) return fit;
+  }
+  return conicToEllipse(bestConic);
+}
+
+function outerBoundaryPoints(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+): { x: number; y: number }[] {
+  // 从掩膜包围盒中心向每 2° 方向找最远前景点：外弧占多数，文字/引线只是少量离群点。
+  let x0 = width;
+  let y0 = height;
+  let x1 = -1;
+  let y1 = -1;
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      if (!mask[y * width + x]) continue;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+    }
+  }
+  if (x1 < 0) return [];
+  const cx = (x0 + x1) / 2;
+  const cy = (y0 + y1) / 2;
+  const maxR = Math.max(width, height) * 0.75;
+  const pts: { x: number; y: number }[] = [];
+  for (let deg = 0; deg < 360; deg += 2) {
+    const ang = (deg * Math.PI) / 180;
+    const dx = Math.sin(ang);
+    const dy = -Math.cos(ang);
+    for (let r = maxR; r > 4; r -= 1) {
+      const x = Math.round(cx + dx * r);
+      const y = Math.round(cy + dy * r);
+      if (x < 0 || y < 0 || x >= width || y >= height) continue;
+      if (mask[y * width + x]) {
+        pts.push({ x: cx + dx * r, y: cy + dy * r });
+        break;
+      }
+    }
+  }
+  return pts;
+}
+
+function medianOfNumbers(arr: number[]): number {
+  if (arr.length === 0) return 0;
+  const sorted = arr.slice().sort((a, b) => a - b);
+  const m = sorted.length >> 1;
+  return sorted.length % 2 ? sorted[m]! : (sorted[m - 1]! + sorted[m]!) / 2;
+}
+
+function quantileOfNumbers(arr: number[], q: number): number {
+  if (arr.length === 0) return 0;
+  const sorted = arr.slice().sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.floor(q * (sorted.length - 1))));
+  return sorted[idx]!;
+}
+
+/**
+ * 灰阶/花纹/白缝饼图：掩膜块 → 稳健椭圆 → 沿椭圆展开极坐标亮度图 → 检测径向分界。
+ * 与旧版「沿射线找最长连续暗段」相比：
+ * ① 分界描边/白缝在极坐标里是贯穿全部半径的竖线，用「径向中位脊线（比两侧暗或亮）+ 阶跃」打分，
+ *    斜线/点阵/花纹只会穿过某条射线的一小段半径，中位后自然压掉；
+ * ② 允许亮缝（分离式饼图白缝）与暗描边两种分界，符号取绝对值；
+ * ③ 用稳健 RANSAC 椭圆替代仅看二阶矩的拟合，粘连文字/引线不再把圆心拉偏。
+ */
+function tryLegacyPieFromBlob(
   blob: Component,
   labels: Int32Array,
+  _data: Uint8ClampedArray | Uint8Array,
   darkMask: Uint8Array,
   width: number,
   height: number,
 ): PieCandidate | null {
-  // 质心与二阶矩（只用密度块内像素）
   let sx = 0;
   let sy = 0;
   let n = 0;
@@ -1843,15 +2144,12 @@ function tryGrayscalePieFromBlob(
   const l1 = tr / 2 + disc;
   const l2 = tr / 2 - disc;
   if (l2 <= 0) return null;
-  // 均匀椭圆协方差 = a²/4、b²/4 → 半轴 = 2σ
   const a = 2 * Math.sqrt(l1);
   const b = 2 * Math.sqrt(l2);
-  // 饼图主体必须占画面一定比例：标题/文字块/图表局部形成的圆状密度块（半轴 ~60px）不算
   if (a < Math.max(70, Math.min(width, height) * 0.16) || b < 30 || b / a < 0.5) return null;
   const theta = 0.5 * Math.atan2(2 * cxy, cxx - cyy);
   const cosT = Math.cos(theta);
   const sinT = Math.sin(theta);
-  // 形状校验：密度块像素基本都落在椭圆内（矩形网格块的四角在椭圆外，会被拒绝）
   let inside = 0;
   for (let y = blob.y0; y <= blob.y1; y += 1) {
     for (let x = blob.x0; x <= blob.x1; x += 1) {
@@ -1866,7 +2164,7 @@ function tryGrayscalePieFromBlob(
   if (inside / n < 0.9) return null;
   const fill = n / (Math.PI * a * b);
   if (fill < 0.72 || fill > 1.3) return null;
-  return slicePieFromEllipse(
+  return slicePieFromEllipseRadial(
     cx,
     cy,
     a,
@@ -1880,12 +2178,193 @@ function tryGrayscalePieFromBlob(
   );
 }
 
+function buildEdgeMask(
+  data: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+): Uint8Array {
+  const total = width * height;
+  const lum = new Float32Array(total);
+  for (let i = 0; i < total; i += 1) {
+    const o = i * 4;
+    lum[i] = 0.299 * data[o]! + 0.587 * data[o + 1]! + 0.114 * data[o + 2]!;
+  }
+  const edge = new Uint8Array(total);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const i = y * width + x;
+      const gx = x + 1 < width ? Math.abs(lum[i + 1]! - lum[i]!) : 0;
+      const gy = y + 1 < height ? Math.abs(lum[i + width]! - lum[i]!) : 0;
+      if (gx + gy >= 12) edge[i] = 1;
+    }
+  }
+  return edge;
+}
+
 /**
- * 给定椭圆（中心 / 半轴 / 长轴角）对灰阶饼图做校验与切扇区：圆周墨迹覆盖 + 径向分界线打分。
- * 径向分界线：每个参数角沿 0.28–0.94 半径逐像素采样，分界线必须是连续的一条暗线；
- * 斜线/点阵/花纹填充只会在采样线上留下断续暗点，最长连续暗段短，不会被当成分界线。
+ * 灰阶/花纹/白缝饼图：
+ * ① 先用旧版严格校验（面积/填充率/椭圆内占比/圆周覆盖）确认「这是不是饼图」——校验不过直接返回 null，
+ *    柱/折线等非饼图不会被新椭圆拟合误判成饼；
+ * ② 确认是饼图后，再用稳健 RANSAC 椭圆（多点并集 + 外缘点）+ 极坐标脊线打分切扇区，
+ *    改善文字粘连把圆心拉偏、白缝/分离扇区、花纹斜线干扰等问题；新算法失败则退回旧校验给出的候选。
+ * 极坐标脊线：分界描边/白缝在展开图里是贯穿全部半径的竖线，取各半径「中心比两侧更暗或更亮」的中位数；
+ * 斜线/点阵/花纹只会穿过某条射线的一小段半径，中位后自然压掉。
  */
-function slicePieFromEllipse(
+function detectPieGrayscale(
+  darkMask: Uint8Array,
+  data: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+): PieCandidate | null {
+  const total = width * height;
+  const tryGroup = (blobs: Component[], labels: Int32Array): PieCandidate | null => {
+    let area = 0;
+    for (const blob of blobs) {
+      for (let y = blob.y0; y <= blob.y1; y += 1) {
+        for (let x = blob.x0; x <= blob.x1; x += 1) {
+          if (labels[y * width + x] !== blob.id) continue;
+          area += 1;
+        }
+      }
+    }
+    if (area < Math.max(1200, total * 0.006)) return null;
+    const groupMask = new Uint8Array(total);
+    for (const blob of blobs) {
+      for (let y = blob.y0; y <= blob.y1; y += 1) {
+        for (let x = blob.x0; x <= blob.x1; x += 1) {
+          if (labels[y * width + x] === blob.id) groupMask[y * width + x] = 1;
+        }
+      }
+    }
+    const pts = outerBoundaryPoints(groupMask, width, height);
+    const minAxis = Math.max(30, Math.min(width, height) * 0.12);
+    const ring = [0.9, 0.97, 1.0, 1.04, 1.1];
+    const ransacFit = ransacEllipse(pts, width, height);
+    if (ransacFit) {
+      const hi = Math.max(ransacFit.a, ransacFit.b);
+      const lo = Math.min(ransacFit.a, ransacFit.b);
+      if (hi >= Math.max(70, Math.min(width, height) * 0.16) && lo >= minAxis && lo / hi >= 0.42) {
+        const pie = slicePieFromEllipse(
+          ransacFit.cx,
+          ransacFit.cy,
+          ransacFit.a,
+          ransacFit.b,
+          ransacFit.theta,
+          data,
+          darkMask,
+          width,
+          height,
+          ring,
+          0.45,
+        );
+        if (pie) return pie;
+      }
+    }
+    if (blobs.length === 1) {
+      return tryLegacyPieFromBlob(blobs[0]!, labels, data, darkMask, width, height);
+    }
+    return null;
+  };
+  const tryBlobs = (regionMask: Uint8Array): PieCandidate | null => {
+    const labeled = labelComponents(regionMask, width, height);
+    const blobs = labeled.comps
+      .filter((c) => {
+        const bw = c.x1 - c.x0 + 1;
+        const bh = c.y1 - c.y0 + 1;
+        const aspect = Math.max(bw, bh) / Math.max(1, Math.min(bw, bh));
+        if (aspect > 3.8) return false;
+        const borders =
+          (c.x0 <= 1 ? 1 : 0) +
+          (c.y0 <= 1 ? 1 : 0) +
+          (c.x1 >= width - 2 ? 1 : 0) +
+          (c.y1 >= height - 2 ? 1 : 0);
+        if (borders >= 2) return false;
+        return c.area >= Math.max(1500, total * 0.008);
+      })
+      .sort((a, b) => b.area - a.area)
+      .slice(0, 6);
+    if (blobs.length === 0) return null;
+    const maxArea = blobs[0]!.area;
+    const unionBlobs = blobs.filter(
+      (c) =>
+        c.area >= Math.max(2000, maxArea * 0.12) &&
+        c.x0 > 1 &&
+        c.y0 > 1 &&
+        c.x1 < width - 2 &&
+        c.y1 < height - 2,
+    );
+    const groups: Component[][] = [];
+    if (unionBlobs.length >= 2) groups.push(unionBlobs);
+    for (const blob of blobs.slice(0, 3)) groups.push([blob]);
+    for (const group of groups) {
+      const pie = tryGroup(group, labeled.labels);
+      if (pie) return pie;
+    }
+    return null;
+  };
+  const legacyTryBlobs = (regionMask: Uint8Array): PieCandidate | null => {
+    const labeled = labelComponents(regionMask, width, height);
+    const blobs = labeled.comps
+      .filter((c) => c.area >= Math.max(1500, total * 0.01))
+      .sort((a, b) => b.area - a.area)
+      .slice(0, 5);
+    for (const blob of blobs) {
+      const borders =
+        (blob.x0 <= 1 ? 1 : 0) +
+        (blob.y0 <= 1 ? 1 : 0) +
+        (blob.x1 >= width - 2 ? 1 : 0) +
+        (blob.y1 >= height - 2 ? 1 : 0);
+      if (borders >= 2) continue;
+      const pie = tryLegacyPieFromBlob(blob, labeled.labels, data, darkMask, width, height);
+      if (pie) return pie;
+    }
+    return null;
+  };
+  let edgeMask: Uint8Array | null = null;
+  const getEdge = (): Uint8Array => {
+    if (!edgeMask) edgeMask = buildEdgeMask(data, width, height);
+    return edgeMask;
+  };
+  // ① 旧版严格校验当闸门：非饼图（柱/折线/网格）在这里被拒绝，分类准确率不回归。
+  let legacy: PieCandidate | null = null;
+  let legacyFromOutline = false;
+  for (const density of [0.2, 0.14]) {
+    legacy = legacyTryBlobs(densityClosed(darkMask, width, height, 8, density));
+    if (legacy) break;
+  }
+  if (!legacy) {
+    legacy = legacyTryBlobs(densityClosed(getEdge(), width, height, 8, 0.45));
+  }
+  if (!legacy) {
+    legacy = detectPieOutline(data, width, height);
+    legacyFromOutline = Boolean(legacy);
+  }
+  if (!legacy) return null;
+  // 线稿路径（无填充、Hough 椭圆）沿用径向长连续段打分即可，不再用极坐标脊线覆盖，避免纸面渐变引入伪分界。
+  if (legacyFromOutline) return legacy;
+  // ② 确认是饼图后，尝试改进定位与分段；失败则保留旧候选。
+  let improved: PieCandidate | null = null;
+  for (const half of [4, 8]) {
+    for (const density of [0.2, 0.14]) {
+      improved = tryBlobs(densityClosed(darkMask, width, height, half, density));
+      if (improved) break;
+    }
+    if (improved) break;
+  }
+  if (!improved) {
+    for (const half of [4, 6, 8]) {
+      improved = tryBlobs(densityClosed(getEdge(), width, height, half, 0.45));
+      if (improved) break;
+    }
+  }
+  return improved ?? legacy;
+}
+
+/**
+ * 线稿饼图的径向长连续段打分（沿用旧版）：每个参数角沿 0.28–0.94 半径逐像素采样，
+ * 分界线必须是连续的一条暗线；斜线/点阵填充只会留下断续暗点。用于 Hough 线稿路径。
+ */
+function slicePieFromEllipseRadial(
   cx: number,
   cy: number,
   a: number,
@@ -1903,7 +2382,6 @@ function slicePieFromEllipse(
     cx + ux * cosT - uy * sinT,
     cy + ux * sinT + uy * cosT,
   ];
-  // 外圈墨迹覆盖：饼图圆周有描边，矩形/文字块不会整圈覆盖
   const RING = 180;
   let ringHits = 0;
   const isDarkNear = (px: number, py: number, r: number): boolean => {
@@ -1918,8 +2396,6 @@ function slicePieFromEllipse(
     }
     return false;
   };
-  // 纹理密度闭包会把圆盘外缘收缩半个窗口（~10px），椭圆拟合半径比实际描边小一圈：
-  // 沿多档半径找圆周描边，任一档命中即算该角度有墨迹
   for (let i = 0; i < RING; i += 1) {
     const ang = (i / RING) * Math.PI * 2;
     let hit = false;
@@ -1949,7 +2425,6 @@ function slicePieFromEllipse(
       const ux = a * r * Math.sin(ang);
       const uy = -b * r * Math.cos(ang);
       const [px, py] = toXY(ux, uy);
-      // 沿射线法向 ±1px 取样：分界线有宽度，椭圆拟合/取整误差会让严格单像素采样漏线；花纹不是径向的，不会连续命中
       const nx = Math.cos(ang);
       const ny = Math.sin(ang);
       let dark = false;
@@ -1983,7 +2458,6 @@ function slicePieFromEllipse(
     }
     smooth[i] = m;
   }
-  // 从一个非峰值格开始绕一圈做环形聚类，避免分界线跨 0/360 被截断
   const RAY_THR = 0.65;
   let startBin = 0;
   for (let i = 0; i < BINS; i += 1) {
@@ -2013,7 +2487,6 @@ function slicePieFromEllipse(
         runSum = i;
         runLen = 1;
       } else if (i - runLast <= 2) {
-        // 允许 1 格断档
         runLast = i;
         runSum += i;
         runLen += 1;
@@ -2034,6 +2507,261 @@ function slicePieFromEllipse(
     const next = k + 1 < boundary.length ? boundary[k + 1]! : boundary[0]! + 360;
     const sweep = next - startAngle;
     if (sweep < 6) continue;
+    slices.push({ startAngle, endAngle: startAngle + sweep });
+  }
+  if (slices.length < 2) return null;
+  const covered = slices.reduce((s, x) => s + (x.endAngle - x.startAngle), 0);
+  if (covered < 300) return null;
+  return { cx, cy, radius: (a + b) / 2, slices };
+}
+
+/**
+ * 给定椭圆（中心 / 半轴 / 长轴角）对灰阶饼图做校验与切扇区：圆周墨迹覆盖 + 极坐标径向分界打分。
+ * 分界线（或分离式饼图的白缝）在极坐标展开图里是贯穿全部半径的竖线：对每个角度求各半径上的
+ * 「脊线强度（比左右邻域更暗/更亮）」与「左右阶跃」的中位数；斜线/点阵/花纹只会穿过某些半径，
+ * 中位后被压掉。最终合并同色段、吸收窄的描边/过渡段并保持 360° 完整覆盖。
+ */
+function slicePieFromEllipse(
+  cx: number,
+  cy: number,
+  a: number,
+  b: number,
+  theta: number,
+  data: Uint8ClampedArray | Uint8Array,
+  darkMask: Uint8Array,
+  width: number,
+  height: number,
+  ringFracs: number[],
+  ringMin: number,
+): PieCandidate | null {
+  const cosT = Math.cos(theta);
+  const sinT = Math.sin(theta);
+  const toXY = (ux: number, uy: number): [number, number] => [
+    cx + ux * cosT - uy * sinT,
+    cy + ux * sinT + uy * cosT,
+  ];
+  const RING = 180;
+  let ringHits = 0;
+  const isDarkNear = (px: number, py: number, r: number): boolean => {
+    const x0 = Math.max(0, Math.round(px) - r);
+    const x1 = Math.min(width - 1, Math.round(px) + r);
+    const y0 = Math.max(0, Math.round(py) - r);
+    const y1 = Math.min(height - 1, Math.round(py) + r);
+    for (let y = y0; y <= y1; y += 1) {
+      for (let x = x0; x <= x1; x += 1) {
+        if (darkMask[y * width + x]) return true;
+      }
+    }
+    return false;
+  };
+  for (let i = 0; i < RING; i += 1) {
+    const ang = (i / RING) * Math.PI * 2;
+    let hit = false;
+    for (const frac of ringFracs) {
+      const ux = a * frac * Math.sin(ang);
+      const uy = -b * frac * Math.cos(ang);
+      const [px, py] = toXY(ux, uy);
+      if (isDarkNear(px, py, 2)) {
+        hit = true;
+        break;
+      }
+    }
+    if (hit) ringHits += 1;
+  }
+  if (ringHits / RING < ringMin) return null;
+
+  const BINS = 720;
+  const RADII = 36;
+  const lumRows = new Float32Array(RADII * BINS);
+  for (let j = 0; j < RADII; j += 1) {
+    const rr = 0.3 + (0.63 * j) / (RADII - 1);
+    for (let i = 0; i < BINS; i += 1) {
+      const ang = ((i + 0.5) / BINS) * Math.PI * 2;
+      const ux = a * rr * Math.sin(ang);
+      const uy = -b * rr * Math.cos(ang);
+      const [px, py] = toXY(ux, uy);
+      const x = Math.round(px);
+      const y = Math.round(py);
+      let lum = 255;
+      if (x >= 0 && y >= 0 && x < width && y < height) {
+        const o = (y * width + x) * 4;
+        lum = 0.299 * data[o]! + 0.587 * data[o + 1]! + 0.114 * data[o + 2]!;
+      }
+      lumRows[j * BINS + i] = lum;
+    }
+  }
+  const score = new Float32Array(BINS);
+  for (let i = 0; i < BINS; i += 1) {
+    const ridges: number[] = [];
+    for (let j = 0; j < RADII; j += 1) {
+      const base = j * BINS;
+      const leftWin: number[] = [];
+      const rightWin: number[] = [];
+      for (let k = 0; k < 4; k += 1) {
+        leftWin.push(lumRows[base + ((((i - 9 + k) % BINS) + BINS) % BINS)]!);
+        rightWin.push(lumRows[base + ((((i + 6 + k) % BINS) + BINS) % BINS)]!);
+      }
+      const centerWin: number[] = [];
+      for (let k = -2; k <= 2; k += 1) {
+        centerWin.push(lumRows[base + ((((i + k) % BINS) + BINS) % BINS)]!);
+      }
+      const left = medianOfNumbers(leftWin);
+      const right = medianOfNumbers(rightWin);
+      const center = quantileOfNumbers(centerWin, 0.2);
+      ridges.push(Math.min(left, right) - center);
+    }
+    score[i] = Math.abs(medianOfNumbers(ridges));
+  }
+  const THRESHOLD = 10;
+  const MIN_DIST = 8;
+  const order = Array.from({ length: BINS }, (_, i) => i).sort((p, q) => score[q]! - score[p]!);
+  const boundaries: number[] = [];
+  for (const i of order) {
+    if (score[i]! < THRESHOLD) break;
+    const near = boundaries.some((u) => {
+      const d = Math.abs(i - u);
+      return Math.min(d, BINS - d) <= MIN_DIST;
+    });
+    if (!near) boundaries.push(i);
+  }
+  if (boundaries.length < 2) return null;
+  boundaries.sort((p, q) => p - q);
+
+  const medianColorAt = (start: number, len: number): [number, number, number] => {
+    const rs: number[] = [];
+    const gs: number[] = [];
+    const bs: number[] = [];
+    const step = Math.max(1, Math.floor(len / 12));
+    for (let k = 0; k < len; k += step) {
+      const i = (((start + k) % BINS) + BINS) % BINS;
+      for (let j = 0; j < RADII; j += 2) {
+        const ang = ((i + 0.5) / BINS) * Math.PI * 2;
+        const rr = 0.3 + (0.63 * j) / (RADII - 1);
+        const ux = a * rr * Math.sin(ang);
+        const uy = -b * rr * Math.cos(ang);
+        const [px, py] = toXY(ux, uy);
+        const x = Math.round(px);
+        const y = Math.round(py);
+        if (x < 0 || y < 0 || x >= width || y >= height) continue;
+        const o = (y * width + x) * 4;
+        rs.push(data[o]!);
+        gs.push(data[o + 1]!);
+        bs.push(data[o + 2]!);
+      }
+    }
+    return [medianOfNumbers(rs), medianOfNumbers(gs), medianOfNumbers(bs)];
+  };
+  interface GRun {
+    start: number;
+    len: number;
+    color: [number, number, number];
+  }
+  const runs: GRun[] = boundaries.map((b, k) => {
+    const next = boundaries[(k + 1) % boundaries.length]!;
+    const len = next > b ? next - b : next + BINS - b;
+    return { start: b, len, color: medianColorAt(b, len) };
+  });
+  const colorDist3 = (p: [number, number, number], q: [number, number, number]): number =>
+    Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+  const mergePair = (i: number): void => {
+    const n = runs.length;
+    const p = runs[i]!;
+    const q = runs[(i + 1) % n]!;
+    const start = p.start;
+    const len = p.len + q.len;
+    const merged: GRun = { start, len, color: medianColorAt(start, len) };
+    if (i === n - 1) {
+      runs[0] = merged;
+      runs.pop();
+    } else {
+      runs.splice(i, 2, merged);
+    }
+  };
+  const COLOR_MERGE = 8;
+  const NARROW_DEG = 4.0;
+  let guard = 0;
+  while (guard < 400) {
+    guard += 1;
+    const n = runs.length;
+    let bestIdx = -1;
+    let bestDist = Infinity;
+    for (let k = 0; k < n; k += 1) {
+      const d = colorDist3(runs[k]!.color, runs[(k + 1) % n]!.color);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = k;
+      }
+    }
+    if (bestIdx >= 0 && bestDist < COLOR_MERGE) {
+      mergePair(bestIdx);
+      continue;
+    }
+    let narrowIdx = -1;
+    for (let k = 0; k < runs.length; k += 1) {
+      if ((runs[k]!.len / BINS) * 360 < NARROW_DEG) {
+        narrowIdx = k;
+        break;
+      }
+    }
+    if (narrowIdx < 0) break;
+    const k = narrowIdx;
+    const m = runs.length;
+    const cur = runs[k]!;
+    const prev = runs[(k - 1 + m) % m]!;
+    const next = runs[(k + 1) % m]!;
+    const dp = colorDist3(cur.color, prev.color);
+    const dn = colorDist3(cur.color, next.color);
+    const dpn = colorDist3(prev.color, next.color);
+    if (dpn <= COLOR_MERGE) {
+      const start = prev.start;
+      const len = prev.len + cur.len + next.len;
+      const merged: GRun = { start, len, color: medianColorAt(start, len) };
+      if (k === 0) {
+        runs[m - 1] = merged;
+        runs.splice(0, 2);
+      } else if (k === m - 1) {
+        runs[m - 2] = merged;
+        runs.splice(m - 1, 1);
+        runs.splice(0, 1);
+      } else {
+        runs.splice(k - 1, 3, merged);
+      }
+    } else if (dp <= dn && dp <= COLOR_MERGE) {
+      const start = prev.start;
+      const len = prev.len + cur.len;
+      const merged: GRun = { start, len, color: medianColorAt(start, len) };
+      if (k === 0) {
+        runs[m - 1] = merged;
+        runs.splice(0, 1);
+      } else {
+        runs[k - 1] = merged;
+        runs.splice(k, 1);
+      }
+    } else if (dn < dp && dn <= COLOR_MERGE) {
+      const start = cur.start;
+      const len = cur.len + next.len;
+      const merged: GRun = { start, len, color: medianColorAt(start, len) };
+      if (k === m - 1) {
+        runs[0] = merged;
+        runs.splice(m - 1, 1);
+      } else {
+        runs[k] = merged;
+        runs.splice(k + 1, 1);
+      }
+    } else {
+      const half = Math.floor(cur.len / 2);
+      prev.len += half;
+      const ni = (k + 1) % m;
+      runs[ni]!.start = cur.start + half;
+      runs[ni]!.len += cur.len - half;
+      runs.splice(k, 1);
+    }
+  }
+  const slices: GeoPieSlice[] = [];
+  for (const r of runs) {
+    const sweep = (r.len / BINS) * 360;
+    if (sweep < 0.5) continue;
+    const startAngle = ((((r.start / BINS) * 360) % 360) + 360) % 360;
     slices.push({ startAngle, endAngle: startAngle + sweep });
   }
   if (slices.length < 2) return null;
@@ -2238,7 +2966,7 @@ function detectPieOutline(
   const b = 1 / Math.sqrt(lam2);
   // 饼图主体必须占画面一定比例：标题/文字块/图表局部形成的圆状轮廓不算
   if (a < Math.max(70, Math.min(width, height) * 0.16) || b < 30 || b / a < 0.5) return null;
-  return slicePieFromEllipse(
+  return slicePieFromEllipseRadial(
     cx,
     cy,
     a,

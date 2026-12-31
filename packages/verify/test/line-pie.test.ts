@@ -141,6 +141,7 @@ describe("@chartear/verify pass 口径收紧（无对照证据不判 pass）", (
     expect(report.status).toBe("warn");
     const conflict = report.conflicts.find((c) => c.kind === "label_missing");
     expect(conflict).toBeDefined();
+    expect(conflict?.messageToUser).toContain("没读到百分比标注");
     expect(conflict?.sources.map((s) => s.path)).toEqual(["geometry_sum", "ocr_label"]);
     expect(conflict?.sources[1]?.value).toBe("0/3");
     expect(report.checks.find((c) => c.id === "pie_total")?.passed).toBe(false);
