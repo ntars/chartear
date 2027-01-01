@@ -16,6 +16,7 @@ import {
   parseNumberText,
   recognizeCropCandidates,
   recognizeRegion,
+  recognizeRotatedRegion,
   recognizeTextCropCandidates,
   runOcr,
   type CropOcrResult,
@@ -101,6 +102,8 @@ export function mergeNumericFragments(items: FuseOcrItem[]): FuseOcrItem[] {
         if (minH <= 0 || b.bbox.height <= 0) continue;
         // 低置信度的孤立碎字符（如模糊图上的 "1"）不能与相邻真刻度拼数，否则会把好刻度吞掉
         if (a.confidence < 0.35 || b.confidence < 0.35) continue;
+        // 横轴类目定向复核条目已在旋转/裁剪空间内完成词级合并，不再与其他条目拼数
+        if (a.axisLabel || b.axisLabel) continue;
         const maxH = Math.max(a.bbox.height, b.bbox.height);
         if (maxH / minH > 2.2) continue;
         const gap = b.bbox.x - (a.bbox.x + a.bbox.width);
@@ -136,6 +139,164 @@ export function mergeNumericFragments(items: FuseOcrItem[]): FuseOcrItem[] {
     result.splice(lo, 1, merged);
   }
   return result;
+}
+
+/**
+ * 从像素里检测横轴类目刻度位置：局部自适应墨迹（K=6）找横轴线与刻度列，
+ * 再补一路固定阈值列峰（斜拍/低清照片里轴线与刻度跨多行）；两路各做等距正则化，
+ * 取刻度更多的一路，并按曲线 x 范围剔除轴端/图例伪刻度。返回原图像素 x 坐标。
+ */
+function detectCategoryTicksFromBitmap(
+  bitmap: ImageBitmap,
+  labelCy: number,
+  tMinX: number,
+  tMaxX: number,
+): number[] {
+  const W = bitmap.width;
+  const H = bitmap.height;
+  const canvas =
+    typeof OffscreenCanvas !== "undefined"
+      ? new OffscreenCanvas(W, H)
+      : document.createElement("canvas");
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext("2d") as
+    CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
+  if (!ctx) return [];
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, W, H);
+  ctx.drawImage(bitmap, 0, 0);
+  const data = ctx.getImageData(0, 0, W, H).data;
+  const total = W * H;
+  const lum = new Float32Array(total);
+  const chroma = new Uint8Array(total);
+  for (let i = 0; i < total; i += 1) {
+    const o = i * 4;
+    const r = data[o]!;
+    const g = data[o + 1]!;
+    const b = data[o + 2]!;
+    lum[i] = 0.299 * r + 0.587 * g + 0.114 * b;
+    chroma[i] = Math.max(r, g, b) - Math.min(r, g, b);
+  }
+  const rad = Math.max(8, Math.min(28, Math.round(Math.min(W, H) * 0.02)));
+  const stride = W + 1;
+  const integ = new Float64Array(stride * (H + 1));
+  for (let y = 0; y < H; y += 1) {
+    let row = 0;
+    for (let x = 0; x < W; x += 1) {
+      row += lum[y * W + x]!;
+      integ[(y + 1) * stride + x + 1] = integ[y * stride + x + 1]! + row;
+    }
+  }
+  const ink = new Uint8Array(total);
+  for (let y = 0; y < H; y += 1) {
+    const y0 = Math.max(0, y - rad);
+    const y1 = Math.min(H, y + rad + 1);
+    for (let x = 0; x < W; x += 1) {
+      const i = y * W + x;
+      if (chroma[i]! >= 40) continue;
+      const x0 = Math.max(0, x - rad);
+      const x1 = Math.min(W, x + rad + 1);
+      const sum =
+        integ[y1 * stride + x1]! -
+        integ[y0 * stride + x1]! -
+        integ[y1 * stride + x0]! +
+        integ[y0 * stride + x0]!;
+      if (lum[i]! < sum / ((x1 - x0) * (y1 - y0)) - 6) ink[i] = 1;
+    }
+  }
+  const labelRow = Math.round(labelCy);
+  const winTop = Math.max(0, labelRow - Math.max(40, Math.round(H * 0.14)));
+  const winBot = Math.max(winTop + 1, labelRow - 4);
+  let axisY = -1;
+  let bestCount = 0;
+  for (let y = winTop; y < winBot; y += 1) {
+    let n = 0;
+    for (let x = Math.floor(W * 0.03); x < Math.floor(W * 0.97); x += 1) {
+      if (ink[y * W + x]) n += 1;
+    }
+    if (n > bestCount) {
+      bestCount = n;
+      axisY = y;
+    }
+  }
+  if (axisY < 0) return [];
+  const regularize = (arr: number[]): number[] => {
+    if (arr.length < 3) return arr;
+    const gaps: number[] = [];
+    for (let i = 1; i < arr.length; i += 1) gaps.push(arr[i]! - arr[i - 1]!);
+    const sorted = [...gaps].sort((a, b) => a - b);
+    const med = sorted[Math.floor(sorted.length / 2)]!;
+    if (med < 4) return arr;
+    return arr.filter((x, i) => {
+      const prev = i > 0 ? x - arr[i - 1]! : null;
+      const next = i < arr.length - 1 ? arr[i + 1]! - x : null;
+      const ok = (g: number | null): boolean => g !== null && g >= med * 0.55 && g <= med * 1.9;
+      return ok(prev) || ok(next);
+    });
+  };
+  // 方法 A：局部墨迹，横轴上下各 7px 内的竖向墨迹列
+  const colsA: number[] = [];
+  for (let x = Math.floor(W * 0.03); x < Math.floor(W * 0.97); x += 1) {
+    let above = 0;
+    let below = 0;
+    for (let d = 2; d <= 9; d += 1) {
+      if (axisY - d >= 0 && ink[(axisY - d) * W + x]) above += 1;
+      if (axisY + d < H && ink[(axisY + d) * W + x]) below += 1;
+    }
+    if (above >= 3 || below >= 3) colsA.push(x);
+  }
+  const cluster = (cols: number[]): number[] => {
+    const out: { x0: number; x1: number }[] = [];
+    for (const x of cols) {
+      const last = out[out.length - 1];
+      if (last && x - last.x1 <= 3) last.x1 = x;
+      else out.push({ x0: x, x1: x });
+    }
+    return out.map((c) => Math.round((c.x0 + c.x1) / 2));
+  };
+  const ticksA = regularize(cluster(colsA));
+  // 方法 B：固定阈值 150 列峰（斜拍/低清图横轴线跨多行时逐列墨迹数更稳）
+  const bandY0 = Math.max(0, axisY - 14);
+  const bandY1 = Math.min(H, axisY + 14);
+  const counts = new Array<number>(W).fill(0);
+  for (let x = 0; x < W; x += 1) {
+    let n = 0;
+    for (let y = bandY0; y < bandY1; y += 1) {
+      const o = (y * W + x) * 4;
+      const l = 0.299 * data[o]! + 0.587 * data[o + 1]! + 0.114 * data[o + 2]!;
+      if (l < 150) n += 1;
+    }
+    counts[x] = n;
+  }
+  const peaks: { x: number; n: number }[] = [];
+  for (let x = 1; x < W - 1; x += 1) {
+    const n = counts[x]!;
+    if (n >= 7 && n >= counts[x - 1]! && n >= counts[x + 1]!) peaks.push({ x, n });
+  }
+  const peaksClustered: { x: number; n: number }[] = [];
+  for (const p of peaks) {
+    const last = peaksClustered[peaksClustered.length - 1];
+    if (last && p.x - last.x <= 4) {
+      if (p.n > last.n) {
+        last.x = p.x;
+        last.n = p.n;
+      }
+    } else {
+      peaksClustered.push({ ...p });
+    }
+  }
+  const ticksB = regularize(peaksClustered.map((p) => p.x));
+  let ticks = ticksB.length > ticksA.length ? ticksB : ticksA;
+  if (ticks.length < 3) return ticks;
+  const gaps: number[] = [];
+  for (let i = 1; i < ticks.length; i += 1) gaps.push(ticks[i]! - ticks[i - 1]!);
+  const sortedGaps = [...gaps].sort((a, b) => a - b);
+  const med = sortedGaps[Math.floor(sortedGaps.length / 2)]!;
+  if (med >= 4 && tMaxX > tMinX) {
+    ticks = ticks.filter((x) => x >= tMinX - med * 1.2 && x <= tMaxX + med * 0.4);
+  }
+  return ticks;
 }
 
 /** 柱/折线/饼三类图 Tier 0 全链路：几何 + OCR 并行 → fuse → verify → Chart-IR。 */
@@ -263,6 +424,7 @@ async function analyzeBitmap(bitmap: ImageBitmap, options: AnalyzeOptions): Prom
                 })),
               }
             : {}),
+          ...(detectedXTicks ? { xTicks: detectedXTicks } : {}),
         },
         ocr: observed,
       });
@@ -296,7 +458,7 @@ async function analyzeBitmap(bitmap: ImageBitmap, options: AnalyzeOptions): Prom
     ...(options.lang ? { lang: options.lang } : {}),
   };
   const recheckDisputedLabels = async (ir: ChartIR): Promise<boolean> => {
-    const points = ir.series[0]?.points ?? [];
+    const points = ir.series.flatMap((series) => series.points);
     const disputed = points.filter(
       (point) =>
         point.valueText &&
@@ -384,6 +546,19 @@ async function analyzeBitmap(bitmap: ImageBitmap, options: AnalyzeOptions): Prom
       }
       const roi = roiFor();
       if (roi) await tryCrop(roi);
+      const itemForMarker = bestIndex >= 0 ? observed[bestIndex] : undefined;
+      if (
+        itemForMarker &&
+        itemForMarker.bbox.width <= 12 &&
+        itemForMarker.bbox.height <= 12 &&
+        /^\d$/.test(itemForMarker.text.trim()) &&
+        crops.length === 0
+      ) {
+        // 小方块单字 OCR 多是折线圆点标记被误认成数字（裁剪复核也读不出文字）：删掉该伪标签
+        observed.splice(bestIndex, 1);
+        changed = true;
+        continue;
+      }
       if (crops.length === 0) continue;
 
       // 优先与几何一致（硬阈值内）的读数，其次取最高置信
@@ -766,11 +941,158 @@ async function analyzeBitmap(bitmap: ImageBitmap, options: AnalyzeOptions): Prom
     return changed;
   };
 
+  /**
+   * 横轴类目定向复核：折线图横轴类目缺失/乱码（如 45° 斜排日期/年份、低清年份只读出几个）时，
+   * 整页 OCR 往往读不出或读残，导致多系列重采样错位或按噪声类目硬重采样。
+   * ① 先对底部 22% 条带做一次区域 OCR（横向年份/数字类目）；
+   * ② 若仍不足 3 个数字类目，则按纵轴 0 值像素位置估出横轴线，对轴下方类目条带做 ±45° 旋转
+   *    区域 OCR（稀疏文字模式），把斜排日期/年份折回原图行坐标并入 observed，再重新融合。
+   * 只补 OCR 读不到的类目，不改核验阈值；读不出足够证据时不加噪声、保持原样。
+   */
+  let detectedXTicks: number[] | undefined;
+  const recheckXAxisLabels = async (ir: ChartIR): Promise<boolean> => {
+    if (geo.chartType !== "line") return false;
+    if (ir.xAxis?.calibrated) return false;
+    const W = geo.imageWidth;
+    const H = geo.imageHeight;
+    let added = false;
+    const addObserved = (item: { text: string; bbox: OcrBox; confidence: number }): boolean => {
+      const cx = item.bbox.x + item.bbox.width / 2;
+      const cy = item.bbox.y + item.bbox.height / 2;
+      const dup = observed.some((o) => {
+        const ox = o.bbox.x + o.bbox.width / 2;
+        const oy = o.bbox.y + o.bbox.height / 2;
+        return o.text === item.text && Math.abs(ox - cx) <= 12 && Math.abs(oy - cy) <= 12;
+      });
+      if (dup) return false;
+      observed.push({
+        text: item.text,
+        value: parseNumberText(item.text),
+        bbox: item.bbox,
+        confidence: item.confidence,
+        axisLabel: true,
+      });
+      return true;
+    };
+    const rowCount = (items: { bbox: OcrBox }[]): number => {
+      const groups: { cy: number; n: number }[] = [];
+      for (const item of items) {
+        const cy = item.bbox.y + item.bbox.height / 2;
+        const group = groups.find((g) => Math.abs(g.cy - cy) <= Math.max(8, H * 0.02));
+        if (group) {
+          group.n += 1;
+          group.cy = (group.cy * (group.n - 1) + cy) / group.n;
+        } else {
+          groups.push({ cy, n: 1 });
+        }
+      }
+      return groups.reduce((m, g) => Math.max(m, g.n), 0);
+    };
+    // ① 横向条带：低清年份/数字类目常整列读残，放大重识别可补齐
+    const horizontalTop = Math.max(0, Math.floor(H * 0.78));
+    if (H - horizontalTop >= 12) {
+      try {
+        const items = await recognizeRegion(
+          bitmap,
+          { x: 0, y: horizontalTop, width: W, height: H - horizontalTop },
+          ocrOptions,
+          3,
+        );
+        const numeric = items.filter(
+          (item) =>
+            item.confidence >= 0.25 &&
+            /[\d０-９]/.test(item.text) &&
+            item.bbox.width <= Math.max(80, W * 0.12),
+        );
+        if (rowCount(numeric) >= 5) {
+          for (const item of numeric) {
+            if (addObserved(item)) added = true;
+          }
+          return added;
+        }
+      } catch {
+        // 区域复核失败不阻断主流程
+      }
+    }
+    // ② 斜排类目：用纵轴刻度线性外推 0 值像素位置作为横轴位置，对轴下方条带旋转 OCR
+    let axisY = geo.plotBox ? geo.plotBox.y + geo.plotBox.height : H * 0.8;
+    const yTicks = ir.yAxis?.ticks ?? [];
+    if (ir.yAxis?.calibrated && ir.yAxis.kind === "linear" && yTicks.length >= 2) {
+      const first = yTicks[0]!;
+      const last = yTicks[yTicks.length - 1]!;
+      const dv = last.value - first.value;
+      if (Math.abs(dv) > 1e-9) {
+        const zeroPixel = first.pixel - (first.value / dv) * (last.pixel - first.pixel);
+        if (zeroPixel >= 0.4 && zeroPixel <= 0.96) axisY = zeroPixel * H;
+      }
+    }
+    const bandY0 = Math.max(0, Math.min(H - 24, Math.round(axisY + 4)));
+    const bandY1 = Math.min(H, Math.round(bandY0 + Math.max(36, H * 0.16)));
+    if (bandY1 - bandY0 < 16) return added;
+    for (const angle of [45, -45]) {
+      let items;
+      try {
+        items = await recognizeRotatedRegion(
+          bitmap,
+          { x: 0, y: bandY0, width: W, height: bandY1 - bandY0 },
+          angle,
+          ocrOptions,
+        );
+      } catch {
+        continue;
+      }
+      const plausible = items.filter(
+        (item) =>
+          item.confidence >= 0.25 &&
+          /[\d０-９]/.test(item.text) &&
+          item.bbox.width <= Math.max(64, W * 0.09) &&
+          item.bbox.height <= Math.max(40, H * 0.1),
+      );
+      if (rowCount(plausible) < 2) continue;
+      // 先用类目文字行中心估计横轴刻度像素位置（重采样按刻度 x 映射，避免斜排标签锚点偏移）；
+      // 检出的刻度数不合理（<2 或 >30）说明该图不是规则等距类目/检出的不是刻度，放弃本轮补入
+      const cySorted = plausible
+        .map((item) => item.bbox.y + item.bbox.height / 2)
+        .sort((a, b) => a - b);
+      const labelCy = cySorted[Math.floor(cySorted.length / 2)] ?? bandY0;
+      const traces = (geo.series ?? []).map((s) => s.trace ?? s.points);
+      const xs = (traces.length > 0 ? traces.flat() : (geo.trace ?? geo.points)).map((p) => p.x);
+      let ticks: number[] = [];
+      if (xs.length > 0) {
+        const tMinX = Math.min(...xs);
+        const tMaxX = Math.max(...xs);
+        ticks = detectCategoryTicksFromBitmap(bitmap, labelCy, tMinX, tMaxX);
+        if (ticks.length >= 3) {
+          const labelXs = plausible
+            .map((item) => item.bbox.x + item.bbox.width / 2)
+            .sort((a, b) => a - b);
+          const gaps: number[] = [];
+          for (let i = 1; i < ticks.length; i += 1) gaps.push(ticks[i]! - ticks[i - 1]!);
+          const sortedGaps = [...gaps].sort((a, b) => a - b);
+          const med = sortedGaps[Math.floor(sortedGaps.length / 2)] ?? 0;
+          const minLabelX = labelXs[0] ?? 0;
+          ticks = ticks.filter((x) => x >= minLabelX - med * 0.5);
+        }
+      }
+      if (ticks.length < 2 || ticks.length > 30) continue;
+      for (const item of plausible) {
+        if (addObserved(item)) added = true;
+      }
+      detectedXTicks = ticks;
+      if (added) break;
+    }
+    return added;
+  };
+
   let fused = fuseObserved();
   const withVerification = options.verification !== false;
   if (withVerification) {
     let rechecked = false;
     if (await recheckUncalibratedAxis(fused)) {
+      fused = fuseObserved();
+      rechecked = true;
+    }
+    if (await recheckXAxisLabels(fused)) {
       fused = fuseObserved();
       rechecked = true;
     }

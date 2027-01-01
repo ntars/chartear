@@ -560,6 +560,88 @@ describe("@chartear/ir resampleLineByCategoryTicks", () => {
     expect(out!.map((p) => p.x)).toEqual([100, 135, 170, 205, 240, 275, 310, 345]);
   });
 
+  it("中文类目被 OCR 拆成单字（一/分/店…）→ 合并成类目后重采样", () => {
+    const names = ["一分店", "二分店", "三分店", "四分店", "五分店", "六分店", "七分店", "八分店"];
+    const ocr: FuseOcrItem[] = [];
+    names.forEach((name, i) => {
+      Array.from(name).forEach((ch, j) => {
+        ocr.push(item(ch, null, 100 + i * 35 + (j - 1) * 8, 230, 12, 14));
+      });
+    });
+    const out = resampleLineByCategoryTicks({
+      points: zigzag(20),
+      trace,
+      ocr,
+      imageWidth: 500,
+      imageHeight: 400,
+      force: true,
+      bottom: 200,
+    });
+    expect(out).not.toBeNull();
+    expect(out).toHaveLength(8);
+    expect(out!.map((p) => p.x)).toEqual([100, 135, 170, 205, 240, 275, 310, 345]);
+  });
+
+  it("刻度等距但 OCR 漏读个别类目（间距 2 倍中位）→ 补回缺失刻度并重采样", () => {
+    const kept = years.filter((y) => y !== "2005");
+    const sparse = kept.map((y) => item(y, Number(y), 100 + (Number(y) - 2001) * 30, 350, 20, 14));
+    const out = resampleLineByCategoryTicks({
+      points: zigzag(20),
+      trace,
+      ocr: sparse,
+      imageWidth: 500,
+      imageHeight: 400,
+    });
+    expect(out).not.toBeNull();
+    expect(out).toHaveLength(10);
+    expect(out!.map((p) => p.x)).toEqual([100, 130, 160, 190, 220, 250, 280, 310, 340, 370]);
+  });
+
+  it("隔点标注且单个年份被误读（193 而非 1931）→ 仍按 2 年步长展开为逐年类目", () => {
+    const vals = [1925, 1927, 1929, 193, 1933, 1935, 1937, 1939, 1941, 1943, 1945];
+    const spaced = vals.map((v, i) => item(String(v), v, 100 + i * 25, 350, 20, 14));
+    const out = resampleLineByCategoryTicks({
+      points: zigzag(20),
+      trace,
+      ocr: spaced,
+      imageWidth: 500,
+      imageHeight: 400,
+      force: true,
+      expandCategories: true,
+      bottom: 200,
+    });
+    expect(out).not.toBeNull();
+    expect(out).toHaveLength(21);
+    expect(out![0]!.x).toBeCloseTo(100, 1);
+    expect(out![1]!.x).toBeCloseTo(112.5, 1);
+    expect(out![20]!.x).toBeCloseTo(350, 1);
+  });
+
+  it("直接按横轴刻度像素位置采样：端点一个刻度内夹紧、超出不外推", () => {
+    const xs = [70, 100, 130, 160, 190, 220, 250, 280, 310, 340, 370, 400];
+    const out = resampleLineByCategoryTicks({
+      points: zigzag(4),
+      trace,
+      ocr: [],
+      imageWidth: 500,
+      imageHeight: 400,
+      xTicks: xs,
+    });
+    expect(out).not.toBeNull();
+    expect(out!.map((p) => p.x)).toEqual(xs);
+    expect(out![0]!.y).toBeCloseTo(250, 0);
+    expect(out![out!.length - 1]!.y).toBeCloseTo(182.5, 0);
+    const far = resampleLineByCategoryTicks({
+      points: zigzag(4),
+      trace,
+      ocr: [],
+      imageWidth: 500,
+      imageHeight: 400,
+      xTicks: [10, 100, 130, 160],
+    });
+    expect(far).toBeNull();
+  });
+
   it("数字类目行与中文类目行同时存在时优先数字行", () => {
     const names = ["一分店", "二分店", "三分店", "四分店", "五分店", "六分店", "七分店", "八分店"];
     const cjk = names.map((t, i) => item(t, null, 100 + i * 35, 230, 28, 14));

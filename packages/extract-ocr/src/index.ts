@@ -353,6 +353,7 @@ export async function recognizeRegion(
   img: ImageBitmap,
   region: OcrBox,
   options: OcrOptions = {},
+  scaleOverride = 5,
 ): Promise<OcrItem[]> {
   const x0 = Math.max(0, Math.floor(region.x));
   const y0 = Math.max(0, Math.floor(region.y));
@@ -361,7 +362,7 @@ export async function recognizeRegion(
   const cw = x1 - x0;
   const ch = y1 - y0;
   if (cw < 8 || ch < 8) return [];
-  const scale = 5;
+  const scale = scaleOverride;
   const sharp = measureSharpness(img);
   const heavyBlur = sharp < 2;
   const worker = await getWorker(options);
@@ -401,6 +402,184 @@ export async function recognizeRegion(
     items = items.length === 0 ? toItems(result.data) : mergeOcrItems(items, toItems(result.data));
   }
   return items;
+}
+
+/**
+ * 旋转区域二次识别（如 45° 斜排的横轴日期/年份类目）：裁剪区域 → 旋转到文字水平 →
+ * 去白边 → 放大/条件反锐化/二值化 → 稀疏文字模式（PSM 11）整块识别 → 坐标反旋折回原图。
+ * 斜排类目在旋转后沿对角线排布，默认版面分析会把它们当噪声丢弃；PSM 11 不依赖版面结构，
+ * 能把每个水平词单独找回。返回框的 x 中心与原始类目位置对齐、y 中心回到同一行。
+ */
+export async function recognizeRotatedRegion(
+  img: ImageBitmap,
+  region: OcrBox,
+  angleDeg: number,
+  options: OcrOptions = {},
+): Promise<OcrItem[]> {
+  const rx0 = Math.max(0, Math.floor(region.x));
+  const ry0 = Math.max(0, Math.floor(region.y));
+  const rx1 = Math.min(img.width, Math.ceil(region.x + region.width));
+  const ry1 = Math.min(img.height, Math.ceil(region.y + region.height));
+  const cw = rx1 - rx0;
+  const ch = ry1 - ry0;
+  if (cw < 8 || ch < 8) return [];
+  const rad = (angleDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const rw = Math.ceil(Math.abs(cw * cos) + Math.abs(ch * sin));
+  const rh = Math.ceil(Math.abs(cw * sin) + Math.abs(ch * cos));
+  const rotated = makeCanvas(rw, rh);
+  rotated.ctx.imageSmoothingEnabled = true;
+  rotated.ctx.fillStyle = "#ffffff";
+  rotated.ctx.fillRect(0, 0, rw, rh);
+  rotated.ctx.save();
+  rotated.ctx.translate(rw / 2, rh / 2);
+  rotated.ctx.rotate(rad);
+  rotated.ctx.drawImage(img, rx0, ry0, cw, ch, -cw / 2, -ch / 2, cw, ch);
+  rotated.ctx.restore();
+
+  // 去掉旋转后的白边：只保留有墨迹的包围盒，避免大画布上的稀疏小字被 Tesseract 忽略
+  const rotatedImage = rotated.ctx.getImageData(0, 0, rw, rh);
+  let tx0 = rw;
+  let ty0 = rh;
+  let tx1 = -1;
+  let ty1 = -1;
+  for (let y = 0; y < rh; y += 1) {
+    for (let x = 0; x < rw; x += 1) {
+      const o = (y * rw + x) * 4;
+      const lum =
+        0.299 * rotatedImage.data[o]! +
+        0.587 * rotatedImage.data[o + 1]! +
+        0.114 * rotatedImage.data[o + 2]!;
+      if (lum < 185) {
+        if (x < tx0) tx0 = x;
+        if (x > tx1) tx1 = x;
+        if (y < ty0) ty0 = y;
+        if (y > ty1) ty1 = y;
+      }
+    }
+  }
+  if (tx1 < 0) return [];
+  const pad = 10;
+  tx0 = Math.max(0, tx0 - pad);
+  ty0 = Math.max(0, ty0 - pad);
+  tx1 = Math.min(rw - 1, tx1 + pad);
+  ty1 = Math.min(rh - 1, ty1 + pad);
+  const tw = tx1 - tx0 + 1;
+  const th = ty1 - ty0 + 1;
+  const sharp = measureSharpness(img);
+  const heavyBlur = sharp < 2;
+  const scale = Math.max(2, Math.min(4, Math.round(2000 / Math.max(tw, th))));
+  const worker = await getWorker(options);
+
+  const drawVariant = (threshold?: number): OffscreenCanvas | HTMLCanvasElement => {
+    const { canvas, ctx } = makeCanvas(tw * scale, th * scale);
+    ctx.imageSmoothingEnabled = true;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, tw * scale, th * scale);
+    ctx.drawImage(rotated.canvas, tx0, ty0, tw, th, 0, 0, tw * scale, th * scale);
+    if (sharp < 5.5) {
+      const passes = heavyBlur ? 2 : 1;
+      for (let pass = 0; pass < passes; pass += 1) {
+        unsharpCanvas(ctx, tw * scale, th * scale, heavyBlur ? 1.0 : 0.55);
+      }
+    }
+    if (threshold !== undefined) {
+      const image = ctx.getImageData(0, 0, tw * scale, th * scale);
+      bleachSaturatedPixels(image.data);
+      binarizeCanvasInPlace(image.data, threshold);
+      ctx.putImageData(image, 0, 0);
+    }
+    return canvas;
+  };
+
+  const variants: (number | undefined)[] = [undefined, 150, 180];
+  let items: OcrItem[] = [];
+  for (const threshold of variants) {
+    const result = await worker.recognize(
+      drawVariant(threshold) as unknown as Tesseract.ImageLike,
+      {
+        tessedit_pageseg_mode: Tesseract.PSM.SPARSE_TEXT,
+      } as unknown as Partial<Tesseract.RecognizeOptions>,
+      { blocks: true, text: true },
+    );
+    const variantItems = collectItems(result.data, scale).map((item) => ({
+      ...item,
+      bbox: { ...item.bbox, x: item.bbox.x + tx0, y: item.bbox.y + ty0 },
+    }));
+    items = items.length === 0 ? variantItems : mergeOcrItems(items, variantItems);
+  }
+
+  // 同一视觉行里被拆开的相邻词合并（如「23」+「日」→「23日」）：类目名与日期常被拆成两三个词
+  const sorted = [...items].sort(
+    (a, b) => a.bbox.y + a.bbox.height / 2 - (b.bbox.y + b.bbox.height / 2) || a.bbox.x - b.bbox.x,
+  );
+  const merged: OcrItem[] = [];
+  for (const item of sorted) {
+    const last = merged[merged.length - 1];
+    if (last) {
+      const h = Math.min(last.bbox.height, item.bbox.height);
+      const gap = item.bbox.x - (last.bbox.x + last.bbox.width);
+      const dy = Math.abs(
+        last.bbox.y + last.bbox.height / 2 - (item.bbox.y + item.bbox.height / 2),
+      );
+      if (gap <= Math.max(8, h * 0.7) && gap >= -h * 0.4 && dy <= h * 0.5) {
+        const x0 = Math.min(last.bbox.x, item.bbox.x);
+        const y0 = Math.min(last.bbox.y, item.bbox.y);
+        const x1 = Math.max(last.bbox.x + last.bbox.width, item.bbox.x + item.bbox.width);
+        const y1 = Math.max(last.bbox.y + last.bbox.height, item.bbox.y + item.bbox.height);
+        last.text = `${last.text}${item.text}`;
+        last.bbox = { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+        last.confidence = Math.min(last.confidence, item.confidence);
+        continue;
+      }
+    }
+    merged.push({ ...item, bbox: { ...item.bbox } });
+  }
+
+  // 坐标反旋折回原图：中心点回到原来的类目行，宽度用四角反旋后的水平跨度，高度取字形高度
+  const mapped: OcrItem[] = [];
+  for (const item of merged) {
+    const x0 = item.bbox.x;
+    const y0 = item.bbox.y;
+    const x1 = item.bbox.x + item.bbox.width;
+    const y1 = item.bbox.y + item.bbox.height;
+    const cx = (x0 + x1) / 2;
+    const cy = (y0 + y1) / 2;
+    const dx = cx - rw / 2;
+    const dy = cy - rh / 2;
+    const u = cw / 2 + dx * cos + dy * sin;
+    const v = ch / 2 - dx * sin + dy * cos;
+    const gx = rx0 + u;
+    const gy = ry0 + v;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    for (const [px, py] of [
+      [x0, y0],
+      [x1, y0],
+      [x0, y1],
+      [x1, y1],
+    ] as const) {
+      const ddx = px - rw / 2;
+      const ddy = py - rh / 2;
+      const uu = cw / 2 + ddx * cos + ddy * sin;
+      minX = Math.min(minX, rx0 + uu);
+      maxX = Math.max(maxX, rx0 + uu);
+    }
+    const width = Math.max(4, maxX - minX);
+    const height = Math.max(4, Math.min(item.bbox.height * 1.5 + 4, rh));
+    mapped.push({
+      text: item.text,
+      confidence: item.confidence,
+      bbox: {
+        x: Math.max(0, Math.min(img.width, gx - width / 2)),
+        y: Math.max(0, Math.min(img.height, gy - height / 2)),
+        width,
+        height,
+      },
+    });
+  }
+  return mapped;
 }
 
 export interface CropOcrResult {
@@ -534,7 +713,22 @@ async function recognizeVariant(
       CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
     if (ctx) {
       const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      bleachSaturatedPixels(image.data);
+      const original = new Uint8ClampedArray(image.data);
+      const changed = bleachSaturatedPixels(image.data);
+      if (changed) {
+        // 彩色数据标签（如橙色折线上的橙字）会被漂白成白底：漂白后若几乎不剩深色墨迹，
+        // 说明漂掉的是文字本身，退回未漂白像素再做二值化（白底彩字仍会二值成黑字）。
+        let dark = 0;
+        for (let i = 0; i + 3 < image.data.length; i += 4) {
+          if (image.data[i + 3]! < 16) continue;
+          const lum =
+            0.299 * image.data[i]! + 0.587 * image.data[i + 1]! + 0.114 * image.data[i + 2]!;
+          if (lum < 160) dark += 1;
+        }
+        if (dark < Math.max(12, Math.floor((image.data.length / 4) * 0.002))) {
+          image.data.set(original);
+        }
+      }
       binarizeCanvasInPlace(image.data, variant.threshold);
       ctx.putImageData(image, 0, 0);
     }

@@ -107,6 +107,17 @@ describe("mergeNumericFragments（OCR 数字碎片合并）", () => {
     expect(texts(out).sort()).toEqual(["000", "1"].sort());
   });
 
+  it("横轴类目定向复核条目（axisLabel）不参与数字碎片合并", () => {
+    const out = mergeNumericFragments([
+      { ...toItem(box("9", 100, 50, 20, 20)), axisLabel: true },
+      { ...toItem(box("68", 122, 50, 20, 20)), axisLabel: true },
+      toItem(box("9", 300, 50, 6, 12)),
+      toItem(box("68", 307, 50, 12, 12)),
+    ]);
+    expect(out.filter((o) => o.axisLabel)).toHaveLength(2);
+    expect(texts(out).filter((t) => t === "968")).toHaveLength(1);
+  });
+
   it("纵向不重叠或尺寸悬殊的两框不合并", () => {
     const out = mergeNumericFragments([
       toItem(box("4", 100, 10, 6, 12)),

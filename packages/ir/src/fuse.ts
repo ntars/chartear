@@ -34,6 +34,8 @@ export interface FuseOcrItem {
   value: number | null;
   bbox: FuseBox;
   confidence: number;
+  /** 横轴类目定向复核补入的条目（已完成词级合并，不再参与跨类目数字碎片合并）。 */
+  axisLabel?: boolean;
 }
 
 export interface FuseBarInput {
@@ -78,6 +80,8 @@ export interface FuseLineGeo {
   trace?: FuseLinePointGeo[];
   /** 多系列拆分结果（几何层按颜色/灰度拆出至少 2 条折线时给出）。 */
   series?: { points: FuseLinePointGeo[]; trace?: FuseLinePointGeo[] }[];
+  /** 横轴刻度像素 x 位置（定向复核检出的等距刻度，用于按类目位置重采样）。 */
+  xTicks?: number[];
 }
 
 export interface FuseLineInput {
@@ -1075,6 +1079,78 @@ export function fillYearLabels(labels: (string | undefined)[]): void {
 }
 
 /** 解析横轴类目文字中的数值（支持 1998.6 / 23日 / 第1天 / 2020年 等前后缀写法）。 */
+/**
+ * 同一视觉行里被 OCR 拆开的相邻词合并（如「一」「分」「店」→「一分店」、
+ * 「23」「日」→「23日」、数字被切开的「20」「04」→「2004」）。
+ * 仅当水平间隙不超过字高约 0.7 倍且纵向基本对齐时合并，类目之间的正常间距不会误并。
+ */
+function mergeAdjacentRowItems(items: FuseOcrItem[]): FuseOcrItem[] {
+  const sorted = [...items].sort((a, b) => a.bbox.x - b.bbox.x);
+  const merged: FuseOcrItem[] = [];
+  for (const item of sorted) {
+    const last = merged[merged.length - 1];
+    if (last && !last.axisLabel && !item.axisLabel) {
+      const h = Math.min(last.bbox.height, item.bbox.height);
+      const gap = item.bbox.x - (last.bbox.x + last.bbox.width);
+      const dy = Math.abs(
+        last.bbox.y + last.bbox.height / 2 - (item.bbox.y + item.bbox.height / 2),
+      );
+      const digitCount = (text: string): number => (text.match(/\d/g) ?? []).length;
+      const cjkCount = (text: string): number => (text.match(/[\u4e00-\u9fff]/g) ?? []).length;
+      // 两个都已是完整多字中文类目（如「一分店」「二分店」）时不再合并；
+      // 中文被拆成单字/短词（「一」「分」「店」）仍按正常间隙合并
+      const lastCjk = cjkCount(last.text);
+      const itemCjk = cjkCount(item.text);
+      const bothCjkWords = lastCjk >= 2 && itemCjk >= 2;
+      // 多字中文类目旁紧贴单个汉字：只有很小间隙才视为同一词被拆开（如「一分」+「店」），
+      // 避免把相邻类目「一分店」+「二」误并
+      const mixedCjkWord = (lastCjk >= 2 && itemCjk === 1) || (lastCjk === 1 && itemCjk >= 2);
+      // 两个都已是完整多位数（如斜排年份 1925/1927、日期 23/20）时只在极小间隙内合并，
+      // 避免把相邻类目并成一个数；数字碎片（20+04）仍按正常间隙合并
+      const maxGap = bothCjkWords
+        ? 0
+        : mixedCjkWord
+          ? Math.max(4, h * 0.35)
+          : digitCount(last.text) >= 2 && digitCount(item.text) >= 2
+            ? Math.max(3, h * 0.15)
+            : Math.max(6, h * 0.7);
+      if (!bothCjkWords && gap <= maxGap && gap >= -h * 0.4 && dy <= h * 0.5) {
+        const x0 = Math.min(last.bbox.x, item.bbox.x);
+        const y0 = Math.min(last.bbox.y, item.bbox.y);
+        const x1 = Math.max(last.bbox.x + last.bbox.width, item.bbox.x + item.bbox.width);
+        const y1 = Math.max(last.bbox.y + last.bbox.height, item.bbox.y + item.bbox.height);
+        last.text = `${last.text}${item.text}`;
+        last.value = null;
+        last.bbox = { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+        last.confidence = Math.min(last.confidence, item.confidence);
+        continue;
+      }
+    }
+    merged.push({ ...item, bbox: { ...item.bbox } });
+  }
+  return merged;
+}
+
+/** 按纵向中心聚成视觉行，并把每行内被拆开的相邻词合并；返回逐行合并后的条目。 */
+function groupOcrRows(items: FuseOcrItem[], imageHeight: number): FuseOcrItem[] {
+  const rowTol = Math.max(7, imageHeight * 0.018);
+  const sorted = [...items].sort(
+    (a, b) => a.bbox.y + a.bbox.height / 2 - (b.bbox.y + b.bbox.height / 2) || a.bbox.x - b.bbox.x,
+  );
+  const rows: { cy: number; items: FuseOcrItem[] }[] = [];
+  for (const item of sorted) {
+    const cy = item.bbox.y + item.bbox.height / 2;
+    const row = rows.find((r) => Math.abs(r.cy - cy) <= rowTol);
+    if (row) {
+      row.items.push(item);
+      row.cy = row.items.reduce((s, i) => s + i.bbox.y + i.bbox.height / 2, 0) / row.items.length;
+    } else {
+      rows.push({ cy, items: [item] });
+    }
+  }
+  return rows.flatMap((row) => mergeAdjacentRowItems(row.items));
+}
+
 function parseCategoryTickNumber(text: string): number | null {
   const match = /^[^\d]*(\d{1,4}(?:\.\d{1,2})?)[^\d]*$/.exec(text.replace(/\s+/g, ""));
   if (!match) return null;
@@ -1100,138 +1176,25 @@ export function resampleLineByCategoryTicks(input: {
   expandCategories?: boolean;
   /** 多系列：统一的绘图区最低点（像素 y），避免各系列因自身最低点不同而漏掉横轴刻度行。 */
   bottom?: number;
+  /** 横轴刻度像素 x 位置（定向复核检出的等距刻度）；给出时直接按这些位置采样。 */
+  xTicks?: number[];
 }): FuseLinePointGeo[] | null {
   const { points, trace, ocr, imageWidth, imageHeight, force, expandCategories } = input;
   if (!trace || trace.length < 8) return null;
   const sortedTrace = [...trace].sort((a, b) => a.x - b.x);
   const tMinX = sortedTrace[0]!.x;
   const tMaxX = sortedTrace[sortedTrace.length - 1]!.x;
-  const bottom = input.bottom ?? Math.max(...points.map((p) => p.y));
-  const left = Math.min(...points.map((p) => p.x));
-  const right = Math.max(...points.map((p) => p.x));
-  const usable = ocr.filter((item) => item.confidence >= MIN_OCR_CONF);
-  const below = usable.filter((item) => {
-    const cx = item.bbox.x + item.bbox.width / 2;
-    const cy = item.bbox.y + item.bbox.height / 2;
-    if (item.bbox.height > Math.max(34, imageHeight * 0.09)) return false;
-    if (cy <= bottom + Math.max(2, imageHeight * 0.004)) return false;
-    return cx >= left - imageWidth * 0.25 && cx <= right + imageWidth * 0.25;
-  });
-  const rows: { cy: number; items: FuseOcrItem[] }[] = [];
-  for (const item of [...below].sort((a, b) => a.bbox.y - b.bbox.y)) {
-    const cy = item.bbox.y + item.bbox.height / 2;
-    const row = rows.find((r) => Math.abs(r.cy - cy) <= Math.max(7, imageHeight * 0.018));
-    if (row) {
-      row.items.push(item);
-      row.cy = row.items.reduce((s, i) => s + i.bbox.y + i.bbox.height / 2, 0) / row.items.length;
-    } else {
-      rows.push({ cy, items: [item] });
+  const sampleTraceY = (x: number, med: number): number | null => {
+    if (x < tMinX) {
+      // 几何 trace 偶尔漏掉最左/最右一小段：一个刻度间距内的类目位置夹紧到端点，
+      // 超出则视为类目与曲线不匹配，不用外推值
+      if (tMinX - x > med * 1.2) return null;
+      return sortedTrace[0]!.y;
     }
-  }
-  let best: { cy: number; items: FuseOcrItem[]; numeric: boolean } | null = null;
-  for (const row of rows) {
-    // 优先数字类目（年份/小数日期/序号/「第1天」）；纯文字行多为 OCR 噪声，重采样会丢点
-    const numeric = row.items.filter((i) => parseCategoryTickNumber(i.text) !== null);
-    if (numeric.length < 2) continue;
-    if (
-      !best ||
-      (best.numeric &&
-        (numeric.length > best.items.length ||
-          (numeric.length === best.items.length && row.cy > best.cy)))
-    ) {
-      best = { cy: row.cy, items: numeric, numeric: true };
+    if (x > tMaxX) {
+      if (x - tMaxX > med * 1.2) return null;
+      return sortedTrace[sortedTrace.length - 1]!.y;
     }
-  }
-  if (!best) {
-    // 无数字类目时，允许紧贴绘图区下方、等距排列的中文类目行（如「一分店/二分店…」）：
-    // 多系列折线各条拐点数不一致，不按类目重采样会把首条线的拐点 x 硬套给其余系列。
-    for (const row of rows) {
-      if (row.cy > bottom + Math.max(24, imageHeight * 0.16)) continue;
-      const labels = row.items.filter((i) => {
-        const t = i.text.trim();
-        return /[\u4e00-\u9fff]/.test(t) && t.length >= 2 && t.length <= 8;
-      });
-      if (labels.length < 2) continue;
-      if (!best || labels.length > best.items.length) {
-        best = { cy: row.cy, items: labels, numeric: false };
-      }
-    }
-  }
-  if (!best) return null;
-  const sorted = [...best.items].sort(
-    (a, b) => a.bbox.x + a.bbox.width / 2 - (b.bbox.x + b.bbox.width / 2),
-  );
-  const ticks: number[] = [];
-  const tickValues: number[] = [];
-  for (const item of sorted) {
-    const cx = item.bbox.x + item.bbox.width / 2;
-    const last = ticks[ticks.length - 1];
-    const numValue = best.numeric ? parseCategoryTickNumber(item.text) : null;
-    if (last === undefined || cx - last > Math.max(8, imageWidth * 0.012)) {
-      // 同一数值重复（常见：纵轴原点 0 被当成横轴刻度混进来）：保留更靠右的那个
-      if (
-        numValue !== null &&
-        tickValues.length > 0 &&
-        numValue === tickValues[tickValues.length - 1]
-      ) {
-        ticks[ticks.length - 1] = cx;
-        continue;
-      }
-      ticks.push(cx);
-      if (numValue !== null) tickValues.push(numValue);
-    }
-  }
-  let n = ticks.length;
-  if (n < 2 || n > 30) return null;
-  if (!force && !(n * 1.5 < points.length || points.length * 1.5 < n)) return null;
-  // 刻度可能被 OCR 稀疏抽样（如 0..10 只读出 0/2/4/6/8/10）：点数远超类目数时不替换
-  if (points.length > n * (force ? 6 : 2.5)) return null;
-  if (best.numeric) {
-    if (tickValues.length < n) return null;
-    // 类目值应随 x 单调（年份被 OCR 误读成 1982/1981/1996/1988 时不重采样）
-    const dir = Math.sign(tickValues[n - 1]! - tickValues[0]!);
-    if (dir === 0) return null;
-    let violations = 0;
-    for (let i = 1; i < n; i += 1) {
-      if (Math.sign(tickValues[i]! - tickValues[i - 1]!) !== dir) violations += 1;
-    }
-    if (violations > Math.floor((n - 1) * 0.25)) return null;
-  }
-  if (expandCategories && best.numeric && n >= 2) {
-    const stepVal = (tickValues[n - 1]! - tickValues[0]!) / (n - 1);
-    const stepInt = Math.round(stepVal);
-    if (
-      stepInt >= 2 &&
-      stepInt <= 4 &&
-      Math.abs(stepVal - stepInt) < 1e-6 &&
-      tickValues.every((v, i) => Math.abs(v - (tickValues[0]! + i * stepInt)) < 1e-6) &&
-      (n - 1) * stepInt + 1 <= 31
-    ) {
-      const exTicks: number[] = [ticks[0]!];
-      const exVals: number[] = [tickValues[0]!];
-      for (let i = 1; i < n; i += 1) {
-        for (let k = 1; k <= stepInt; k += 1) {
-          exTicks.push(ticks[i - 1]! + ((ticks[i]! - ticks[i - 1]!) * k) / stepInt);
-          exVals.push(tickValues[i - 1]! + ((tickValues[i]! - tickValues[i - 1]!) * k) / stepInt);
-        }
-      }
-      ticks.length = 0;
-      ticks.push(...exTicks);
-      tickValues.length = 0;
-      tickValues.push(...exVals);
-      n = ticks.length;
-    }
-  }
-  const gaps: number[] = [];
-  for (let i = 1; i < n; i += 1) gaps.push(ticks[i]! - ticks[i - 1]!);
-  const sortedGaps = [...gaps].sort((a, b) => a - b);
-  const med = sortedGaps[Math.floor(sortedGaps.length / 2)]!;
-  if (med < 6) return null;
-  if (gaps.some((g) => g < med * 0.45 || g > med * 1.9)) return null;
-  const inside = ticks.filter((x) => x >= tMinX - 2 && x <= tMaxX + 2).length;
-  if (inside < Math.ceil(n * 0.8)) return null;
-  const sampleY = (x: number): number | null => {
-    if (x < tMinX || x > tMaxX) return null;
     let lo = 0;
     let hi = sortedTrace.length - 1;
     while (hi - lo > 1) {
@@ -1245,13 +1208,205 @@ export function resampleLineByCategoryTicks(input: {
     const t = (x - a.x) / (b.x - a.x);
     return a.y + (b.y - a.y) * t;
   };
-  const out: FuseLinePointGeo[] = [];
-  for (const x of ticks) {
-    const y = sampleY(x);
-    if (y === null) continue;
-    out.push({ x, y });
+  if (input.xTicks && input.xTicks.length >= 2) {
+    const xt: number[] = [];
+    for (const x of [...input.xTicks].sort((a, b) => a - b)) {
+      if (xt.length === 0 || x - xt[xt.length - 1]! > 4) xt.push(x);
+    }
+    const n = xt.length;
+    if (n >= 2 && n <= 30) {
+      const gaps: number[] = [];
+      for (let i = 1; i < n; i += 1) gaps.push(xt[i]! - xt[i - 1]!);
+      const sortedGaps = [...gaps].sort((a, b) => a - b);
+      const med = sortedGaps[Math.floor(sortedGaps.length / 2)]!;
+      if (med >= 6 && !gaps.some((g) => g < med * 0.45 || g > med * 1.9)) {
+        const inside = xt.filter((x) => x >= tMinX - 2 && x <= tMaxX + 2).length;
+        if (inside >= Math.ceil(n * 0.8)) {
+          const out: FuseLinePointGeo[] = [];
+          for (const x of xt) {
+            const y = sampleTraceY(x, med);
+            if (y !== null) out.push({ x, y });
+          }
+          if (out.length >= 2) return out;
+        }
+      }
+    }
   }
-  return out.length >= 2 ? out : null;
+  const bottom = input.bottom ?? Math.max(...points.map((p) => p.y));
+  const left = Math.min(...points.map((p) => p.x));
+  const right = Math.max(...points.map((p) => p.x));
+  const usable = ocr.filter((item) => item.confidence >= MIN_OCR_CONF);
+  // 横轴类目行在绘图区下方；个别系列 trace 噪声点可能落到接近画面底边（y 很大），
+  // 直接拿最大 y 当 bottom 会把类目行整行滤掉，因此取「最低点 + 少量余量」与 0.65H 的较小值。
+  const belowTop = Math.min(bottom + Math.max(2, imageHeight * 0.004), imageHeight * 0.65);
+  const maxRowItemWidth = Math.max(60, imageWidth * 0.08);
+  const below = usable.filter((item) => {
+    const cx = item.bbox.x + item.bbox.width / 2;
+    const cy = item.bbox.y + item.bbox.height / 2;
+    if (item.bbox.height > Math.max(34, imageHeight * 0.09)) return false;
+    if (item.bbox.width > maxRowItemWidth) return false;
+    if (cy <= belowTop) return false;
+    return cx >= left - imageWidth * 0.25 && cx <= right + imageWidth * 0.25;
+  });
+  const rows: { cy: number; items: FuseOcrItem[] }[] = [];
+  for (const item of [...below].sort((a, b) => a.bbox.y - b.bbox.y)) {
+    const cy = item.bbox.y + item.bbox.height / 2;
+    const row = rows.find((r) => Math.abs(r.cy - cy) <= Math.max(7, imageHeight * 0.018));
+    if (row) {
+      row.items.push(item);
+      row.cy = row.items.reduce((s, i) => s + i.bbox.y + i.bbox.height / 2, 0) / row.items.length;
+    } else {
+      rows.push({ cy, items: [item] });
+    }
+  }
+  for (const row of rows) {
+    row.items = mergeAdjacentRowItems(row.items);
+    row.cy = row.items.reduce((s, i) => s + i.bbox.y + i.bbox.height / 2, 0) / row.items.length;
+  }
+  // 候选类目行：数字类目行优先，其次中文类目行；逐行尝试，某一行点数/间距/覆盖不满足
+  // （如横轴刻度线碎屑凑出的 3 个数字）时继续尝试下一行，而不是直接放弃重采样。
+  const candidates: { cy: number; items: FuseOcrItem[]; numeric: boolean }[] = [];
+  const maxTickWidth = Math.max(60, imageWidth * 0.08);
+  for (const row of rows) {
+    const numeric = row.items.filter(
+      (i) => parseCategoryTickNumber(i.text) !== null && i.bbox.width <= maxTickWidth,
+    );
+    if (numeric.length >= 2) candidates.push({ cy: row.cy, items: numeric, numeric: true });
+  }
+  const chinese: { cy: number; items: FuseOcrItem[]; numeric: boolean }[] = [];
+  for (const row of rows) {
+    if (row.cy > bottom + Math.max(24, imageHeight * 0.16)) continue;
+    const labels = row.items.filter((i) => {
+      const t = i.text.trim();
+      return /[\u4e00-\u9fff]/.test(t) && t.length >= 2 && t.length <= 8;
+    });
+    if (labels.length >= 2) chinese.push({ cy: row.cy, items: labels, numeric: false });
+  }
+  const allCandidates = [...candidates, ...chinese];
+  allCandidates.sort(
+    (a, b) =>
+      b.items.length - a.items.length ||
+      (a.numeric === b.numeric ? b.cy - a.cy : a.numeric ? -1 : 1),
+  );
+  if (allCandidates.length === 0) return null;
+
+  for (const best of allCandidates) {
+    const sorted = [...best.items].sort(
+      (a, b) => a.bbox.x + a.bbox.width / 2 - (b.bbox.x + b.bbox.width / 2),
+    );
+    const ticks: number[] = [];
+    const tickValues: number[] = [];
+    for (const item of sorted) {
+      const cx = item.bbox.x + item.bbox.width / 2;
+      const last = ticks[ticks.length - 1];
+      const numValue = best.numeric ? parseCategoryTickNumber(item.text) : null;
+      if (last === undefined || cx - last > Math.max(8, imageWidth * 0.012)) {
+        // 同一数值重复（常见：纵轴原点 0 被当成横轴刻度混进来）：保留更靠右的那个
+        if (
+          numValue !== null &&
+          tickValues.length > 0 &&
+          numValue === tickValues[tickValues.length - 1]
+        ) {
+          ticks[ticks.length - 1] = cx;
+          continue;
+        }
+        ticks.push(cx);
+        if (numValue !== null) tickValues.push(numValue);
+      }
+    }
+    // 横轴刻度等距但 OCR 漏读个别类目（如 16 个日期只读出 14 个）：
+    // 间距接近中位间距的整数倍（2–4 倍）时按等距补回缺失类目位置，数值线性插值。
+    if (ticks.length >= 3) {
+      const rawGaps: number[] = [];
+      for (let i = 1; i < ticks.length; i += 1) rawGaps.push(ticks[i]! - ticks[i - 1]!);
+      const sortedRaw = [...rawGaps].sort((a, b) => a - b);
+      const medGap = sortedRaw[Math.floor(sortedRaw.length / 2)]!;
+      if (medGap >= 6) {
+        const fillTicks: number[] = [ticks[0]!];
+        const fillVals: number[] = best.numeric ? [tickValues[0]!] : [];
+        for (let i = 1; i < ticks.length; i += 1) {
+          const gap = ticks[i]! - ticks[i - 1]!;
+          const k = Math.round(gap / medGap);
+          if (k >= 2 && k <= 4 && Math.abs(gap / medGap - k) <= 0.3) {
+            for (let j = 1; j < k; j += 1) {
+              fillTicks.push(ticks[i - 1]! + (gap * j) / k);
+              if (best.numeric) {
+                fillVals.push(tickValues[i - 1]! + ((tickValues[i]! - tickValues[i - 1]!) * j) / k);
+              }
+            }
+          }
+          fillTicks.push(ticks[i]!);
+          if (best.numeric) fillVals.push(tickValues[i]!);
+        }
+        ticks.length = 0;
+        ticks.push(...fillTicks);
+        if (best.numeric) {
+          tickValues.length = 0;
+          tickValues.push(...fillVals);
+        }
+      }
+    }
+    let n = ticks.length;
+    if (n < 2 || n > 30) continue;
+    if (!force && !(n * 1.5 < points.length || points.length * 1.5 < n)) continue;
+    // 刻度可能被 OCR 稀疏抽样（如 0..10 只读出 0/2/4/6/8/10）：点数远超类目数时不替换
+    if (points.length > n * (force ? 6 : 2.5)) continue;
+    if (best.numeric) {
+      if (tickValues.length < n) continue;
+      // 类目值应随 x 单调（年份被 OCR 误读成 1982/1981/1996/1988 时不重采样）
+      const dir = Math.sign(tickValues[n - 1]! - tickValues[0]!);
+      if (dir === 0) continue;
+      let violations = 0;
+      for (let i = 1; i < n; i += 1) {
+        if (Math.sign(tickValues[i]! - tickValues[i - 1]!) !== dir) violations += 1;
+      }
+      if (violations > Math.floor((n - 1) * 0.25)) continue;
+    }
+    if (expandCategories && best.numeric && n >= 2) {
+      const stepVal = (tickValues[n - 1]! - tickValues[0]!) / (n - 1);
+      const stepInt = Math.round(stepVal);
+      const seqMatches = tickValues.filter(
+        (v, i) => Math.abs(v - (tickValues[0]! + i * stepInt)) < 1e-6,
+      ).length;
+      if (
+        stepInt >= 2 &&
+        stepInt <= 4 &&
+        Math.abs(stepVal - stepInt) <= 0.2 &&
+        seqMatches >= Math.max(2, Math.ceil(n * 0.7)) &&
+        (n - 1) * stepInt + 1 <= 31
+      ) {
+        const exTicks: number[] = [ticks[0]!];
+        const exVals: number[] = [tickValues[0]!];
+        for (let i = 1; i < n; i += 1) {
+          for (let k = 1; k <= stepInt; k += 1) {
+            exTicks.push(ticks[i - 1]! + ((ticks[i]! - ticks[i - 1]!) * k) / stepInt);
+            exVals.push(tickValues[i - 1]! + ((tickValues[i]! - tickValues[i - 1]!) * k) / stepInt);
+          }
+        }
+        ticks.length = 0;
+        ticks.push(...exTicks);
+        tickValues.length = 0;
+        tickValues.push(...exVals);
+        n = ticks.length;
+      }
+    }
+    const gaps: number[] = [];
+    for (let i = 1; i < n; i += 1) gaps.push(ticks[i]! - ticks[i - 1]!);
+    const sortedGaps = [...gaps].sort((a, b) => a - b);
+    const med = sortedGaps[Math.floor(sortedGaps.length / 2)]!;
+    if (med < 6) continue;
+    if (gaps.some((g) => g < med * 0.45 || g > med * 1.9)) continue;
+    const inside = ticks.filter((x) => x >= tMinX - 2 && x <= tMaxX + 2).length;
+    if (inside < Math.ceil(n * 0.8)) continue;
+    const out: FuseLinePointGeo[] = [];
+    for (const x of ticks) {
+      const y = sampleTraceY(x, med);
+      if (y === null) continue;
+      out.push({ x, y });
+    }
+    if (out.length >= 2) return out;
+  }
+  return null;
 }
 
 /**
@@ -1282,6 +1437,13 @@ export function fuseLineChart(input: FuseLineInput): ChartIR {
   const usable = ocr.filter((item) => item.confidence >= MIN_OCR_CONF);
   const rawAll = rawSeries.flatMap((s) => s.points);
   const globalBottom = Math.max(...rawAll.map((p) => p.y));
+  // 类目重采样不应把几何点变稀：重采样后的点数至少不低于各系列原始拐点数的中位数，
+  // 否则宁可保留原始几何拐点（密集拐点覆盖更多读数，变稀会丢召回；标签/冲突另由核验复核处理）。
+  const rawLengths = rawSeries.map((s) => s.points.length).sort((a, b) => a - b);
+  const medianRawPoints = rawLengths[Math.floor((rawLengths.length - 1) / 2)] ?? 0;
+  const minResampledPoints = multiSeries
+    ? Math.max(2, Math.ceil(medianRawPoints * 0.4))
+    : medianRawPoints;
   // 几何点数与横轴类目数明显不符时（如 10 个年份读出 20 个拐点），每条系列各自按类目位置在 trace 上重采样
   const seriesPoints: FuseLinePointGeo[][] = rawSeries.map((s) => {
     const resampled = resampleLineByCategoryTicks({
@@ -1290,9 +1452,10 @@ export function fuseLineChart(input: FuseLineInput): ChartIR {
       ocr,
       imageWidth,
       imageHeight,
+      ...(geo.xTicks && geo.xTicks.length >= 2 ? { xTicks: geo.xTicks } : {}),
       ...(multiSeries ? { force: true, expandCategories: true, bottom: globalBottom } : {}),
     });
-    return resampled ?? s.points;
+    return resampled && resampled.length >= minResampledPoints ? resampled : s.points;
   });
   if (multiSeries) {
     // 多系列点数对齐：优先取被类目重采样过的系列（长度与原始拐点不同）的 x 序列；
@@ -1416,10 +1579,13 @@ export function fuseLineChart(input: FuseLineInput): ChartIR {
 
   // 横轴类目标签：落在最低数据点下方一段距离之外（避免把点下方的数据标签当类目）
   const xMinY = bottom + Math.max(18, imageHeight * 0.035);
-  const xTexts = usable.filter((item) => {
-    const cy = item.bbox.y + item.bbox.height / 2;
-    return cy > xMinY && cy < imageHeight;
-  });
+  const xTexts = groupOcrRows(
+    usable.filter((item) => {
+      const cy = item.bbox.y + item.bbox.height / 2;
+      return cy > xMinY && cy < imageHeight;
+    }),
+    imageHeight,
+  );
 
   const maxLen = Math.max(...seriesPoints.map((s) => s.length));
   const spacing =
