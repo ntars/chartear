@@ -543,6 +543,54 @@ describe("@chartear/ir resampleLineByCategoryTicks", () => {
     expect(out).toBeNull();
   });
 
+  it("多系列中文类目行（一分店…八分店）→ 紧贴绘图区时允许按类目重采样", () => {
+    const names = ["一分店", "二分店", "三分店", "四分店", "五分店", "六分店", "七分店", "八分店"];
+    const cjk = names.map((t, i) => item(t, null, 100 + i * 35, 230, 28, 14));
+    const out = resampleLineByCategoryTicks({
+      points: zigzag(20),
+      trace,
+      ocr: cjk,
+      imageWidth: 500,
+      imageHeight: 400,
+      force: true,
+      bottom: 200,
+    });
+    expect(out).not.toBeNull();
+    expect(out).toHaveLength(8);
+    expect(out!.map((p) => p.x)).toEqual([100, 135, 170, 205, 240, 275, 310, 345]);
+  });
+
+  it("数字类目行与中文类目行同时存在时优先数字行", () => {
+    const names = ["一分店", "二分店", "三分店", "四分店", "五分店", "六分店", "七分店", "八分店"];
+    const cjk = names.map((t, i) => item(t, null, 100 + i * 35, 230, 28, 14));
+    const out = resampleLineByCategoryTicks({
+      points: zigzag(20),
+      trace,
+      ocr: [...cjk, ...ticks(years, years.map(Number))],
+      imageWidth: 500,
+      imageHeight: 400,
+      force: true,
+      bottom: 200,
+    });
+    expect(out).not.toBeNull();
+    expect(out!.map((p) => p.x)).toEqual([100, 130, 160, 190, 220, 250, 280, 310, 340, 370]);
+  });
+
+  it("中文类目行离绘图区太远（图例/脚注行）→ 不重采样", () => {
+    const names = ["一分店", "二分店", "三分店", "四分店", "五分店", "六分店", "七分店", "八分店"];
+    const far = names.map((t, i) => item(t, null, 100 + i * 35, 350, 28, 14));
+    const out = resampleLineByCategoryTicks({
+      points: zigzag(20),
+      trace,
+      ocr: far,
+      imageWidth: 500,
+      imageHeight: 400,
+      force: true,
+      bottom: 200,
+    });
+    expect(out).toBeNull();
+  });
+
   it("点数与类目数接近（相差 ≤1.5 倍）或缺少 trace → 不重采样", () => {
     const same = resampleLineByCategoryTicks({
       points: zigzag(10),

@@ -1085,6 +1085,51 @@ function colorDist(
   return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 }
 
+/**
+ * 合并夹在两个正常扇区之间的极小伪分界（照片纹理/花纹/水印把大扇区切成约 1–2% 的碎片）。
+ * 仅处理内部切片（保留首尾，避免跨 0° 环绕），且要求两侧相邻扇区都不小于 minNeighborDeg，
+ * 把窄片并入更大的一侧，保持总覆盖角度不变。真实小扇区（两侧或自身较大）不受影响。
+ */
+export function collapseTinyPieSlices(
+  slices: GeoPieSlice[],
+  tinyDeg = 7.2,
+  minNeighborDeg = 7.2,
+): GeoPieSlice[] {
+  const out = slices.map((s) => ({ startAngle: s.startAngle, endAngle: s.endAngle }));
+  if (out.length <= 3) return out;
+  for (;;) {
+    let idx = -1;
+    let minSweep = Infinity;
+    for (let i = 1; i < out.length - 1; i += 1) {
+      const cur = out[i]!;
+      const sweep = cur.endAngle - cur.startAngle;
+      if (sweep >= tinyDeg || sweep >= minSweep) continue;
+      const prev = out[i - 1]!;
+      const next = out[i + 1]!;
+      if (
+        prev.endAngle - prev.startAngle < minNeighborDeg ||
+        next.endAngle - next.startAngle < minNeighborDeg
+      ) {
+        continue;
+      }
+      minSweep = sweep;
+      idx = i;
+    }
+    if (idx < 0) break;
+    const cur = out[idx]!;
+    const prev = out[idx - 1]!;
+    const next = out[idx + 1]!;
+    if (prev.endAngle - prev.startAngle >= next.endAngle - next.startAngle) {
+      prev.endAngle = cur.endAngle;
+    } else {
+      next.startAngle = cur.startAngle;
+    }
+    out.splice(idx, 1);
+    if (out.length <= 3) break;
+  }
+  return out;
+}
+
 interface PieCandidate {
   cx: number;
   cy: number;
@@ -4590,6 +4635,7 @@ export function analyzePixels(
     pie = detectPieGrayscale(darkMask, data, width, height);
   }
   if (pie) {
+    pie.slices = collapseTinyPieSlices(pie.slices);
     return {
       chartType: "pie",
       imageWidth: width,

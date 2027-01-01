@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { analyzePixels } from "../src/index";
+import { analyzePixels, collapseTinyPieSlices } from "../src/index";
 
 function blank(width: number, height: number): Uint8ClampedArray {
   const data = new Uint8ClampedArray(width * height * 4).fill(255);
@@ -969,5 +969,48 @@ describe("extract-geo 评测回归（第十六轮：分组柱拆列、堆叠柱�
     const geo = analyzePixels(data, w, h);
     expect(geo.chartType).toBe("bar");
     expect(geo.bars).toHaveLength(3);
+  });
+});
+
+describe("extract-geo 饼图微小伪分界合并", () => {
+  const slice = (start: number, sweep: number) => ({ startAngle: start, endAngle: start + sweep });
+
+  it("夹在两个正常扇区之间的 <2%（7.2°）伪分界并入更大邻扇区，总覆盖角度不变", () => {
+    const input = [slice(0, 108), slice(108, 4.3), slice(112.3, 36), slice(148.3, 175.7)];
+    const out = collapseTinyPieSlices(input);
+    expect(out).toHaveLength(3);
+    // 4.3° 并入更大的左邻（108 > 36）
+    const sweeps = out.map((s) => s.endAngle - s.startAngle);
+    expect(sweeps[0]).toBeCloseTo(112.3, 5);
+    expect(sweeps[1]).toBeCloseTo(36, 5);
+    expect(sweeps[2]).toBeCloseTo(175.7, 5);
+    const total = out.reduce((s, x) => s + (x.endAngle - x.startAngle), 0);
+    expect(total).toBeCloseTo(324, 5);
+  });
+
+  it("真实小扇区（两侧或自身不小于阈值）与首尾切片不被合并", () => {
+    const input = [
+      slice(0, 3.6),
+      slice(3.6, 72),
+      slice(75.6, 10.8),
+      slice(86.4, 72),
+      slice(158.4, 5.4),
+    ];
+    const out = collapseTinyPieSlices(input);
+    expect(out).toHaveLength(5);
+    const sweeps = out.map((s) => s.endAngle - s.startAngle);
+    [3.6, 72, 10.8, 72, 5.4].forEach((v, i) => expect(sweeps[i]).toBeCloseTo(v, 5));
+  });
+
+  it("相邻扇区也是微小段时不连锁误并（保留原始切片）", () => {
+    const input = [
+      slice(0, 108),
+      slice(108, 4.3),
+      slice(112.3, 4),
+      slice(116.3, 108),
+      slice(224.3, 135.7),
+    ];
+    const out = collapseTinyPieSlices(input);
+    expect(out).toHaveLength(5);
   });
 });

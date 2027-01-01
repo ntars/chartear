@@ -1128,17 +1128,33 @@ export function resampleLineByCategoryTicks(input: {
       rows.push({ cy, items: [item] });
     }
   }
-  let best: { cy: number; items: FuseOcrItem[] } | null = null;
+  let best: { cy: number; items: FuseOcrItem[]; numeric: boolean } | null = null;
   for (const row of rows) {
-    // 只接受带数字的类目（年份/小数日期/序号/「第1天」）；纯文字行多为 OCR 噪声，重采样会丢点
+    // 优先数字类目（年份/小数日期/序号/「第1天」）；纯文字行多为 OCR 噪声，重采样会丢点
     const numeric = row.items.filter((i) => parseCategoryTickNumber(i.text) !== null);
     if (numeric.length < 2) continue;
     if (
       !best ||
-      numeric.length > best.items.length ||
-      (numeric.length === best.items.length && row.cy > best.cy)
+      (best.numeric &&
+        (numeric.length > best.items.length ||
+          (numeric.length === best.items.length && row.cy > best.cy)))
     ) {
-      best = { cy: row.cy, items: numeric };
+      best = { cy: row.cy, items: numeric, numeric: true };
+    }
+  }
+  if (!best) {
+    // 无数字类目时，允许紧贴绘图区下方、等距排列的中文类目行（如「一分店/二分店…」）：
+    // 多系列折线各条拐点数不一致，不按类目重采样会把首条线的拐点 x 硬套给其余系列。
+    for (const row of rows) {
+      if (row.cy > bottom + Math.max(24, imageHeight * 0.16)) continue;
+      const labels = row.items.filter((i) => {
+        const t = i.text.trim();
+        return /[\u4e00-\u9fff]/.test(t) && t.length >= 2 && t.length <= 8;
+      });
+      if (labels.length < 2) continue;
+      if (!best || labels.length > best.items.length) {
+        best = { cy: row.cy, items: labels, numeric: false };
+      }
     }
   }
   if (!best) return null;
@@ -1150,15 +1166,19 @@ export function resampleLineByCategoryTicks(input: {
   for (const item of sorted) {
     const cx = item.bbox.x + item.bbox.width / 2;
     const last = ticks[ticks.length - 1];
-    const numValue = parseCategoryTickNumber(item.text)!;
+    const numValue = best.numeric ? parseCategoryTickNumber(item.text) : null;
     if (last === undefined || cx - last > Math.max(8, imageWidth * 0.012)) {
       // 同一数值重复（常见：纵轴原点 0 被当成横轴刻度混进来）：保留更靠右的那个
-      if (tickValues.length > 0 && numValue === tickValues[tickValues.length - 1]) {
+      if (
+        numValue !== null &&
+        tickValues.length > 0 &&
+        numValue === tickValues[tickValues.length - 1]
+      ) {
         ticks[ticks.length - 1] = cx;
         continue;
       }
       ticks.push(cx);
-      tickValues.push(numValue);
+      if (numValue !== null) tickValues.push(numValue);
     }
   }
   let n = ticks.length;
@@ -1166,15 +1186,18 @@ export function resampleLineByCategoryTicks(input: {
   if (!force && !(n * 1.5 < points.length || points.length * 1.5 < n)) return null;
   // 刻度可能被 OCR 稀疏抽样（如 0..10 只读出 0/2/4/6/8/10）：点数远超类目数时不替换
   if (points.length > n * (force ? 6 : 2.5)) return null;
-  // 类目值应随 x 单调（年份被 OCR 误读成 1982/1981/1996/1988 时不重采样）
-  const dir = Math.sign(tickValues[n - 1]! - tickValues[0]!);
-  if (dir === 0) return null;
-  let violations = 0;
-  for (let i = 1; i < n; i += 1) {
-    if (Math.sign(tickValues[i]! - tickValues[i - 1]!) !== dir) violations += 1;
+  if (best.numeric) {
+    if (tickValues.length < n) return null;
+    // 类目值应随 x 单调（年份被 OCR 误读成 1982/1981/1996/1988 时不重采样）
+    const dir = Math.sign(tickValues[n - 1]! - tickValues[0]!);
+    if (dir === 0) return null;
+    let violations = 0;
+    for (let i = 1; i < n; i += 1) {
+      if (Math.sign(tickValues[i]! - tickValues[i - 1]!) !== dir) violations += 1;
+    }
+    if (violations > Math.floor((n - 1) * 0.25)) return null;
   }
-  if (violations > Math.floor((n - 1) * 0.25)) return null;
-  if (expandCategories && n >= 2) {
+  if (expandCategories && best.numeric && n >= 2) {
     const stepVal = (tickValues[n - 1]! - tickValues[0]!) / (n - 1);
     const stepInt = Math.round(stepVal);
     if (
