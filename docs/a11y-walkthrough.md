@@ -4,7 +4,7 @@
 >
 > 当前状态：**未人工走查**（2026-12-28，v1.0.0 时点）。需要真机（iOS Safari + VoiceOver、Android Chrome + TalkBack）与真人操作，模型不得代替人宣称「已验收」。
 > 自动化补充（2026-12-29）：`pnpm check:screenreader` 用 `@guidepup/virtual-screen-reader`（无硬件虚拟读屏器，MIT，仅开发依赖）遍历离线包无障碍树，已核对概览摘要、示例按钮可访问名称、模式页签 tab 角色、读屏接管状态区可读到播报；**虚拟读屏器 ≠ 人工 VoiceOver / TalkBack 走查**，本表仍全部待填。
-> 自动化审计补充（2026-12-31）：`pnpm check:a11y`（`scripts/check-a11y.ts`，axe-core 4.14.1，仅 devDependency）对构建产物按 WCAG 2.2 A/AA 规则做整页审计，默认 PWA 构建、`--all` 同时审计离线包；覆盖教程、空闲态、三张示例图（概览 / 探索 / 提问 / 核验四页签）、设置、最近记录、冲突核验、错误态，以及桌面 1280×900（浅色 + 深色）与 390×844 窄屏视口仿真。结果写入 [`docs/a11y-audit.md`](./a11y-audit.md)：当前 **0 critical / 0 serious / 0 moderate / 0 minor 违规，0 待人工复核**（历史修复记录与执行口径见该报告）。**自动化审计 ≠ VoiceOver / TalkBack 人工走查**，本表仍全部待填。
+> 自动化审计补充（2027-01-01）：`pnpm check:a11y`（`scripts/check-a11y.ts`，axe-core 4.14.1，仅 devDependency）对构建产物按 WCAG 2.2 A/AA 规则做整页审计，默认 PWA 构建、`--all` 同时审计离线包；覆盖教程、空闲态、三张示例图（概览 / 探索 / 提问 / 核验四页签）、设置、最近记录、冲突核验、错误态、多系列折线（系列切换条 / `]` 切换 / 方向键 / 空格钉住 / 多系列问答 / 核验定位联动）与语音输入按钮/状态（移除 `SpeechRecognition` 的不支持降级 + mock 聆听/自动提交），以及桌面 1280×900（浅色 + 深色）与 390×844 窄屏视口仿真。结果写入 [`docs/a11y-audit.md`](./a11y-audit.md)：当前 **0 critical / 0 serious / 0 moderate / 0 minor 违规，0 待人工复核**（历史修复记录与执行口径见该报告）。**自动化审计 ≠ VoiceOver / TalkBack 人工走查**，本表仍全部待填。
 
 ## 0. 自动化已覆盖的部分（每次 CI 跑）
 
@@ -21,6 +21,8 @@
 `pnpm check:a11y` / `pnpm check:a11y --all --no-write`（CI，无头 Chromium，axe-core WCAG 2.2 A/AA；报告见 [`docs/a11y-audit.md`](./a11y-audit.md)）：
 
 - 教程、空闲态、三张示例图各自的概览 / 探索（画布聚焦 + 方向键选中 + 空格钉住）/ 提问（预设 + 输入）/ 核验四页签、设置、最近记录（空列表与有记录）、读屏接管常驻状态区、冲突核验（冲突列表 / 证据芯片 / 在图上定位）与错误态整页扫描。
+- 多系列折线（最近记录注入两系列 IR）：概览多系列摘要、探索系列切换条与 `role=status` 当前系列、`]` 切到第 2 条线、方向键在当前系列内移动、空格钉住带系列信息、提问逐系列回答与点名第 2 条线、核验冲突列表与带系列名的定位按钮及点击定位联动；桌面浅色 / 深色与 390×844 窄屏均覆盖。
+- 语音输入按钮与状态：移除 `SpeechRecognition` 后确认按钮可发现、有可访问名称与隐私说明、点击给出降级提示且 `aria-pressed=false`；注入 mock 后确认聆听中 `aria-pressed=true`、状态区播报、识别结果自动填入并提问后回到空闲（无头宿主自带语音构造器，故用固定脚本保证可重复）。
 - 桌面 1280×900 浅色与深色配色、390×844 窄屏视口仿真（非真机）；按 WCAG 2.2 A/AA 标签规则跑 axe-core，发现并修复了窄屏滚动表格键盘不可聚焦（`scrollable-region-focusable`）、证据芯片 `aria-label` 无角色（`aria-prohibited-attr`）及深色徽章对比度不足（`color-contrast`）等问题。
 - 自动审计 0 critical / 0 serious 不等于人工走查通过；读屏软件在真实设备上的朗读与手势仍按下表人工验收。
 

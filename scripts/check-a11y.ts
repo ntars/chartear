@@ -2,9 +2,12 @@
  * 自动化无障碍审计（axe-core · WCAG 2.2 A/AA）。
  *
  * 用无头 Chromium 静态托管构建产物，按真实用户路径走查并扫描：教程、空闲态、三张示例图、
- * 概览 / 探索（画布与点选）/ 提问 / 核验四个页签、设置、最近记录（含空列表与有记录），
- * 并在 390×844 窄屏视口仿真下重复关键路径；默认审计 PWA 构建（`apps/web/dist`），
- * `--offline` 审计离线包（`apps/web/dist-offline`），`--all` 两者都审。
+ * 概览 / 探索（画布与点选）/ 提问 / 核验四个页签、设置、最近记录（含空列表与有记录）、
+ * 多系列折线（本机最近记录注入两系列 IR：系列切换条、`]` 切换、方向键、空格钉住、多系列问答、
+ * 核验冲突与「在图上定位」联动）、语音输入按钮与状态（移除 SpeechRecognition 验证不支持降级，
+ * 注入 mock 验证聆听中 aria-pressed / 状态区播报与识别结果自动提交），
+ * 并在 390×844 窄屏视口仿真下重复关键路径（多系列覆盖桌面浅色 / 深色与窄屏）；
+ * 默认审计 PWA 构建（`apps/web/dist`），`--offline` 审计离线包（`apps/web/dist-offline`），`--all` 两者都审。
  *
  * 输出 `docs/a11y-audit.md`（`--out` 可改路径，`--no-write` 不写文件）。
  * 退出码：存在 critical / serious 违规或页面未捕获异常时为 1，否则为 0。
@@ -427,6 +430,539 @@ async function openTab(page: Page, name: string): Promise<void> {
   await settle(page);
 }
 
+const MULTI_SERIES_TITLE = "多系列折线测试";
+
+/**
+ * 两系列折线 IR（第 2 条线 2021 年几何/标注冲突），注入本机最近记录以覆盖
+ * 多系列探索、多系列问答与核验「在图上定位」联动，不依赖多系列示例图识别。
+ */
+const MULTI_SERIES_IR = {
+  version: "0.1",
+  id: "a11y-multi",
+  source: { imageHash: "sha256:a11y-multi", width: 400, height: 400 },
+  chartType: "line",
+  typeConfidence: 0.9,
+  title: { text: MULTI_SERIES_TITLE, source: "ocr", confidence: 0.9 },
+  xAxis: {
+    kind: "time",
+    calibrated: true,
+    ticks: [
+      { value: 0, label: "2020", pixel: 0.2 },
+      { value: 1, label: "2021", pixel: 0.5 },
+      { value: 2, label: "2022", pixel: 0.8 },
+    ],
+  },
+  yAxis: {
+    kind: "linear",
+    calibrated: true,
+    ticks: [
+      { value: 0, label: "0", pixel: 0.9 },
+      { value: 100, label: "100", pixel: 0.1 },
+    ],
+  },
+  series: [
+    {
+      id: "s1",
+      kind: "line",
+      points: [
+        {
+          index: 0,
+          label: "2020",
+          value: 20,
+          pixel: { x: 0.2, y: 0.7 },
+          source: "fused",
+          confidence: 0.85,
+        },
+        {
+          index: 1,
+          label: "2021",
+          value: 40,
+          pixel: { x: 0.5, y: 0.5 },
+          source: "fused",
+          confidence: 0.85,
+        },
+        {
+          index: 2,
+          label: "2022",
+          value: 60,
+          pixel: { x: 0.8, y: 0.3 },
+          source: "fused",
+          confidence: 0.85,
+        },
+      ],
+    },
+    {
+      id: "s2",
+      name: "华南",
+      kind: "line",
+      points: [
+        {
+          index: 0,
+          label: "2020",
+          value: 30,
+          pixel: { x: 0.2, y: 0.8 },
+          source: "fused",
+          confidence: 0.85,
+        },
+        {
+          index: 1,
+          label: "2021",
+          value: 10,
+          pixel: { x: 0.5, y: 0.6 },
+          source: "fused",
+          confidence: 0.85,
+        },
+        {
+          index: 2,
+          label: "2022",
+          value: 50,
+          pixel: { x: 0.8, y: 0.4 },
+          source: "fused",
+          confidence: 0.85,
+        },
+      ],
+    },
+  ],
+  verification: {
+    status: "warn",
+    checks: [],
+    conflicts: [
+      {
+        target: { seriesId: "s2", pointIndex: 1 },
+        kind: "value_mismatch",
+        sources: [
+          { path: "geometry", value: 10 },
+          { path: "ocr_label", value: 18 },
+        ],
+        messageToUser: "2021：图上标注和按坐标轴量出来的数对不上。",
+        resolution: "采信几何测量值（刻度标定）；该点置信度已减半",
+      },
+    ],
+    overallConfidence: 0.8,
+  },
+};
+
+/** 固定移除 SpeechRecognition，保证「浏览器不支持语音输入」场景在不同主机上可重复。 */
+const VOICE_UNSUPPORTED_INIT = `
+  (() => {
+    try {
+      Object.defineProperty(window, "SpeechRecognition", { value: undefined, configurable: true });
+      Object.defineProperty(window, "webkitSpeechRecognition", { value: undefined, configurable: true });
+    } catch {}
+  })();
+`;
+
+/** 注入可手动触发结果的 SpeechRecognition mock：先扫描聆听中状态，再触发识别结果自动提交。 */
+const VOICE_MOCK_INIT = `
+  (() => {
+    const mock = { created: 0, starts: 0, lang: "", current: null };
+    window.__voiceMock = mock;
+    class MockSpeechRecognition {
+      constructor() {
+        mock.created += 1;
+        this.lang = "";
+        this.interimResults = true;
+        this.continuous = true;
+        this.onresult = null;
+        this.onerror = null;
+        this.onend = null;
+      }
+      start() {
+        mock.starts += 1;
+        mock.lang = this.lang;
+        mock.current = this;
+      }
+      stop() {}
+      abort() {}
+    }
+    mock.emit = (text) => {
+      const rec = mock.current;
+      if (!rec) return;
+      mock.current = null;
+      if (rec.onresult) {
+        rec.onresult({
+          results: [{ 0: { transcript: text }, isFinal: true }],
+          resultIndex: 0,
+        });
+      }
+      if (rec.onend) rec.onend();
+    };
+    Object.defineProperty(window, "SpeechRecognition", {
+      value: MockSpeechRecognition,
+      configurable: true,
+    });
+    Object.defineProperty(window, "webkitSpeechRecognition", {
+      value: MockSpeechRecognition,
+      configurable: true,
+    });
+  })();
+`;
+
+/** 把两系列折线 IR 写入本机最近记录并刷新页面，供后续多系列路径打开。 */
+async function injectMultiSeriesRecord(page: Page): Promise<void> {
+  await page.evaluate(async (ir) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 400;
+    canvas.height = 400;
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, 400, 400);
+      ctx.strokeStyle = "#1d4ed8";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(80, 280);
+      ctx.lineTo(200, 200);
+      ctx.lineTo(320, 120);
+      ctx.stroke();
+      ctx.strokeStyle = "#b91c1c";
+      ctx.beginPath();
+      ctx.moveTo(80, 320);
+      ctx.lineTo(200, 240);
+      ctx.lineTo(320, 160);
+      ctx.stroke();
+    }
+    const thumbnail = canvas.toDataURL("image/png");
+    const record = {
+      id: "r-a11y-multi",
+      createdAt: Date.now(),
+      title: "多系列折线测试",
+      chartType: "line",
+      thumbnail,
+      ir,
+    };
+    await new Promise<void>((resolve, reject) => {
+      const req = indexedDB.open("chartear", 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains("recent")) {
+          db.createObjectStore("recent", { keyPath: "id" });
+        }
+      };
+      req.onerror = () => reject(req.error);
+      req.onsuccess = () => {
+        const db = req.result;
+        const tx = db.transaction("recent", "readwrite");
+        tx.objectStore("recent").put(record);
+        tx.oncomplete = () => {
+          db.close();
+          resolve();
+        };
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+      };
+    });
+  }, MULTI_SERIES_IR);
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForSelector("#app-title", { timeout: 15_000 });
+  await dismissTutorial(page);
+  await injectAxe(page);
+}
+
+/** 多系列场景：概览摘要 → 探索（系列切换条 / ] / 方向键 / 空格钉住 / 状态区）→ 提问（多系列回答 + 语音按钮）→ 核验（冲突与定位联动）。 */
+async function walkMultiSeriesStates(session: AuditSession, labelSuffix: string): Promise<void> {
+  const { page } = session;
+  await injectMultiSeriesRecord(page);
+  const recentButton = page.locator("#recent-panel button", { hasText: MULTI_SERIES_TITLE });
+  await recentButton.waitFor({ state: "visible", timeout: 10_000 });
+  await recentButton.click();
+  await waitForOverview(page, "共 2 条折线");
+  await scan(
+    session,
+    `概览态（多系列：两条折线摘要${labelSuffix}）`,
+    MULTI_SERIES_TITLE,
+    "概览页签 / 最近（有记录）",
+  );
+
+  await openTab(page, "探索");
+  await page.waitForSelector("#explore-panel canvas.chart-canvas", { state: "visible" });
+  const seriesBar = page.locator("#explore-panel .series-bar");
+  await seriesBar.waitFor({ state: "visible", timeout: 10_000 });
+  const seriesStatus = page.locator("#explore-series-status");
+  if (
+    (await seriesStatus.getAttribute("role")) !== "status" ||
+    (await seriesStatus.getAttribute("aria-live")) !== "polite"
+  ) {
+    throw new Error("多系列状态区缺少 role=status / aria-live=polite");
+  }
+  const initialSeriesStatus = ((await seriesStatus.textContent()) ?? "").trim();
+  if (!initialSeriesStatus.includes("第 1 条线") || !initialSeriesStatus.includes("共 2 条线")) {
+    throw new Error(`多系列初始状态区异常：${initialSeriesStatus}`);
+  }
+  const prevAria = (await seriesBar.locator("button").nth(0).getAttribute("aria-label")) ?? "";
+  const nextAria = (await seriesBar.locator("button").nth(1).getAttribute("aria-label")) ?? "";
+  if (
+    !prevAria.includes("上一条线") ||
+    !nextAria.includes("下一条线") ||
+    !nextAria.includes("第 2 条线")
+  ) {
+    throw new Error(`多系列切换按钮可访问名称异常：${prevAria} / ${nextAria}`);
+  }
+  const canvas = page.locator("#explore-panel canvas.chart-canvas");
+  await canvas.focus();
+  await page.keyboard.press("]");
+  await page.waitForFunction(
+    () => {
+      const transcript = document.querySelector("#explore-panel .transcript")?.textContent ?? "";
+      const meta = document.querySelector("#explore-panel .meta-line")?.textContent ?? "";
+      return transcript.includes("第 2 条线") && meta.includes("第 2 条线");
+    },
+    undefined,
+    { timeout: 10_000 },
+  );
+  const switchedSeriesStatus = ((await seriesStatus.textContent()) ?? "").trim();
+  if (!switchedSeriesStatus.includes("第 2 条线")) {
+    throw new Error(`多系列切换后状态区异常：${switchedSeriesStatus}`);
+  }
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(
+    () => {
+      const transcript = document.querySelector("#explore-panel .transcript")?.textContent ?? "";
+      return transcript.includes("第 2 条线") && transcript.includes("2021 年");
+    },
+    undefined,
+    { timeout: 10_000 },
+  );
+  await page.keyboard.press(" ");
+  await page.waitForFunction(
+    () =>
+      (document.querySelector("#explore-panel .meta-line")?.textContent ?? "").includes("已钉住") &&
+      (document.querySelector("#explore-panel .meta-line")?.textContent ?? "").includes(
+        "第 2 条线",
+      ),
+    undefined,
+    { timeout: 5_000 },
+  );
+  await scan(
+    session,
+    `探索态（多系列：系列切换条 + ] 切到第 2 条线 + 方向键 + 空格钉住 + 状态区播报${labelSuffix}）`,
+    MULTI_SERIES_TITLE,
+    "探索页签",
+  );
+
+  await openTab(page, "提问");
+  await page.waitForSelector("#ask-panel", { state: "visible", timeout: 10_000 });
+  const voiceBtn = page.locator("#ask-panel .voice-btn");
+  await voiceBtn.waitFor({ state: "visible", timeout: 10_000 });
+  if ((await page.getByRole("button", { name: "语音提问", exact: true }).count()) < 1) {
+    throw new Error("提问面板语音按钮缺少可访问名称");
+  }
+  if ((await voiceBtn.getAttribute("aria-pressed")) !== "false") {
+    throw new Error("提问面板语音按钮初始 aria-pressed 不是 false");
+  }
+  const describedBy = (await voiceBtn.getAttribute("aria-describedby")) ?? "";
+  const privacyNote = ((await page.textContent("#ask-panel #voice-privacy-note")) ?? "").trim();
+  if (
+    !describedBy.split(/\s+/).includes("voice-privacy-note") ||
+    !privacyNote.includes("厂商识别服务") ||
+    !privacyNote.includes("不点语音按钮就不会使用麦克风")
+  ) {
+    throw new Error(`多系列提问面板语音隐私说明异常：${privacyNote}`);
+  }
+  if ((await page.locator("#ask-panel .voice-status").getAttribute("role")) !== "status") {
+    throw new Error("提问面板语音状态区缺少 role=status");
+  }
+  await page.locator("#ask-panel .presets .chip").first().click();
+  await page.waitForFunction(
+    () => {
+      const el = document.querySelector("#ask-panel p.answer");
+      return Boolean(el && (el.textContent ?? "").trim().length > 0);
+    },
+    undefined,
+    { timeout: 10_000 },
+  );
+  const multiAnswer = ((await page.locator("#ask-panel p.answer").textContent()) ?? "").trim();
+  if (!multiAnswer.includes("第 1 条线") || !multiAnswer.includes("第 2 条线")) {
+    throw new Error(`多系列回答缺少系列信息：${multiAnswer}`);
+  }
+  await page.locator("#ask-panel .text-input").fill("第 2 条线最高是哪年");
+  await page.locator("#ask-panel button[type=submit]").click();
+  await page.waitForFunction(
+    (prev) => {
+      const el = document.querySelector("#ask-panel p.answer");
+      const text = (el?.textContent ?? "").trim();
+      return text.length > 0 && text !== prev && text.includes("第 2 条线");
+    },
+    multiAnswer,
+    { timeout: 10_000 },
+  );
+  await scan(
+    session,
+    `提问态（多系列：逐系列回答 + 点名第 2 条线 + 语音按钮与隐私说明${labelSuffix}）`,
+    MULTI_SERIES_TITLE,
+    "提问页签",
+  );
+
+  await openTab(page, "核验");
+  await page.waitForSelector("#verify-panel .conflict-list", { timeout: 10_000 });
+  const locateBtn = page.locator("#verify-panel .locate-btn").first();
+  const locateAria = (await locateBtn.getAttribute("aria-label")) ?? "";
+  if (!locateAria.includes("第 2 条线")) {
+    throw new Error(`多系列冲突定位按钮未带系列名：${locateAria}`);
+  }
+  await page.locator("#verify-panel .src-chips[role='group']").first().waitFor({
+    state: "visible",
+    timeout: 10_000,
+  });
+  await scan(
+    session,
+    `核验态（多系列：冲突列表 + 证据芯片 + 定位按钮带系列名${labelSuffix}）`,
+    MULTI_SERIES_TITLE,
+    "核验页签 / 冲突列表",
+  );
+  await locateBtn.click();
+  await page.waitForFunction(
+    () => {
+      const active = document.querySelector('[role="tab"][aria-selected="true"]');
+      const meta = document.querySelector("#explore-panel .meta-line")?.textContent ?? "";
+      return active?.id === "mode-explore" && meta.includes("第 2 条线") && meta.includes("已钉住");
+    },
+    undefined,
+    { timeout: 10_000 },
+  );
+  await scan(
+    session,
+    `探索态（多系列：核验「在图上定位」钉住第 2 条线对应点${labelSuffix}）`,
+    MULTI_SERIES_TITLE,
+    "探索页签 / 核验联动",
+  );
+}
+
+async function openSampleAskPanel(session: AuditSession): Promise<void> {
+  const { page } = session;
+  await page.getByRole("button", { name: "示例柱状图", exact: true }).click();
+  await waitForOverview(page, "柱状图");
+  await openTab(page, "提问");
+  await page.waitForSelector("#ask-panel", { state: "visible", timeout: 10_000 });
+}
+
+async function assertVoiceBasics(session: AuditSession): Promise<void> {
+  const { page } = session;
+  const voiceBtn = page.locator("#ask-panel .voice-btn");
+  await voiceBtn.waitFor({ state: "visible", timeout: 10_000 });
+  if ((await page.getByRole("button", { name: "语音提问", exact: true }).count()) < 1) {
+    throw new Error("语音按钮缺少可访问名称");
+  }
+  if ((await voiceBtn.getAttribute("aria-pressed")) !== "false") {
+    throw new Error("语音按钮初始 aria-pressed 不是 false");
+  }
+  const describedBy = (await voiceBtn.getAttribute("aria-describedby")) ?? "";
+  const privacyNote = ((await page.textContent("#ask-panel #voice-privacy-note")) ?? "").trim();
+  if (
+    !describedBy.split(/\s+/).includes("voice-privacy-note") ||
+    !privacyNote.includes("厂商识别服务") ||
+    !privacyNote.includes("不点语音按钮就不会使用麦克风")
+  ) {
+    throw new Error(`语音隐私说明异常：${privacyNote}`);
+  }
+  const voiceStatus = page.locator("#ask-panel .voice-status");
+  if ((await voiceStatus.getAttribute("role")) !== "status") {
+    throw new Error("语音状态区缺少 role=status");
+  }
+  if (((await voiceStatus.textContent()) ?? "").trim().length === 0) {
+    throw new Error("语音状态区初始文本为空");
+  }
+}
+
+/** 语音输入（不支持 SpeechRecognition）：按钮可发现、有名称与隐私说明，点击给出降级提示且 aria-pressed 保持 false。 */
+async function auditVoiceUnsupported(session: AuditSession): Promise<void> {
+  const { page } = session;
+  await openSampleAskPanel(session);
+  await assertVoiceBasics(session);
+  const unsupportedNote = page.locator("#ask-panel p.note", {
+    hasText: "这个浏览器不支持语音输入",
+  });
+  if (!(await unsupportedNote.isVisible().catch(() => false))) {
+    throw new Error("语音不支持提示未显示");
+  }
+  await page.locator("#ask-panel .voice-btn").click();
+  await page.waitForFunction(
+    () => {
+      const status = document.querySelector("#ask-panel .voice-status");
+      const btn = document.querySelector("#ask-panel .voice-btn");
+      return (
+        (status?.textContent ?? "").includes("这个浏览器不支持语音输入") &&
+        btn?.getAttribute("aria-pressed") === "false"
+      );
+    },
+    undefined,
+    { timeout: 5000 },
+  );
+  await scan(
+    session,
+    "提问态（语音输入不支持：按钮可发现/有可访问名称与隐私说明 + 点击降级提示）",
+    "示例柱状图",
+    "提问页签 / 语音状态区",
+  );
+}
+
+/** 语音输入（mock SpeechRecognition）：聆听中 aria-pressed=true + 状态区播报；识别结果自动填入并提交。 */
+async function auditVoiceMock(session: AuditSession): Promise<void> {
+  const { page } = session;
+  await openSampleAskPanel(session);
+  await assertVoiceBasics(session);
+  await page.locator("#ask-panel .voice-btn").click();
+  await page.waitForFunction(
+    () => {
+      const btn = document.querySelector("#ask-panel .voice-btn");
+      const status = document.querySelector("#ask-panel .voice-status");
+      return (
+        btn?.getAttribute("aria-pressed") === "true" &&
+        (status?.textContent ?? "").includes("正在聆听")
+      );
+    },
+    undefined,
+    { timeout: 5000 },
+  );
+  if ((await page.getByRole("button", { name: "停止听写", exact: true }).count()) < 1) {
+    throw new Error("聆听中语音按钮未切换为可访问名称「停止听写」");
+  }
+  const mockState = await page.evaluate(() => {
+    const mock = (
+      window as unknown as {
+        __voiceMock: { created: number; starts: number; lang: string };
+      }
+    ).__voiceMock;
+    return { created: mock.created, starts: mock.starts, lang: mock.lang };
+  });
+  if (mockState.created !== 1 || mockState.starts !== 1 || mockState.lang !== "zh-CN") {
+    throw new Error(`语音 mock 配置异常：${JSON.stringify(mockState)}`);
+  }
+  await scan(
+    session,
+    "提问态（语音输入 mock：聆听中 aria-pressed=true + 状态区播报）",
+    "示例柱状图",
+    "提问页签 / 语音状态区",
+  );
+  await page.evaluate(() => {
+    (window as unknown as { __voiceMock: { emit: (text: string) => void } }).__voiceMock.emit(
+      "最高是哪年",
+    );
+  });
+  await page.waitForFunction(
+    () => {
+      const input = document.querySelector("#ask-panel .text-input") as HTMLInputElement | null;
+      const answer = document.querySelector("#ask-panel p.answer");
+      const status = document.querySelector("#ask-panel .voice-status");
+      const btn = document.querySelector("#ask-panel .voice-btn");
+      return (
+        input?.value === "最高是哪年" &&
+        Boolean(answer && (answer.textContent ?? "").trim().length > 0) &&
+        (status?.textContent ?? "").includes("已识别到你的问题") &&
+        btn?.getAttribute("aria-pressed") === "false"
+      );
+    },
+    undefined,
+    { timeout: 10_000 },
+  );
+  await scan(
+    session,
+    "提问态（语音输入 mock：识别结果自动填入并提问 + 状态区回空闲）",
+    "示例柱状图",
+    "提问页签 / 语音状态区",
+  );
+}
+
 async function walkChartStates(
   session: AuditSession,
   sample: { label: string; expected: string; full: boolean },
@@ -515,7 +1051,13 @@ async function auditTarget(
 
   const openPage = async (
     viewport: string,
-    options: { width: number; height: number; mobile?: boolean; colorScheme?: "light" | "dark" },
+    options: {
+      width: number;
+      height: number;
+      mobile?: boolean;
+      colorScheme?: "light" | "dark";
+      initScript?: string;
+    },
   ): Promise<AuditSession> => {
     const context = await browser.newContext({
       viewport: { width: options.width, height: options.height },
@@ -527,6 +1069,7 @@ async function auditTarget(
       reducedMotion: "reduce",
     });
     contexts.push(context);
+    if (options.initScript) await context.addInitScript(options.initScript);
     const page = await context.newPage();
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
@@ -626,8 +1169,9 @@ async function auditTarget(
       "核验页签 / 冲突列表",
     );
     await scanErrorState(desktop, "（浅色配色）");
+    await walkMultiSeriesStates(desktop, "（浅色配色）");
 
-    // 深色配色（prefers-color-scheme: dark）：教程 → 空闲 → 柱状图四页签 → 冲突核验
+    // 深色配色（prefers-color-scheme: dark）：教程 → 空闲 → 柱状图四页签 → 冲突核验 → 多系列
     const dark = await openPage("1280×900 深色", {
       width: 1280,
       height: 900,
@@ -654,8 +1198,9 @@ async function auditTarget(
     await dark.page.locator("#verify-panel .conflict-list").waitFor({ timeout: 10_000 });
     await scan(dark, "核验态（深色配色，存在冲突）", "上传冲突柱状图", "核验页签 / 冲突列表");
     await scanErrorState(dark, "（深色配色）");
+    await walkMultiSeriesStates(dark, "（深色配色）");
 
-    // 390×844 窄屏视口仿真：教程 → 空闲 → 三张示例图概览 → 柱状图四页签
+    // 390×844 窄屏视口仿真：教程 → 空闲 → 三张示例图概览 → 柱状图四页签 → 多系列
     const mobile = await openPage("390×844", { width: 390, height: 844, mobile: true });
     const mtutorial = mobile.page.locator("#tutorial");
     if (await mtutorial.isVisible().catch(() => false)) {
@@ -666,6 +1211,21 @@ async function auditTarget(
     await walkChartStates(mobile, { label: "示例柱状图", expected: "柱状图", full: true });
     await walkChartStates(mobile, { label: "示例折线图", expected: "折线图", full: false });
     await walkChartStates(mobile, { label: "示例饼图", expected: "饼图", full: false });
+    await walkMultiSeriesStates(mobile, "（390×844 窄屏）");
+
+    // 语音输入按钮/状态：固定移除 SpeechRecognition 覆盖不支持降级；注入 mock 覆盖聆听中与自动提交
+    const voiceUnsupported = await openPage("1280×900 语音不支持", {
+      width: 1280,
+      height: 900,
+      initScript: VOICE_UNSUPPORTED_INIT,
+    });
+    await auditVoiceUnsupported(voiceUnsupported);
+    const voiceMock = await openPage("1280×900 语音 mock", {
+      width: 1280,
+      height: 900,
+      initScript: VOICE_MOCK_INIT,
+    });
+    await auditVoiceMock(voiceMock);
 
     const allErrors = sessions.flatMap((session) => session.pageErrors);
     if (allErrors.length > 0) {
@@ -771,7 +1331,8 @@ function buildReport(
     "```",
     "",
     "- 脚本用本地静态服务器托管构建产物，无头 Chromium 打开真实页面并拦截所有外网请求（Tier 1 可选模型请求静默中止，不影响 Tier 0 路径）。",
-    "- 视口与配色：桌面 1280×900（浅色 + `prefers-color-scheme: dark` 深色）、窄屏 390×844（Chromium 移动视口仿真，`deviceScaleFactor=2`、`isMobile`、`hasTouch`；**非真机**）。",
+    "- 视口与配色：桌面 1280×900（浅色 + `prefers-color-scheme: dark` 深色）、窄屏 390×844（Chromium 移动视口仿真，`deviceScaleFactor=2`、`isMobile`、`hasTouch`；**非真机**）；语音场景另建 1280×900 上下文（固定移除 `SpeechRecognition` 验证不支持降级，注入 mock 验证聆听中与识别结果自动提交），避免无头宿主自带语音构造器造成环境差异。",
+    "- 多系列场景通过向本机最近记录写入两系列折线 IR（含第 2 条线一处数值冲突）后打开，不依赖多系列示例图识别，保证可重复。",
     "- 退出码：存在 `critical` / `serious` 违规或页面未捕获异常时为 1，否则为 0；`moderate` / `minor` 如实记录但不阻断门禁。",
     "- 依赖：`axe-core`（仅 devDependency，Mozilla Public License 2.0；见 `THIRD-PARTY.md`）。",
     "",
@@ -798,7 +1359,7 @@ function buildReport(
   }
   push(
     "",
-    "覆盖说明：教程（首次打开）、空闲态、三张示例图（柱状图 / 折线图 / 饼图）各自的概览 / 探索（画布聚焦、方向键选中、空格钉住）/ 提问（预设问答 + 输入框提问）/ 核验四个页签；设置面板与最近记录（空列表与 3 条记录）随整页扫描覆盖；桌面视口另扫描读屏接管模式下常驻 `role=status` 状态区有播报、上传改标签冲突图的核验冲突态（冲突列表 + 三路证据芯片 + 在图上定位）与错误态（`role=alert` + 重试 / 换一张 / 听示例）；深色配色重复教程、空闲、柱状图四页签、冲突核验与错误态；390×844 窄屏视口扫描教程、空闲、三张示例图概览与柱状图四页签。",
+    "覆盖说明：教程（首次打开）、空闲态、三张示例图（柱状图 / 折线图 / 饼图）各自的概览 / 探索（画布聚焦、方向键选中、空格钉住）/ 提问（预设问答 + 输入框提问）/ 核验四个页签；设置面板与最近记录（空列表与 3 条记录）随整页扫描覆盖；桌面视口另扫描读屏接管模式下常驻 `role=status` 状态区有播报、上传改标签冲突图的核验冲突态（冲突列表 + 三路证据芯片 + 在图上定位）与错误态（`role=alert` + 重试 / 换一张 / 听示例）；深色配色重复教程、空闲、柱状图四页签、冲突核验与错误态；390×844 窄屏视口扫描教程、空闲、三张示例图概览与柱状图四页签。多系列折线场景在桌面浅色、桌面深色与 390×844 窄屏各走一遍：概览两条折线摘要 → 探索（系列切换条与可访问名称、`role=status` 当前系列、`]` 切到第 2 条线、方向键在当前系列内移动、空格钉住带系列信息）→ 提问（逐系列回答 + 点名第 2 条线 + 语音按钮存在/可访问名称/`aria-pressed`/隐私说明/状态区）→ 核验（冲突列表 + 证据芯片 + 定位按钮带系列名）→ 点击「在图上定位」切回探索并钉住第 2 条线对应点。语音输入场景（桌面 1280×900）分别扫描：移除 `SpeechRecognition` 后按钮可发现/有名称与隐私说明/点击给出降级提示且 `aria-pressed=false`；注入 mock 后聆听中 `aria-pressed=true` 与状态区播报、识别结果自动填入并提问后回到空闲。",
     "",
     "## 4. 统计",
     "",
@@ -911,7 +1472,7 @@ function buildReport(
     "",
     `- 自动化结果：${totals.scans} 次扫描，${totals.violationNodes} 条违规（critical ${totals.byImpact.critical} / serious ${totals.byImpact.serious} / moderate ${totals.byImpact.moderate} / minor ${totals.byImpact.minor}），门禁${gatePassed ? "通过" : "未通过"}。`,
     "- 仍需人工完成：VoiceOver（iOS Safari）/ TalkBack（Android Chrome）真机走查，以及 `docs/a11y-walkthrough.md` 第 2–4 节的 13 条屏幕路径与手势/键盘等价检查；人工走查完成前，任何文档都不得宣称「读屏验收通过」。",
-    "- 自动化审计只覆盖构建产物在无头 Chromium 中的 DOM/ARIA/样式语义；不验证系统语音（TTS）实际发声、Web Speech 听写权限流程与真实读屏软件的朗读体验。",
+    "- 自动化审计只覆盖构建产物在无头 Chromium 中的 DOM/ARIA/样式语义；不验证系统语音（TTS）实际发声、Web Speech 听写权限流程与真实读屏软件的朗读体验；语音输入按钮/状态区通过移除构造器与 mock 识别器覆盖，不代表真实麦克风与厂商识别服务。",
     "- 窄屏 390×844 为 Chromium 视口仿真，非真机；真机触摸手势与安全区仍需人工走查。",
     "",
   );
