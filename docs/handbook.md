@@ -1,6 +1,6 @@
 # 听图 · ChartEar 开发手册
 
-> **版本 v0.38** · 2027-01-02 · 项目代号 `chartear` · 手册负责人：开发队长
+> **版本 v0.39** · 2027-01-02 · 项目代号 `chartear` · 手册负责人：开发队长
 > 参赛：Hackbridge × neXus AI Hackathon 2027 · 赛道 04 语音与多模态
 > 一句话：**把一张图表变成可听、可摸、可问、可核验的结构化对象——纯浏览器运行，无服务器、无安装、无硬件门槛。**
 > 仓库：<https://github.com/ntars/chartear> · 手册同仓：`docs/handbook.md`
@@ -112,6 +112,8 @@
 | v0.36 | 2027-01-01 | 第二十轮：折线双轴右轴标定（`fuseLineChart` 复用 `rightAxisTicks` + `calibrateY` 写 `yAxisRight`、点位按标签归属右轴并标 `right_axis`，标定失败才明示 `dual-axis`）、柱状图纵轴刻度栏上方候选放宽（`topMost - max(120, 0.35H)`）、标定可疑时左刻度栏区域 OCR 复核（仅 ≥3 刻度触发，避免 2 刻度回退）、未标定刻度模型重建与 `rebuildTickModel` 支持 3/4/6/8 整数步长；+5 条单测（当前 32 文件 248 条，含 main 新增的播报/问答 13 条）；ChartArena 72 张复跑 micro 52.1% / macro 45.5%、pass/warn/fail/无 21/42/9/0、柱 53.3% / 折线 51.6% / 饼 52.4%、扫描印刷 70.7% / 随拍印刷 39.2% / 随拍手绘 21.1%，逐例零回退（手绘未标定与多系列低清/网格残留未解）；同环境 main 基线 3190521 对照：合成 5 例持平、降质 14→13 例（误报率 13.3%→11.7%）、透视 0 例；更新 §1.2、§13.1、§14.1、§14.2、§17、§20、附录 D | 开发队长 |
 | v0.37 | 2027-01-01 | 规则问答与播报增强（多系列 + 不确定数据）：`packages/narrate/src/index.ts` 重写多系列回答与不确定性表达，`apps/web/src/qa/index.ts` 与 `AskPanel.tsx` 最小适配；新增 `packages/narrate/test/uncertain-multi.test.ts` 13 条单测（32 文件 248 条）；多系列未点名逐系列概括、点名只答该系列、缺值/未标定不编数字、饼图 `label_missing` 标不确定、`vlm_only`/低置信提示只作参考、不确定清单带具体原因；更新 §10.5、附录 D | 开发队长 |
 | v0.38 | 2027-01-02 | 第二十一轮：饼图微小伪分界合并（`packages/extract-geo` 新增 `collapseTinyPieSlices`，把夹在两个 ≥2% 扇区之间的 <2%（7.2°）伪分界并入更大邻扇区，保留首尾与真实小扇区，总覆盖角度不变，`analyzePixels` 饼图分支应用）与折线中文类目重采样兜底（`packages/ir` 的 `resampleLineByCategoryTicks` 在无数字类目行时允许紧贴绘图区下方的等距中文类目行，数字类目仍优先）；新增 6 条单测（34 文件 273 条）；ChartArena 72 张复跑 micro 52.1%→52.9% / macro 45.5%→46.7%（饼图 52.4%→57.2%、随拍印刷 39.2%→41.9%，`109c1c06` 4→6/10、`10f94e3f` 4→5/11、`25b92d9e` 4→5/10、`2600b276` 3→5/8、`28131f99` 2→4/10，其余 65 例逐例零回退）；合成 300 / 降质 60 / 透视 30 同环境对照 main 一致（5 / 13 / 0 例未通过，误报率 0.4% / 11.7% / 0%）；更新 §1.2、§13.1、§14、§17、§20、附录 D | 开发队长 |
+| v0.39 | 2027-01-02 | 机构离线包与探索画布多系列：新增 `pnpm package:institution` / `pnpm check:institution`（`scripts/package-institution.ts`、`check-institution.ts`、`lib/institution.ts` + `zip.ts`，8 条单测）产出 `apps/web/dist-institution/`（13 文件 10.44 MB，含 `manifest.json`、`SHA256SUMS`、机构版中文 `README.txt`）与 zip，校验文件/大小/SHA-256/zip 与无头 Chromium 冒烟，支持 `SOURCE_DATE_EPOCH` 可复现，CI 已纳入打包+校验，`docs/offline-deploy.md` 完成；探索画布多系列覆盖：`createExplorer` 当前系列状态与 `[`/`]`、Shift+←→、按钮循环切换（保持类目位置、切换播报「第 2 条线（华南），2021 年，10」），叠加层/冲突圈按当前系列绘制，核验面板「在图上定位」按 `seriesId` 定位对应系列点，AskPanel 钉住提示带系列，`point()` 多系列自然措辞且单系列不回归；+11 条单测与多系列无头 E2E（34 文件 273 条）；更新 §1.2、§9.4、§10.3、§10.4、§14.3、§17、附录 D | 开发队长 |
+| v0.39 | 2027-01-02 | 机构离线包与探索画布多系列：新增 `pnpm package:institution` / `pnpm check:institution`（`scripts/package-institution.ts`、`check-institution.ts`、`lib/institution.ts` + `zip.ts`，8 条单测）产出 `apps/web/dist-institution/`（13 文件 10.44 MB，含 `manifest.json`、`SHA256SUMS`、机构版中文 `README.txt`）与 zip，校验文件/大小/SHA-256/zip 与无头 Chromium 冒烟，支持 `SOURCE_DATE_EPOCH` 可复现，CI 已纳入打包+校验，`docs/offline-deploy.md` 完成；探索画布多系列覆盖：`createExplorer` 当前系列状态与 `[`/`]`、Shift+←→、按钮循环切换（保持类目位置、切换播报「第 2 条线（华南），2021 年，10」），叠加层/冲突圈按当前系列绘制，核验面板「在图上定位」按 `seriesId` 定位对应系列点，AskPanel 钉住提示带系列，`point()` 多系列自然措辞且单系列不回归；+11 条单测与多系列无头 E2E（34 文件 273 条）；更新 §1.2、§9.4、§10.3、§10.4、§14.3、§17、附录 D | 开发队长 |
 | v0.34 | 2027-01-01 | 无障碍自动化审计：新增 `scripts/check-a11y.ts` 与 `pnpm check:a11y`（axe-core 4.14.1，仅 devDependency，MPL-2.0）+ 无头 Chromium 对 PWA 与离线包在 1280×900（浅色+深色）与 390×844 视口按 WCAG 2.2 A/AA 扫描 66 次（教程、空闲、三张示例图四页签、设置、最近记录、读屏接管、冲突核验、错误态），修复首次基线 5 项 serious/incomplete（窄屏滚动区键盘不可达、证据芯片 aria-label 无效、深色徽章 2 处对比度、窄屏表头背景）后 0 违规 / 0 待复核，产出 `docs/a11y-audit.md`，入 CI（`check:a11y --all --no-write`）；自动化审计 ≠ VoiceOver/TalkBack 人工走查；更新 §1.2、§6.3、§17、§20、附录 C/D | 开发队长 |
 | v0.35 | 2027-01-01 | Tier 1 VLM 多样本定量对照：`scripts/probe-vlm.ts` 升级为 13 样本（示例 3 + 合成干净 3 + 注入故障 5 + 缺值 1 + 降质 1），新增 `scripts/lib/vlm-suite.ts` / `vlm-report.ts` 与 `scripts/vlm-suite.test.ts`，修复截断 JSON 解析；有头 Chrome 159 + `apple/metal-3` 实跑：Tier 0 图型 13/13、数值命中 63/70（按序 59/70、全对 10/13）vs Tier 1 原始 4/70（按序 2/70、图型 0/13，解析 2/13、为 10、超时回退 1），补缺净增益 +0（仅 1 例补标题/轴名），耗时中位 772 ms vs 7785 ms；`docs/bench-tier1.md` 重写；结论 Tier 1 仍只作补缺参考、不接入自检；更新 §1.2、§13.3、§17、§20.4、附录 D | 开发队长 |
 | v0.16 | 2026-12-29 | 几何层第三轮：横向条形图（`pickHorizontalBars` 共享基线聚类、厚度一致、逐行分离、尺度门槛；`fuseHorizontalBarChart` 按 x 轴刻度标定、双向负值条、条端/条内标签融合、类目标签取条左侧，`calibrateY` 重构为通用 `calibrateAxis` 并加 `calibrateX`）；ChartArena 72 张复跑 IR 93.1%→94.4%、图型分类 83.3%→87.5%、核验 pass 12 / warn 35 / fail 20 / 无 5→13 / 34 / 21 / 4、宽松数值召回 micro 13.3%→14.3% / macro 16.3%→18.4%，合成 300/降质 60/透视 30 不回归；新增 4 条单测（24 文件 151 条）；更新 §1.2、§13.1、§17、§20、附录 D | 开发队长 |
@@ -558,6 +560,7 @@
 
 1. `https://<org>.github.io/chartear/`（GitHub Pages：`.github/workflows/deploy-pages.yml`，push main 即发布）与 EdgeOne Pages（仓库根 `edgeone.json`，根路径 `VITE_BASE=/`，控制台导入 Git 仓库后 push main 自动发布）。
 2. 离线分发资产：`pnpm package:offline` 产出 `apps/web/dist-offline/`（`chartear.html` + `ocr/` + `samples/` + `README.txt`，11 个文件 10.36 MB）与 `apps/web/dist-offline.zip`（10.37 MB）；单文件 `chartear.html`（275.48 kB）也可直接分发，但不含 OCR 资源。GitHub Release `v1.0.0` 已发布（2026-12-30：`chartear-1.0.0.html` 275.48 kB、`chartear-offline-1.0.0.zip` 10.37 MB、`chartear-kernel-1.0.0.zip` 8 个 tarball），标签 `v1.0.0` 指向当前 `main`；Release 自动打包脚本尚未实现。
+   - 机构分发：`pnpm package:institution` 产出 `apps/web/dist-institution/`（13 个文件 10.44 MB，含 `manifest.json` 版本/构建时间/文件清单+SHA-256、`SHA256SUMS`、机构版中文 `README.txt`）与 `apps/web/dist-institution.zip`；`pnpm check:institution` 自动校验 manifest/大小/SHA-256/zip 并在无头 Chromium 冒烟（约 2.2 s，CI 已纳入打包+校验），部署与校验说明见 `docs/offline-deploy.md`；支持 `SOURCE_DATE_EPOCH` 固定构建时间使 zip 可复现。
 3. 二维码：打印在物料/PPT/海报上，扫码即用。
 4. npm：`@chartear/ir` 等 8 个内核包——`pnpm pack:kernel` 已产出 `dist-npm/chartear-*-1.0.0.tgz` 并经空项目 `examples/npm-consumer` 独立安装验证（`docs/npm-kernel.md`）；公共 npm registry 发布待 npm 账号凭据（`npm publish dist-npm/*.tgz`）。第三方嵌入提供两种形态：一行整页 `<iframe>`（`examples/blank-embed.html`）与 `<chart-reader>` Web Component（`examples/chart-reader.js`、`examples/chart-reader.html`，Shadow DOM iframe + `src`/`height`/`title` 属性 + `chartear-result`/`chartear-error`/`chartear-ready` 事件），`pnpm check:embed` 自动验证两者。
 5. Hugging Face / ModelScope 模型卡：说明模型来源与离线下载方式。
@@ -615,6 +618,7 @@
 | 滑到绘图区边缘 | 双短脉冲 + 播报「到边了」 | 帮助建立空间感 |
 | 双指左右滑 | 切模式并播报模式名 | 循环切换 |
 
+- **多系列探索（2027-01-02，v0.39）**：`createExplorer` 维护当前系列；方向键在当前系列内移动，`[` / `]`、Shift+←/→ 或「上一条线 / 下一条线」按钮循环切换系列（保持类目位置，目标系列点数不足回落首点），切换播报「第 2 条线（华南），2021 年，10」；当前指向 / 钉住 / 核验冲突圈按当前系列绘制，切换后状态行与图例同步；核验面板「在图上定位」按 `target.seriesId` 定位到对应系列点，AskPanel 钉住提示带系列信息；多系列点播报改为「第 2 条线，2021 年，50」自然措辞，单系列键位与文案不回归；手势/指针命中仍只针对当前系列（需显式切换，不自动识别手指压在哪条线）。
 ### 10.5 提问模式（Tier 0 规则问答）
 
 - 交互：预设问句按钮（「最高/最低是多少」「涨最多的是哪年」「总和」「对比两点」「哪些不确定」）+ 系统听写/文本输入；Tier 1 可接自由问句。
@@ -1125,6 +1129,8 @@ pnpm format:check      # prettier 检查
 pnpm build             # 产出 apps/web/dist（PWA）
 pnpm build:single      # 产出 apps/web/dist-single/chartear.html（单文件，249.15 kB）
 pnpm package:offline   # build:single + 打包 apps/web/dist-offline/ 与 dist-offline.zip（11 文件 10.34 MB）
+pnpm package:institution # 机构离线包：dist-offline + manifest.json / SHA256SUMS / README.txt → apps/web/dist-institution/ 与 zip（说明见 docs/offline-deploy.md）
+pnpm check:institution   # 校验 manifest/大小/SHA-256/zip 一致 + 无头 Chromium 冒烟（CI 已纳入）
 pnpm e2e               # 无头 Chromium 验证 PWA 构建（三张示例图、规则问答、核验、无障碍与 390×844 窄屏仿真；拦截外网）
 pnpm e2e:offline       # 无头 Chromium 验证离线包（dist-offline/chartear.html）
 pnpm bench:real        # 无头 Chromium 跑 300 例合成集，写 docs/bench.md 与 cases.json
@@ -1143,7 +1149,7 @@ pnpm video             # 前置 pnpm package:offline；截帧 + say 合成旁白
 
 补充（2026-12-29）：`pnpm pack:kernel`、`examples/npm-consumer` 独立安装、`pnpm check:embed`、`pnpm perf`、`pnpm assets`、`pnpm video` 均已实测可用；`pnpm perf` / `pnpm assets` / `pnpm video` 依赖本机 Chromium（`lib/chromium.ts` 定位）与可用的 ffmpeg，`pnpm video` 另需 macOS `say`；`dist-npm/` 与 `examples/npm-consumer/node_modules/` 已 gitignore。这几条未纳入 CI（需本地工具链与媒体文件），CI 仍覆盖格式/lint/类型/单测/构建/离线包/E2E/基准冒烟与快照复算。
 
-`pnpm bench` / `pnpm bench:real` / `pnpm bench:degraded` / `pnpm bench:perspective` / `pnpm bench:chartarena`（本地可选，外部数据不进 CI）/ `pnpm check:screenreader`（虚拟读屏器冒烟，CI 已纳入）/ `pnpm check:a11y`（axe-core WCAG 2.2 A/AA 自动化审计，`--all` 含离线包，CI 已纳入）/ `pnpm bench:compare` / `pnpm bench:all` / `pnpm package:offline` / `pnpm e2e` / `pnpm e2e:offline` 均已可用：`bench` 读快照只算指标，`bench:real` 与 `bench:degraded` 现场跑浏览器真实管线（需本机 Chromium/Chrome，或用 `CHROME_PATH` 指定），E2E 目前覆盖 PWA 与离线包两种形态（无头 Chromium，桌面单机；三设备矩阵尚未建立）。`pnpm e2e`、`pnpm e2e:offline`、`bench:real --limit 3`、`bench:degraded --limit 3`、`bench:perspective --limit 3` 与三份快照复算（`synthetic-300` / `degraded-60` / `perspective-30`）均已纳入 `.github/workflows/ci.yml`。
+`pnpm bench` / `pnpm bench:real` / `pnpm bench:degraded` / `pnpm bench:perspective` / `pnpm bench:chartarena`（本地可选，外部数据不进 CI）/ `pnpm check:screenreader`（虚拟读屏器冒烟，CI 已纳入）/ `pnpm check:a11y`（axe-core WCAG 2.2 A/AA 自动化审计，`--all` 含离线包，CI 已纳入）/ `pnpm bench:compare` / `pnpm bench:all` / `pnpm package:offline` / `pnpm package:institution` / `pnpm check:institution` / `pnpm e2e` / `pnpm e2e:offline` 均已可用：`bench` 读快照只算指标，`bench:real` 与 `bench:degraded` 现场跑浏览器真实管线（需本机 Chromium/Chrome，或用 `CHROME_PATH` 指定），E2E 目前覆盖 PWA 与离线包两种形态（无头 Chromium，桌面单机；三设备矩阵尚未建立）。`pnpm e2e`、`pnpm e2e:offline`、`bench:real --limit 3`、`bench:degraded --limit 3`、`bench:perspective --limit 3` 与三份快照复算（`synthetic-300` / `degraded-60` / `perspective-30`）均已纳入 `.github/workflows/ci.yml`。
 
 - 分支：**只维护 `main` 单一主干**；不建 `feat/*`、`fix/*`、`develop` 等工作分支，所有改动直接提交到 `main`。
 - 提交：Conventional Commits（`feat(verify): ...`）。ADR 放 `docs/adr/NNNN-*.md`（重要决策必写）。

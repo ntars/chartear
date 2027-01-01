@@ -43,8 +43,10 @@
 | 对照实验（`pnpm bench:compare`，`docs/bench-compare.md`） | 有核验层 0 例未通过 vs 无核验层 64 例（合成 61 + 降质 3）；注入故障召回/可解释率 100% vs 0%；干净图 240 张误报 0.0%、故障图 60 张 warn 10 / fail 50 |
 | 外部真实照片子集（`pnpm bench:chartarena`，ChartArena 中文 72 张，2026-12-31） | 管线成功产出 IR 100.0%、图型分类 100.0%、宽松数值召回 micro 52.1% / macro 45.5%、核验 pass 21 / warn 42 / fail 9 / 无 0（pass 口径已收紧：饼图须全扇区图注核对、缺图注报 `label_missing`；带金标数值的 pass 例 7/21 预测值全部命中）；中位 1682 ms / P90 5100 ms；柱 24 例 53.3%（9/12/3）、折线 24 例 51.6%（11/7/6）、饼 24 例 52.4%（1/23/0，0 fail；召回 42.2%→52.4%）；扫描印刷 70.7%、随拍印刷 39.2%、随拍手绘 21.1%；几何/融合第十九轮（饼图彩色窄段/笔触/描边合并与灰阶 RANSAC 椭圆/极坐标脊线、饼外标注角度配对与低置信「数字%」兜底）后复跑，`077942e4` 5→8/8、`1948a4ed` 8→9/9、`109c1c06` 0→4/10、`11ad3a9f` 2→7/10、`0527eb57` warn→pass；第二十轮（v0.36，折线双轴右轴标定、柱纵轴刻度栏上方候选放宽、标定可疑时左刻度栏区域 OCR 复核、`rebuildTickModel` 支持 3/4/6/8 步长）后复跑指标持平：micro 52.1% / macro 45.5%、pass 21 / warn 42 / fail 9 / 无 0、柱 53.3% / 折线 51.6% / 饼 52.4%、扫描印刷 70.7% / 随拍印刷 39.2% / 随拍手绘 21.1%，逐例零回退（`1d4955bc` 刻度由 18/30/42 重建为 12..42 步长 6，其余 71 例不变）；第二十一轮（v0.38，2027-01-02，饼图微小伪分界合并 `collapseTinyPieSlices` <2% 并入更大邻扇区 + 折线中文类目行重采样兜底）后复跑：**micro 52.1%→52.9% / macro 45.5%→46.7%**，核验 pass 21 / warn 42 / fail 9 / 无 0 不变；**饼 52.4%→57.2%、随拍印刷 39.2%→41.9%**（柱 53.3%、折线 51.6%、扫描印刷 70.7%、随拍手绘 21.1% 不变）；逐例零回退：`109c1c06` 4→6/10、`10f94e3f` 4→5/11、`25b92d9e` 4→5/10、`2600b276` 3→5/8、`28131f99` 2→4/10，其余 65 例逐例不变；残留：手绘柱/折线纵轴刻度手写/低清 OCR 读不出仍保持未标定、`160a072d` 右轴刻度读残仍只按左轴、`1d4955bc`/`13d7a61f` 多系列未拆、`17c79247` 横轴日期缺失；外部数据集只报聚合指标、图片/标注不入库、不进 CI；外部真实照片口径，不与合成/降质/透视集混报 |
 | 虚拟读屏器冒烟（`pnpm check:screenreader`，2026-12-29） | `@guidepup/virtual-screen-reader` 0.36.0（MIT，仅 devDependency，自包含浏览器包注入离线包页面）从 `document.body` 逐节点遍历：概览态朗读 136 个短语并读到 `end of document`；概览摘要、三张示例按钮可访问名称、模式页签 tab 角色被读到；未命名按钮 0；读屏接管状态区播报文本可被读到；页面异常 0；**虚拟读屏器 ≠ 人工 VoiceOver / TalkBack 走查**（人工清单仍待填） |
+| 机构离线包与分发校验（2027-01-02，`3626d0a`） | `pnpm package:institution` 产出 `apps/web/dist-institution/`（13 文件 10.44 MB，含 `chartear.html`、`ocr/`、`samples/`、机构版 `README.txt`、`manifest.json` 版本/构建时间/文件清单+SHA-256、`SHA256SUMS`）与 zip；`pnpm check:institution` 校验 manifest/大小/SHA-256/zip 一致并无头 Chromium 冒烟（概览出现、页面异常 0、非预期外网请求 0），支持 `SOURCE_DATE_EPOCH` 可复现，CI 已纳入打包+校验；`docs/offline-deploy.md` 含部署与校验说明；测试 33 文件 256 条 |
+| 探索画布多系列覆盖（2027-01-02，`ae8ad16`） | `createExplorer` 当前系列状态，`[`/`]`、Shift+←→ 或按钮循环切换（保持类目位置，切换播报「第 2 条线（华南），2021 年，10」）；叠加层/冲突圈按当前系列绘制；核验「在图上定位」按 `seriesId` 定位对应系列点；AskPanel 钉住提示带系列；`point()` 多系列自然措辞、单系列不回归；新增 11 条单测 + 多系列无头 E2E（测试现为 34 文件 273 条）；残留：手势命中不自动识别系列、axe 多系列未单扫 |
 | 规则问答与播报增强（2027-01-01，`3190521`） | 多系列：未点名系列时逐系列概括（极值/求和/趋势/差值/排名/占比/点数），点名系列只答该系列且引用带系列名，预设问句同步适配；缺值/未标定不编数字改说相对位置并提醒只能相对比较；饼图 `label_missing` 按角度估标不确定并指出缺标注块；`vlm_only`/低置信点提示只作参考；「哪些不确定/为什么」逐条读 VerifyReport 带目标点与具体原因；新增 `packages/narrate/test/uncertain-multi.test.ts` 13 条单测 |
-| 单元测试 | 32 个文件 254 条通过（第二十一轮新增 6 条：饼图微小伪分界合并 3、折线中文类目行重采样兜底 3；第二十轮新增 5 条：折线双轴右轴标定 2、3/4/6/8 步长刻度重建 2、柱纵轴刻度栏上方候选 1；新增 Tier 1 解析 11 条、透视压力集 1 条、透视校正 3 条、ChartArena 抽数/匹配 5 条、几何层误判回归 13 条（第一/二轮各 3 条、第四/五/六/七轮各 2/2/2/1 条）、横向条形图 4 条、探索画布冲突高亮 4 条、核验证据芯片 4 条、冲突定位联动 1 条、等比（对数）刻度重建 3 条、堆叠柱分段求和 4 条、双轴右轴解析 2 条、核验 pass 口径收紧 4 条、标定聚类/可信度/放宽回退 3 条、几何/融合第十四轮 7 条（多系列合并域放宽与图框排除 2 条、按类目重采样 5 条）、几何/融合第十五轮 8 条（多系列主色拆分 2 条、多系列融合 2 条、多系列核验 2 条、多系列播报 2 条）、几何/融合第十六轮 10 条（堆叠柱分段 1 条、分组柱拆列与浅黄柱 2 条、标定去重与外推 2 条、时间轴降序 2 条、数字碎片合并 3 条）、几何/融合第十七轮 1 条（图例色点 + 彩色水平直线）、几何/融合第十八轮 4 条（黑白/同色线型多系列拆分与点数对齐）、几何/融合第十九轮 5 条（手绘彩色饼描边+笔触 1、灰阶白缝饼图 1、饼外环绕标注角度配对 1、单数字碎片与两位裸数字 1、低置信明确百分比候选 1）；其中核验包含双轴/堆叠/标注缺失/多系列 12 条） |
+| 单元测试 | 34 个文件 273 条通过（探索多系列 11 条、机构离线包 8 条、问答/播报多系列与不确定数据 13 条、第二十一轮新增 6 条：饼图微小伪分界合并 3、折线中文类目行重采样兜底 3；第二十轮新增 5 条：折线双轴右轴标定 2、3/4/6/8 步长刻度重建 2、柱纵轴刻度栏上方候选 1；新增 Tier 1 解析 11 条、透视压力集 1 条、透视校正 3 条、ChartArena 抽数/匹配 5 条、几何层误判回归 13 条（第一/二轮各 3 条、第四/五/六/七轮各 2/2/2/1 条）、横向条形图 4 条、探索画布冲突高亮 4 条、核验证据芯片 4 条、冲突定位联动 1 条、等比（对数）刻度重建 3 条、堆叠柱分段求和 4 条、双轴右轴解析 2 条、核验 pass 口径收紧 4 条、标定聚类/可信度/放宽回退 3 条、几何/融合第十四轮 7 条（多系列合并域放宽与图框排除 2 条、按类目重采样 5 条）、几何/融合第十五轮 8 条（多系列主色拆分 2 条、多系列融合 2 条、多系列核验 2 条、多系列播报 2 条）、几何/融合第十六轮 10 条（堆叠柱分段 1 条、分组柱拆列与浅黄柱 2 条、标定去重与外推 2 条、时间轴降序 2 条、数字碎片合并 3 条）、几何/融合第十七轮 1 条（图例色点 + 彩色水平直线）、几何/融合第十八轮 4 条（黑白/同色线型多系列拆分与点数对齐）、几何/融合第十九轮 5 条（手绘彩色饼描边+笔触 1、灰阶白缝饼图 1、饼外环绕标注角度配对 1、单数字碎片与两位裸数字 1、低置信明确百分比候选 1）；其中核验包含双轴/堆叠/标注缺失/多系列 12 条） |
 | 浏览器 E2E | `pnpm e2e`（PWA）与 `pnpm e2e:offline`（离线包）通过：三张示例图、规则问答、核验；交互控件均有可访问名称；模式页签方向键且焦点跟随；探索画布方向键与空格钉住；读屏接管常驻状态区非空；390×844 窄屏仿真无横向溢出且主按钮 ≥44px；非预期外网请求 0、页面异常 0 |
 | 构建产物 | PWA 首屏 JS 241.67 kB（gzip 82.97 kB）；单文件 `chartear.html` 249.15 kB（gzip 85.33 kB）；完整离线包 11 个文件 10.34 MB（zip 10.34 MB） |
 | CI（`.github/workflows/ci.yml`） | 格式、lint、类型、单测、构建、单文件、离线包、两条 E2E、`check:a11y --all --no-write`（axe-core 审计）、`bench:real`/`bench:degraded`/`bench:perspective` 各 3 例冒烟、三份快照离线复算（含 perspective-30） |
@@ -161,10 +163,12 @@
 ```bash
 corepack enable && pnpm install
 pnpm fetch:ocr        # 下载 eng + chi_sim 4.0.0_fast 到 apps/web/public/ocr（约 9.7 MB）
-pnpm test             # 30 个文件 209 条测试通过
+pnpm test             # 34 个文件 273 条测试通过
 pnpm build            # PWA 构建（apps/web/dist）
 pnpm e2e              # 无头 Chromium：三张示例图、规则问答、核验、无障碍与窄屏仿真、拦截外网
 pnpm package:offline  # 产出 apps/web/dist-offline/ 与 dist-offline.zip（11 文件 10.34 MB）
+pnpm package:institution # 机构离线包：dist-institution/（含 manifest.json、SHA256SUMS、README.txt）与 zip
+pnpm check:institution   # 校验 manifest/SHA-256/zip 一致 + 无头 Chromium 冒烟（CI 已纳入）
 pnpm e2e:offline      # 无头 Chromium 验证离线包
 pnpm bench:real       # 无头 Chromium 跑 300 例合成集，写 docs/bench.md（约 48 s）
 pnpm bench:degraded   # 无头 Chromium 跑 60 例降质集，写 docs/bench-degraded.md（约 20 s）
@@ -203,6 +207,7 @@ pnpm video            # 前置 pnpm package:offline；重录 docs/demo/chartear-
 - 版本变更：[CHANGELOG.md](./CHANGELOG.md)
 - 开发总纲：[docs/handbook.md](./docs/handbook.md)
 - 评测报告：[docs/bench.md](./docs/bench.md)（合成集）、[docs/bench-degraded.md](./docs/bench-degraded.md)（降质集）、[docs/bench-perspective.md](./docs/bench-perspective.md)（合成透视压力集）、[docs/bench-compare.md](./docs/bench-compare.md)（对照实验）、版本归档 [docs/bench/v1.0.0.md](./docs/bench/v1.0.0.md)（历史归档 [v1.0.0-alpha.7.md](./docs/bench/v1.0.0-alpha.7.md)）、外部真实照片子集 [docs/bench-chartarena.md](./docs/bench-chartarena.md)、Tier 1 真实 WebGPU 复测 [docs/bench-tier1.md](./docs/bench-tier1.md)
+- 机构部署与校验：[docs/offline-deploy.md](./docs/offline-deploy.md)（`pnpm package:institution` / `pnpm check:institution`，manifest/SHA-256/离线自检）
 - 无障碍走查：[docs/a11y-walkthrough.md](./docs/a11y-walkthrough.md)（人工清单与记录表，待填）；自动化审计报告：[docs/a11y-audit.md](./docs/a11y-audit.md)（`pnpm check:a11y`，PWA+离线包 66 次扫描 0 违规，自动化 ≠ 人工走查）
 - 1 页说明：[docs/one-pager.md](./docs/one-pager.md)
 - 性能打点：[docs/perf.md](./docs/perf.md)（桌面无头口径，`pnpm perf` 生成）
