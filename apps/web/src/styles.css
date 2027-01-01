@@ -271,6 +271,19 @@ body {
   margin: 0;
 }
 
+/* 多系列探索：系列切换条与当前系列状态 */
+.series-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.series-status {
+  font-size: 0.92rem;
+  color: var(--muted);
+}
+
 /* 探索画布图例：红=核验冲突点，蓝=当前指向，绿=已钉住（与 Canvas 高亮同色） */
 .overlay-legend {
   margin: 0;

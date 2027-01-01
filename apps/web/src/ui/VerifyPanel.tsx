@@ -1,21 +1,18 @@
 import type { ChartIR, VerificationReport } from "@chartear/ir";
+import {
+  resolveConflictLocateTarget,
+  seriesPointLabel,
+  type SeriesPointTarget,
+} from "../explore/series";
 import { conflictChips, summarizeVerification } from "../verify";
 
 interface VerifyPanelProps {
   ir: ChartIR;
   onSpeak: (text: string) => void;
-  /** 带点位索引的冲突：跳到探索画布定位并钉住该点（手册 §14.3 联动）。 */
-  onLocatePoint?: (pointIndex: number) => void;
+  /** 带点位索引的冲突：跳到探索画布定位并钉住对应系列的点（手册 §14.3 联动）。 */
+  onLocatePoint?: (target: SeriesPointTarget) => void;
   onExportJson: () => void;
   onExportHtml: () => void;
-}
-
-function pointLabel(ir: ChartIR, index: number): string {
-  const p = ir.series[0]?.points[index];
-  if (p?.label) return p.label;
-  if (ir.chartType === "pie") return `第 ${index + 1} 块`;
-  if (ir.chartType === "line") return `第 ${index + 1} 个点`;
-  return `第 ${index + 1} 根`;
 }
 
 const SOURCE_LABEL: Record<string, string> = {
@@ -82,49 +79,53 @@ export function VerifyPanel({
       </p>
       {report.conflicts.length > 0 && (
         <ul class="conflict-list">
-          {report.conflicts.map((c, i) => (
-            <li key={i}>
-              <button
-                type="button"
-                class="link-btn"
-                onClick={() => onSpeak(c.messageToUser)}
-                aria-label={`听这条不确定：${c.messageToUser}`}
-              >
-                {c.messageToUser}
-              </button>
-              <span class="muted">
-                {KIND_LABEL[c.kind] ?? c.kind} · 处理：{c.resolution}
-              </span>
-              {c.sources.length > 0 && (
-                <span
-                  class="src-chips"
-                  role="group"
-                  aria-label={`证据：${conflictChips(c)
-                    .map((ch) => `${ch.label} ${ch.value}${ch.adopted ? "（采信）" : ""}`)
-                    .join("，")}`}
+          {report.conflicts.map((c, i) => {
+            const locateTarget = resolveConflictLocateTarget(ir, c);
+            return (
+              <li key={i}>
+                <button
+                  type="button"
+                  class="link-btn"
+                  onClick={() => onSpeak(c.messageToUser)}
+                  aria-label={`听这条不确定：${c.messageToUser}`}
                 >
-                  {conflictChips(c).map((ch) => (
-                    <span key={ch.path} class={`src-chip${ch.adopted ? " adopted" : ""}`}>
-                      {ch.label} <strong>{ch.value}</strong>
-                    </span>
-                  ))}
+                  {c.messageToUser}
+                </button>
+                <span class="muted">
+                  {KIND_LABEL[c.kind] ?? c.kind} · 处理：{c.resolution}
                 </span>
-              )}
-              {onLocatePoint &&
-                typeof c.target.pointIndex === "number" &&
-                c.target.pointIndex >= 0 &&
-                c.target.pointIndex < points.length && (
+                {c.sources.length > 0 && (
+                  <span
+                    class="src-chips"
+                    role="group"
+                    aria-label={`证据：${conflictChips(c)
+                      .map((ch) => `${ch.label} ${ch.value}${ch.adopted ? "（采信）" : ""}`)
+                      .join("，")}`}
+                  >
+                    {conflictChips(c).map((ch) => (
+                      <span key={ch.path} class={`src-chip${ch.adopted ? " adopted" : ""}`}>
+                        {ch.label} <strong>{ch.value}</strong>
+                      </span>
+                    ))}
+                  </span>
+                )}
+                {onLocatePoint && locateTarget && (
                   <button
                     type="button"
                     class="link-btn locate-btn"
-                    onClick={() => onLocatePoint(c.target.pointIndex as number)}
-                    aria-label={`在图上定位并钉住${pointLabel(ir, c.target.pointIndex)}`}
+                    onClick={() => onLocatePoint(locateTarget)}
+                    aria-label={`在图上定位并钉住${seriesPointLabel(
+                      ir,
+                      locateTarget.seriesIndex,
+                      locateTarget.pointIndex,
+                    )}`}
                   >
                     在图上定位
                   </button>
                 )}
-            </li>
-          ))}
+              </li>
+            );
+          })}
         </ul>
       )}
       <div class="toolbar">

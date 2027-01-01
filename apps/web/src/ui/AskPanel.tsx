@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ChartIR } from "@chartear/ir";
 import { answer as answerIr, presetQuestions } from "@chartear/narrate";
+import { seriesLabel } from "../explore/series";
 
 interface AskPanelProps {
   ir: ChartIR;
   pinnedIndex: number | null;
+  /** 钉住点所属系列（默认第 0 个）。 */
+  pinnedSeriesIndex?: number;
   onSpeak: (text: string) => void;
 }
 
@@ -34,7 +37,7 @@ function speechCtor(): (new () => SpeechRecognitionLike) | null {
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 
-export function AskPanel({ ir, pinnedIndex, onSpeak }: AskPanelProps) {
+export function AskPanel({ ir, pinnedIndex, pinnedSeriesIndex = 0, onSpeak }: AskPanelProps) {
   const presets = useMemo(() => presetQuestions(ir), [ir]);
   const [question, setQuestion] = useState("");
   const [qaAnswer, setQaAnswer] = useState("");
@@ -90,7 +93,8 @@ export function AskPanel({ ir, pinnedIndex, onSpeak }: AskPanelProps) {
     }
   };
 
-  const pinned = pinnedIndex !== null ? ir.series[0]?.points[pinnedIndex] : undefined;
+  const pinnedSeries = Math.max(0, Math.min(ir.series.length - 1, pinnedSeriesIndex));
+  const pinned = pinnedIndex !== null ? ir.series[pinnedSeries]?.points[pinnedIndex] : undefined;
   const multi = ir.series.length > 1;
 
   return (
@@ -102,7 +106,7 @@ export function AskPanel({ ir, pinnedIndex, onSpeak }: AskPanelProps) {
           ? ` 图里有 ${ir.series.length} 条线，可以点名第几条线（如“第 2 条线最高是哪年”），或直接问“各条线最高是哪里”。`
           : ""}
         {pinned
-          ? ` 已钉住${multi ? "第 1 条线的" : ""}第 ${pinnedIndex! + 1} 个读数${pinned.label ? `（${pinned.label}）` : ""}，问“这个是多少”即可读它。`
+          ? ` 已钉住${multi ? `${seriesLabel(ir, pinnedSeries)}的` : ""}第 ${pinnedIndex! + 1} 个读数${pinned.label ? `（${pinned.label}）` : ""}，问“这个是多少”即可读它。`
           : ""}
       </p>
       <div class="presets">
@@ -118,7 +122,12 @@ export function AskPanel({ ir, pinnedIndex, onSpeak }: AskPanelProps) {
           ev.preventDefault();
           const q = question.trim();
           if (q === "这个是多少" && pinnedIndex !== null) {
-            ask(multi ? `第 1 条线第 ${pinnedIndex + 1} 个` : `第 ${pinnedIndex + 1} 个`);
+            const seriesWord = ir.chartType === "line" ? "条线" : "组";
+            ask(
+              multi
+                ? `第 ${pinnedSeries + 1} ${seriesWord}第 ${pinnedIndex + 1} 个`
+                : `第 ${pinnedIndex + 1} 个`,
+            );
             return;
           }
           ask(question);

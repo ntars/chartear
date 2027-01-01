@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChartIR } from "@chartear/ir";
-import { answer, overview } from "../src/index";
+import { answer, overview, point } from "../src/index";
 
 function multiIr(): ChartIR {
   const labels = ["2020", "2021", "2022"];
@@ -52,5 +52,37 @@ describe("@chartear/narrate 多系列折线", () => {
     const res = answer(multiIr(), "最高是哪年");
     expect(res.text).toMatch(/^图里有 2 条线/);
     expect(res.text).toContain("2022");
+  });
+
+  it("point 多系列：第 N 条线 + 年份 + 数值自然顺口，不再出现「第 1 条线的2021」", () => {
+    const ir = multiIr();
+    const text = point(ir, 1, 2);
+    expect(text).toContain("第 2 条线，2022 年，50。");
+    expect(text).toContain("很有把握");
+    expect(text).not.toContain("的2022");
+    expect(text).not.toContain("第 3 个点");
+  });
+
+  it("point 多系列带系列名：第 2 条线（华南）前缀", () => {
+    const ir = multiIr();
+    ir.series[1] = { ...ir.series[1]!, name: "华南" };
+    const text = point(ir, 1, 1);
+    expect(text).toContain("第 2 条线（华南），2021 年，10。");
+    expect(text).not.toContain("的2021");
+  });
+
+  it("point 多系列无类目标签时回退到点序号；单系列保持原有文案不回归", () => {
+    const ir = multiIr();
+    ir.series[1] = {
+      ...ir.series[1]!,
+      points: ir.series[1]!.points.map((p) => ({ ...p, label: undefined })),
+    };
+    expect(point(ir, 1, 1)).toContain("第 2 条线，第 2 个点，10。");
+
+    const single = multiIr();
+    single.series = [single.series[0]!];
+    const text = point(single, 0, 1);
+    expect(text).toContain("第 2 个点，2021：40。");
+    expect(text).not.toContain("第 1 条线");
   });
 });

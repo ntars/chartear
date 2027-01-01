@@ -115,7 +115,7 @@ function isMulti(ir: ChartIR): boolean {
 }
 
 /** 系列显示名：优先用系列自带名称，同时保留「第 N 条线/组」定位。 */
-function seriesLabel(ir: ChartIR, seriesIndex: number): string {
+export function seriesLabel(ir: ChartIR, seriesIndex: number): string {
   const ordinal =
     ir.chartType === "line" ? `第 ${seriesIndex + 1} 条线` : `第 ${seriesIndex + 1} 组`;
   const name = ir.series[seriesIndex]?.name?.trim();
@@ -518,12 +518,27 @@ export function overview(ir: ChartIR): string {
   return `${head}${countPart}${body}${caveatText}${conf}。${unc}`;
 }
 
+/** 多系列点播报里的类目名：年份补「年」，其它类目保持原样。 */
+function spokenLabel(label: string): string {
+  const trimmed = label.trim();
+  return /^(19|20)\d{2}$/.test(trimmed) ? `${trimmed} 年` : trimmed;
+}
+
+/** 多系列点播报的定位前缀：第 2 条线（华南），2021 年 / 第 1 条线，第 2 个点。 */
+function multiPointWhere(ir: ChartIR, seriesIndex: number, p: PointIR): string {
+  const series = seriesLabel(ir, seriesIndex);
+  if (!p.label) return `${series}，${labelOf(ir, p)}`;
+  if (ir.chartType === "pie") return `${series}，第 ${p.index + 1} 块，${p.label}`;
+  return `${series}，${spokenLabel(p.label)}`;
+}
+
 /** 手册 §10.4：某一点的详情播报（标签、值、单位、置信度、来源、不确定提醒）。 */
 export function point(ir: ChartIR, seriesIndex: number, pointIndex: number): string {
   const ref = refAt(ir, seriesIndex, pointIndex);
   if (!ref) return "这里没有数据。";
   const p = ref.point;
-  const where = isMulti(ir) ? `${seriesLabel(ir, seriesIndex)}的${locate(ir, p)}` : locate(ir, p);
+  const multi = isMulti(ir);
+  const where = multi ? multiPointWhere(ir, seriesIndex, p) : locate(ir, p);
   if (readValue(ir, ref) === null) {
     const reasons = [
       pointNoCalibration(ir, ref)
@@ -533,7 +548,9 @@ export function point(ir: ChartIR, seriesIndex: number, pointIndex: number): str
     ];
     return `${where}：这个点没读出数。${uniqueStrings(reasons).join("；")}。`;
   }
-  const base = `${where}：${displayValue(ir, ref)}。${confidenceWord(p.confidence)}，${sourceWord(ir, p)}。`;
+  const base = multi
+    ? `${where}，${displayValue(ir, ref)}。${confidenceWord(p.confidence)}，${sourceWord(ir, p)}。`
+    : `${where}：${displayValue(ir, ref)}。${confidenceWord(p.confidence)}，${sourceWord(ir, p)}。`;
   const extra: string[] = [];
   const conflicts = pointConflicts(ir, ref);
   const vlm = hasVlmPoint(ir, ref);

@@ -8,7 +8,7 @@ import {
   type VlmBackend,
 } from "@chartear/extract-vlm";
 import { overview } from "@chartear/narrate";
-import { createAudioEngine, type AudioEngine } from "@chartear/media";
+import { createAudioEngine, type AudioEngine, type HoverInfo } from "@chartear/media";
 import { ChartReadError, analyzeChart, enrichWithVlm } from "./pipeline";
 import { downloadText, exportHtml, exportJson } from "./export";
 import {
@@ -19,6 +19,7 @@ import {
   type RecentRecord,
 } from "./history";
 import { loadSettings, normalizeSettings, saveSettings, type Settings } from "./settings";
+import type { SeriesPointTarget } from "./explore/series";
 import type { ChartState, ReadingMode } from "./types";
 import { loadBitmapFromDataUrl, loadSampleImage, makeThumbnail, pickChartImage } from "./ui/upload";
 import { ExplorePanel } from "./ui/ExplorePanel";
@@ -77,9 +78,13 @@ export function App() {
   const [transcript, setTranscript] = useState("");
   /** 读屏接管模式的播报文字：写在 <main> 顶部常驻的 visually-hidden 状态区里（不依赖隐藏页签内的节点）。 */
   const [liveText, setLiveText] = useState("");
-  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
-  const [pinnedIndex, setPinnedIndex] = useState<number | null>(null);
-  const [locate, setLocate] = useState<{ index: number; seq: number } | null>(null);
+  const [hover, setHover] = useState<HoverInfo | null>(null);
+  const [pinned, setPinned] = useState<HoverInfo | null>(null);
+  const [locate, setLocate] = useState<{
+    seriesIndex: number;
+    pointIndex: number;
+    seq: number;
+  } | null>(null);
   const locateSeqRef = useRef(0);
   const [mode, setMode] = useState<ReadingMode>("overview");
   const [settings, setSettings] = useState<Settings>(() => loadSettings());
@@ -258,9 +263,9 @@ export function App() {
       setError(null);
       setProgress("");
       setChart(null);
-      setPinnedIndex(null);
+      setPinned(null);
       setLocate(null);
-      setHoverIndex(null);
+      setHover(null);
       setMode("overview");
       setTranscript("正在看这张图…");
       speak("正在看这张图");
@@ -375,12 +380,13 @@ export function App() {
     [speak],
   );
 
-  const handleLocatePoint = useCallback((index: number) => {
+  const handleLocatePoint = useCallback((target: SeriesPointTarget) => {
     locateSeqRef.current += 1;
-    setPinnedIndex(index);
-    setHoverIndex(index);
+    const info: HoverInfo = { seriesIndex: target.seriesIndex, pointIndex: target.pointIndex };
+    setPinned(info);
+    setHover(info);
     setMode("explore");
-    setLocate({ index, seq: locateSeqRef.current });
+    setLocate({ ...info, seq: locateSeqRef.current });
   }, []);
 
   const cycleMode = useCallback(
@@ -429,9 +435,9 @@ export function App() {
       });
       setStatus("ready");
       setMode("overview");
-      setPinnedIndex(null);
+      setPinned(null);
       setLocate(null);
-      setHoverIndex(null);
+      setHover(null);
       speak(overview(record.ir));
     },
     [speak, stopSpeaking],
@@ -677,16 +683,16 @@ export function App() {
               settings={settings}
               audio={audio}
               transcript={transcript}
-              hoverIndex={hoverIndex}
-              pinnedIndex={pinnedIndex}
+              hover={hover}
+              pinned={pinned}
               locate={locate}
               onSpeak={speak}
               onStopSpeaking={stopSpeaking}
               onReplayOverview={handleReplayOverview}
               onExportJson={handleExportJson}
               onExportHtml={handleExportHtml}
-              onHoverChange={setHoverIndex}
-              onPinChange={setPinnedIndex}
+              onHoverChange={setHover}
+              onPinChange={setPinned}
               onBoundaryText={() => announce("到边了")}
             />
           </div>
@@ -695,7 +701,8 @@ export function App() {
             <AskPanel
               key={`${chart.ir.id}-ask`}
               ir={chart.ir}
-              pinnedIndex={pinnedIndex}
+              pinnedIndex={pinned?.pointIndex ?? null}
+              pinnedSeriesIndex={pinned?.seriesIndex ?? 0}
               onSpeak={speak}
             />
           </div>

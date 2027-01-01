@@ -44,6 +44,8 @@ export interface ExplorerCallbacks {
   onModeChange?(mode: "overview" | "explore" | "ask" | "verify"): void;
   /** 点被钉住（轻点/Enter）。 */
   onPin?(info: HoverInfo | null): void;
+  /** 当前探索的系列发生变化（系列切换键/按钮或外部定位）。 */
+  onSeriesChange?(info: { seriesIndex: number; pointIndex: number | null }): void;
   /** 滑到绘图区边缘。 */
   onBoundary?(): void;
 }
@@ -66,10 +68,12 @@ export interface ExplorerOptions {
 
 export interface Explorer {
   destroy(): void;
-  /** 键盘或外部直接定位到某个点。 */
-  focusPoint(index: number): void;
+  /** 键盘或外部直接定位到某个点（可选指定系列，省略时在当前系列内定位）。 */
+  focusPoint(index: number, seriesIndex?: number): void;
   /** 外部直接定位并钉住某个点（核验面板「在图上定位」用）：等同手指点中后钉住。 */
-  pinPoint(index: number): void;
+  pinPoint(index: number, seriesIndex?: number): void;
+  /** 切换当前探索的系列；默认保持类目位置，超出目标系列点数时回到首点。 */
+  setSeries(seriesIndex: number, options?: { keepPointIndex?: boolean; pointIndex?: number }): void;
 }
 
 /** 图上高亮配色：冲突红、当前指向蓝、已钉住绿，白边做衬底保证深/浅底图都看得见。 */
@@ -84,15 +88,38 @@ export interface ExplorerOverlayState {
   conflicts?: Conflict[];
   hover?: number | null;
   pinned?: number | null;
+  /** 当前探索的系列（默认第 0 个）；冲突圈/指向/钉住均按该系列的点绘制。 */
+  seriesIndex?: number;
 }
 
-/** 冲突里有明确点位且不越界的点索引（去重、升序）；系列级冲突不画点。 */
-export function conflictPointIndices(ir: ChartIR, conflicts: Conflict[] | undefined): number[] {
-  const count = ir.series[0]?.points.length ?? 0;
+/** 冲突指向的系列索引；未指定 seriesId 时返回 null（表示对该点所在的当前系列生效）。 */
+function conflictTargetSeries(ir: ChartIR, conflict: Conflict): number | null {
+  const id = conflict.target.seriesId;
+  if (id === undefined) return null;
+  const matched = ir.series.findIndex((s) => s.id === id);
+  if (matched >= 0) return matched;
+  const pointIndex = conflict.target.pointIndex;
+  if (typeof pointIndex === "number" && Number.isInteger(pointIndex) && pointIndex >= 0) {
+    const fallback = ir.series.findIndex((s) => Boolean(s.points[pointIndex]));
+    return fallback >= 0 ? fallback : null;
+  }
+  return null;
+}
+
+/** 当前系列里冲突带明确点位且不越界的点索引（去重、升序）；系列级冲突不画点。 */
+export function conflictPointIndices(
+  ir: ChartIR,
+  conflicts: Conflict[] | undefined,
+  seriesIndex = 0,
+): number[] {
+  const count = ir.series[seriesIndex]?.points.length ?? 0;
   const set = new Set<number>();
   for (const c of conflicts ?? []) {
     const idx = c.target.pointIndex;
-    if (typeof idx === "number" && Number.isInteger(idx) && idx >= 0 && idx < count) set.add(idx);
+    if (typeof idx !== "number" || !Number.isInteger(idx) || idx < 0 || idx >= count) continue;
+    const targetSeries = conflictTargetSeries(ir, c);
+    if (targetSeries !== null && targetSeries !== seriesIndex) continue;
+    set.add(idx);
   }
   return [...set].sort((a, b) => a - b);
 }
@@ -112,7 +139,8 @@ export function drawExplorerOverlay(
   ir: ChartIR,
   state: ExplorerOverlayState = {},
 ): void {
-  const points = ir.series[0]?.points ?? [];
+  const seriesIndex = state.seriesIndex ?? 0;
+  const points = ir.series[seriesIndex]?.points ?? [];
   const w = ir.source.width;
   const h = ir.source.height;
   const base = overlayRingRadius(w, h);
@@ -135,7 +163,7 @@ export function drawExplorerOverlay(
     ctx.stroke();
     ctx.restore();
   };
-  for (const idx of conflictPointIndices(ir, state.conflicts)) {
+  for (const idx of conflictPointIndices(ir, state.conflicts, seriesIndex)) {
     ring(idx, OVERLAY_COLORS.conflict, base + 12, 3);
   }
   if (typeof state.hover === "number") ring(state.hover, OVERLAY_COLORS.hover, base, 3);
@@ -255,8 +283,8 @@ export function createExplorer(
 ): Explorer {
   const { audio, callbacks, describePoint } = options;
   const dwellMs = options.dwellMs ?? DWELL_MS;
-  const points = ir.series[0]?.points ?? [];
   const chartType = ir.chartType;
+  const seriesCount = ir.series.length;
   const haptics: Haptics = options.haptics ?? {
     vibrate(ms: number) {
       if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
@@ -273,12 +301,14 @@ export function createExplorer(
   );
   const pitchMax = Math.max(options.pitchMaxMidi ?? PITCH_MAX_MIDI, pitchMin + 1);
 
-  const xs = points.map((p) => p.pixel.x).sort((a, b) => a - b);
+  // 跨系列共用同一套音高/几何标定，切换系列时相同数值听起来一致，便于比较。
+  const allPoints = ir.series.flatMap((series) => series.points);
+  const xs = allPoints.map((p) => p.pixel.x).sort((a, b) => a - b);
   let minGap = 0.08;
   for (let i = 1; i < xs.length; i += 1) minGap = Math.min(minGap, (xs[i] ?? 1) - (xs[i - 1] ?? 0));
   const hitRadius = Math.max(0.015, Math.min(0.08, minGap * 0.5));
 
-  const values = points.map((p) => p.value).filter((v): v is number => v !== null);
+  const values = allPoints.map((p) => p.value).filter((v): v is number => v !== null);
   const dataMin = values.length ? Math.min(...values) : 0;
   const dataMax = values.length ? Math.max(...values) : 1;
 
@@ -337,14 +367,20 @@ export function createExplorer(
     plotY1 = ticks.length ? Math.max(...ticks.map((t) => t.pixel)) : 1;
   }
 
+  let currentSeries = 0;
+  function currentPoints() {
+    return ir.series[currentSeries]?.points ?? [];
+  }
+
   function angleInSlice(slice: { startAngle: number; endAngle: number }, angle: number): boolean {
     let a = angle;
     if (a < slice.startAngle - 1e-6) a += 360;
     return a >= slice.startAngle - 1e-6 && a <= slice.endAngle + 1e-6;
   }
 
-  /** 命中某点：返回点 index；不在任何点/扇区返回 null。 */
+  /** 命中当前系列某点：返回点 index；不在任何点/扇区返回 null。 */
   function hitIndex(nx: number, ny: number): number | null {
+    const points = currentPoints();
     if (chartType === "pie" && pie) {
       const dx = nx - pie.cx;
       const dy = ny - pie.cy;
@@ -388,6 +424,7 @@ export function createExplorer(
 
   /** 指针位置的连续值：柱/折线按 y 标定；饼按扇区值；点命中时用点值。 */
   function valueAt(nx: number, ny: number, hit: number | null): number | null {
+    const points = currentPoints();
     if (hit !== null) return points[hit]?.value ?? null;
     if (chartType === "pie" && pie) {
       const dx = nx - pie.cx;
@@ -400,6 +437,7 @@ export function createExplorer(
   }
 
   function panFor(nx: number, hit: number | null): number {
+    const points = currentPoints();
     if (hit !== null) {
       const p = points[hit];
       if (p) return (p.pixel.x - 0.5) * 2;
@@ -424,7 +462,12 @@ export function createExplorer(
     if (canvas.width !== w) canvas.width = w;
     if (canvas.height !== h) canvas.height = h;
     ctx.drawImage(options.bitmap, 0, 0, w, h);
-    drawExplorerOverlay(ctx, ir, { conflicts: options.conflicts, hover, pinned });
+    drawExplorerOverlay(ctx, ir, {
+      conflicts: options.conflicts,
+      hover,
+      pinned,
+      seriesIndex: currentSeries,
+    });
   }
 
   let dwellTimer: ReturnType<typeof setTimeout> | null = null;
@@ -435,7 +478,7 @@ export function createExplorer(
   let downTime = 0;
   let dragging = false;
   let lastSpokenAt = 0;
-  let lastSpokenIndex = -1;
+  let lastSpokenKey = "";
   let wasInsidePlot = false;
 
   paint();
@@ -449,16 +492,17 @@ export function createExplorer(
 
   function speak(index: number, force = false): void {
     if (!describePoint) return;
+    const key = `${currentSeries}:${index}`;
     const now = Date.now();
-    if (!force && index === lastSpokenIndex && now - lastSpokenAt < DEDUPE_WINDOW_MS) return;
-    lastSpokenIndex = index;
+    if (!force && key === lastSpokenKey && now - lastSpokenAt < DEDUPE_WINDOW_MS) return;
+    lastSpokenKey = key;
     lastSpokenAt = now;
-    callbacks?.onSpeak?.(describePoint(0, index));
+    callbacks?.onSpeak?.(describePoint(currentSeries, index));
   }
 
   function announce(index: number): void {
     haptics.vibrate(VIBRATE_MS);
-    callbacks?.onHover?.({ seriesIndex: 0, pointIndex: index });
+    callbacks?.onHover?.({ seriesIndex: currentSeries, pointIndex: index });
   }
 
   function insidePlot(nx: number, ny: number): boolean {
@@ -555,13 +599,16 @@ export function createExplorer(
     const hit = hover ?? hitIndex(nx, ny);
     if (quick && hit !== null) {
       pinned = pinned === hit ? null : hit;
-      callbacks?.onPin?.(pinned === null ? null : { seriesIndex: 0, pointIndex: pinned });
+      callbacks?.onPin?.(
+        pinned === null ? null : { seriesIndex: currentSeries, pointIndex: pinned },
+      );
       if (pinned !== null) speak(pinned, true);
       paint();
     } else if (hit !== null) {
       // 抬手重复最后一点
       const now = Date.now();
-      if (!(hit === lastSpokenIndex && now - lastSpokenAt < 500)) speak(hit, true);
+      const key = `${currentSeries}:${hit}`;
+      if (!(key === lastSpokenKey && now - lastSpokenAt < 500)) speak(hit, true);
     }
     audio.silence?.();
   }
@@ -573,7 +620,87 @@ export function createExplorer(
     audio.silence?.();
   }
 
+  function focusCurrent(index: number, force = true): void {
+    const points = currentPoints();
+    if (index < 0 || index >= points.length) return;
+    audio.resume?.();
+    hover = index;
+    const p = points[index]!;
+    if (p.value !== null) audio.setPitch(pitchForValue(p.value));
+    audio.setPan(panFor(p.pixel.x, index));
+    announce(index);
+    speak(index, force);
+    paint();
+  }
+
+  function switchSeries(
+    nextSeries: number,
+    options: { keepPointIndex?: boolean; pointIndex?: number } = {},
+  ): void {
+    if (nextSeries < 0 || nextSeries >= seriesCount) return;
+    const changed = nextSeries !== currentSeries;
+    const previousPoint = hover;
+    currentSeries = nextSeries;
+    const points = currentPoints();
+    if (points.length === 0) {
+      hover = null;
+      if (pinned !== null) {
+        pinned = null;
+        callbacks?.onPin?.(null);
+      }
+      if (changed) callbacks?.onSeriesChange?.({ seriesIndex: currentSeries, pointIndex: null });
+      paint();
+      return;
+    }
+    let nextPoint = 0;
+    if (
+      typeof options.pointIndex === "number" &&
+      options.pointIndex >= 0 &&
+      options.pointIndex < points.length
+    ) {
+      nextPoint = options.pointIndex;
+    } else if (
+      options.keepPointIndex &&
+      previousPoint !== null &&
+      previousPoint >= 0 &&
+      previousPoint < points.length
+    ) {
+      nextPoint = previousPoint;
+    }
+    if (changed && pinned !== null) {
+      pinned = null;
+      callbacks?.onPin?.(null);
+    }
+    hover = nextPoint;
+    audio.resume?.();
+    const p = points[nextPoint]!;
+    if (p.value !== null) audio.setPitch(pitchForValue(p.value));
+    audio.setPan(panFor(p.pixel.x, nextPoint));
+    if (changed) callbacks?.onSeriesChange?.({ seriesIndex: currentSeries, pointIndex: nextPoint });
+    announce(nextPoint);
+    speak(nextPoint, true);
+    paint();
+  }
+
+  function cycleSeries(delta: number): void {
+    if (seriesCount <= 1) return;
+    const next = (currentSeries + delta + seriesCount) % seriesCount;
+    switchSeries(next, { keepPointIndex: true });
+  }
+
   function onKeyDown(ev: KeyboardEvent): void {
+    if (seriesCount > 1 && (ev.key === "[" || (ev.shiftKey && ev.key === "ArrowLeft"))) {
+      ev.preventDefault();
+      cycleSeries(-1);
+      return;
+    }
+    if (seriesCount > 1 && (ev.key === "]" || (ev.shiftKey && ev.key === "ArrowRight"))) {
+      ev.preventDefault();
+      cycleSeries(1);
+      return;
+    }
+    const points = currentPoints();
+    if (points.length === 0) return;
     if (ev.key === "ArrowRight" || ev.key === "ArrowDown") {
       ev.preventDefault();
       const next = hover === null ? 0 : Math.min(points.length - 1, hover + 1);
@@ -586,36 +713,53 @@ export function createExplorer(
       ev.preventDefault();
       const target = pinned ?? hover ?? 0;
       pinned = target;
-      callbacks?.onPin?.({ seriesIndex: 0, pointIndex: target });
+      callbacks?.onPin?.({ seriesIndex: currentSeries, pointIndex: target });
       speak(target, true);
       paint();
     }
   }
 
-  function focusPoint(index: number): void {
-    if (index < 0 || index >= points.length) return;
-    audio.resume?.();
-    hover = index;
-    const p = points[index]!;
-    if (p.value !== null) audio.setPitch(pitchForValue(p.value));
-    audio.setPan(panFor(p.pixel.x, index));
-    announce(index);
-    speak(index, true);
-    paint();
+  function focusPoint(index: number, seriesIndex?: number): void {
+    if (seriesIndex !== undefined) {
+      if (seriesIndex < 0 || seriesIndex >= seriesCount) return;
+      const targetPoints = ir.series[seriesIndex]?.points ?? [];
+      if (index < 0 || index >= targetPoints.length) return;
+      if (seriesIndex !== currentSeries) {
+        switchSeries(seriesIndex, { pointIndex: index });
+        return;
+      }
+    }
+    focusCurrent(index);
   }
 
-  function pinPoint(index: number): void {
+  function pinPoint(index: number, seriesIndex?: number): void {
+    const targetSeries = seriesIndex ?? currentSeries;
+    if (targetSeries < 0 || targetSeries >= seriesCount) return;
+    const points = ir.series[targetSeries]?.points ?? [];
     if (index < 0 || index >= points.length) return;
+    if (targetSeries !== currentSeries) {
+      currentSeries = targetSeries;
+      // 旧系列的钉住点不再属于当前系列，随后会被新点覆盖
+      pinned = null;
+    }
     audio.resume?.();
     hover = index;
     pinned = index;
     const p = points[index]!;
     if (p.value !== null) audio.setPitch(pitchForValue(p.value));
     audio.setPan(panFor(p.pixel.x, index));
-    callbacks?.onPin?.({ seriesIndex: 0, pointIndex: index });
+    callbacks?.onSeriesChange?.({ seriesIndex: currentSeries, pointIndex: index });
+    callbacks?.onPin?.({ seriesIndex: currentSeries, pointIndex: index });
     announce(index);
     speak(index, true);
     paint();
+  }
+
+  function setSeries(
+    seriesIndex: number,
+    switchOptions: { keepPointIndex?: boolean; pointIndex?: number } = {},
+  ): void {
+    switchSeries(seriesIndex, switchOptions);
   }
 
   canvas.addEventListener("pointerdown", onPointerDown);
@@ -628,6 +772,7 @@ export function createExplorer(
   return {
     focusPoint,
     pinPoint,
+    setSeries,
     destroy() {
       clearDwell();
       canvas.removeEventListener("pointerdown", onPointerDown);

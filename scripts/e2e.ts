@@ -319,6 +319,233 @@ try {
   await page.selectOption("#setting-voice", "system-tts");
   console.log(`  ✓ 读屏接管：常驻 aria-live 状态区可读到播报（${liveText.slice(0, 24)}…）`);
 
+  // 多系列探索：用本机最近记录注入一份两系列折线 IR（避免依赖多系列示例图识别）
+  const multiIr = {
+    version: "0.1",
+    id: "e2e-multi",
+    source: { imageHash: "sha256:e2e-multi", width: 400, height: 400 },
+    chartType: "line",
+    typeConfidence: 0.9,
+    title: { text: "多系列折线测试", source: "ocr", confidence: 0.9 },
+    xAxis: {
+      kind: "time",
+      calibrated: true,
+      ticks: [
+        { value: 0, label: "2020", pixel: 0.2 },
+        { value: 1, label: "2021", pixel: 0.5 },
+        { value: 2, label: "2022", pixel: 0.8 },
+      ],
+    },
+    yAxis: {
+      kind: "linear",
+      calibrated: true,
+      ticks: [
+        { value: 0, label: "0", pixel: 0.9 },
+        { value: 100, label: "100", pixel: 0.1 },
+      ],
+    },
+    series: [
+      {
+        id: "s1",
+        kind: "line",
+        points: [
+          {
+            index: 0,
+            label: "2020",
+            value: 20,
+            pixel: { x: 0.2, y: 0.7 },
+            source: "fused",
+            confidence: 0.85,
+          },
+          {
+            index: 1,
+            label: "2021",
+            value: 40,
+            pixel: { x: 0.5, y: 0.5 },
+            source: "fused",
+            confidence: 0.85,
+          },
+          {
+            index: 2,
+            label: "2022",
+            value: 60,
+            pixel: { x: 0.8, y: 0.3 },
+            source: "fused",
+            confidence: 0.85,
+          },
+        ],
+      },
+      {
+        id: "s2",
+        name: "华南",
+        kind: "line",
+        points: [
+          {
+            index: 0,
+            label: "2020",
+            value: 30,
+            pixel: { x: 0.2, y: 0.8 },
+            source: "fused",
+            confidence: 0.85,
+          },
+          {
+            index: 1,
+            label: "2021",
+            value: 10,
+            pixel: { x: 0.5, y: 0.6 },
+            source: "fused",
+            confidence: 0.85,
+          },
+          {
+            index: 2,
+            label: "2022",
+            value: 50,
+            pixel: { x: 0.8, y: 0.4 },
+            source: "fused",
+            confidence: 0.85,
+          },
+        ],
+      },
+    ],
+    verification: {
+      status: "warn",
+      checks: [],
+      conflicts: [
+        {
+          target: { seriesId: "s2", pointIndex: 1 },
+          kind: "value_mismatch",
+          sources: [
+            { path: "geometry", value: 10 },
+            { path: "ocr_label", value: 18 },
+          ],
+          messageToUser: "2021：图上标注和按坐标轴量出来的数对不上。",
+          resolution: "采信几何测量值（刻度标定）；该点置信度已减半",
+        },
+      ],
+      overallConfidence: 0.8,
+    },
+  };
+  await page.evaluate(async (ir) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 400;
+    canvas.height = 400;
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, 400, 400);
+      ctx.strokeStyle = "#1d4ed8";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(80, 280);
+      ctx.lineTo(200, 200);
+      ctx.lineTo(320, 120);
+      ctx.stroke();
+      ctx.strokeStyle = "#b91c1c";
+      ctx.beginPath();
+      ctx.moveTo(80, 320);
+      ctx.lineTo(200, 240);
+      ctx.lineTo(320, 160);
+      ctx.stroke();
+    }
+    const thumbnail = canvas.toDataURL("image/png");
+    const record = {
+      id: "r-e2e-multi",
+      createdAt: Date.now(),
+      title: "多系列折线测试",
+      chartType: "line",
+      thumbnail,
+      ir,
+    };
+    await new Promise((resolve, reject) => {
+      const req = indexedDB.open("chartear", 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains("recent")) {
+          db.createObjectStore("recent", { keyPath: "id" });
+        }
+      };
+      req.onerror = () => reject(req.error);
+      req.onsuccess = () => {
+        const db = req.result;
+        const tx = db.transaction("recent", "readwrite");
+        tx.objectStore("recent").put(record);
+        tx.oncomplete = () => {
+          db.close();
+          resolve(undefined);
+        };
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+      };
+    });
+  }, multiIr);
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForSelector("#app-title", { timeout: 15_000 });
+  const reloadedTutorial = page.locator("#tutorial");
+  if (await reloadedTutorial.isVisible().catch(() => false)) {
+    await page.getByRole("button", { name: "知道了" }).click();
+  }
+  const multiRecent = page.locator("#recent-panel button", { hasText: "多系列折线测试" });
+  await multiRecent.waitFor({ state: "visible", timeout: 10_000 });
+  await multiRecent.click();
+  await page.getByRole("tab", { name: "探索" }).click();
+  await page.waitForSelector("#explore-panel canvas.chart-canvas", { state: "visible" });
+  const seriesStatus = page.locator("#explore-series-status");
+  await seriesStatus.waitFor({ state: "visible", timeout: 10_000 });
+  if (!((await seriesStatus.textContent()) ?? "").includes("第 1 条线")) {
+    throw new Error(`多系列探索状态异常：${await seriesStatus.textContent()}`);
+  }
+  const multiCanvas = page.locator("#explore-panel canvas.chart-canvas");
+  await multiCanvas.focus();
+  await page.keyboard.press("]");
+  await page.waitForFunction(
+    () => {
+      const transcript = document.querySelector("#explore-panel .transcript")?.textContent ?? "";
+      const meta = document.querySelector("#explore-panel .meta-line")?.textContent ?? "";
+      return transcript.includes("第 2 条线") && meta.includes("第 2 条线");
+    },
+    undefined,
+    { timeout: 10_000 },
+  );
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(
+    () => {
+      const transcript = document.querySelector("#explore-panel .transcript")?.textContent ?? "";
+      return transcript.includes("第 2 条线") && transcript.includes("2021 年");
+    },
+    undefined,
+    { timeout: 10_000 },
+  );
+  await page.keyboard.press(" ");
+  await page.waitForFunction(
+    () =>
+      (document.querySelector("#explore-panel .meta-line")?.textContent ?? "").includes("已钉住") &&
+      (document.querySelector("#explore-panel .meta-line")?.textContent ?? "").includes(
+        "第 2 条线",
+      ),
+    undefined,
+    { timeout: 5_000 },
+  );
+  console.log("  ✓ 多系列探索：] 切到第 2 条线，方向键在当前系列内移动，空格钉住带系列信息");
+
+  await page.getByRole("tab", { name: "核验" }).click();
+  await page.waitForSelector("#verify-panel .conflict-list", { timeout: 10_000 });
+  const locateBtn = page.locator("#verify-panel .locate-btn").first();
+  const locateAria = (await locateBtn.getAttribute("aria-label")) ?? "";
+  if (!locateAria.includes("第 2 条线")) {
+    throw new Error(`多系列冲突定位按钮未带系列名：${locateAria}`);
+  }
+  await locateBtn.click();
+  await page.waitForFunction(
+    () => {
+      const active = document.querySelector('[role="tab"][aria-selected="true"]');
+      const meta = document.querySelector("#explore-panel .meta-line")?.textContent ?? "";
+      return active?.id === "mode-explore" && meta.includes("第 2 条线") && meta.includes("已钉住");
+    },
+    undefined,
+    { timeout: 10_000 },
+  );
+  console.log("  ✓ 核验面板「在图上定位」切到探索并钉住第 2 条线的对应点");
+
   // 窄屏视口仿真（390×844，非真机）：示例图能识别、无横向溢出、主按钮高度 ≥ 44px
   const mobile = await browser.newContext({
     viewport: { width: 390, height: 844 },
