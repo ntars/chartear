@@ -4,6 +4,7 @@ import {
   bleachSaturatedPixels,
   mergeOcrItems,
   parseNumberText,
+  stretchContrastInPlace,
   type OcrItem,
 } from "../src/index";
 
@@ -114,5 +115,22 @@ describe("@chartear/extract-ocr binarizeCanvasInPlace", () => {
     expect(data[0]).toBe(255); // 白底
     expect(data[400 * 4]).toBe(0); // 黑字
     expect(data[400 * 4 + 3]).toBe(255);
+  });
+});
+
+describe("@chartear/extract-ocr stretchContrastInPlace（低对比手写/翻拍增强）", () => {
+  it("低对比灰底手写笔迹被拉伸到接近全动态范围，均匀白底保持不变", () => {
+    const pixels: number[] = [];
+    for (let i = 0; i < 80; i += 1) pixels.push(200, 200, 200, 255); // 灰纸底
+    for (let i = 0; i < 10; i += 1) pixels.push(160, 160, 160, 255); // 浅铅笔字
+    const data = new Uint8ClampedArray(pixels);
+    stretchContrastInPlace(data);
+    expect(data[0]).toBeGreaterThanOrEqual(240); // 纸底拉白
+    expect(data[80 * 4]).toBeLessThanOrEqual(40); // 笔迹拉黑
+    const uniform = new Uint8ClampedArray(
+      Array.from({ length: 40 }, () => [200, 200, 200, 255]).flat(),
+    );
+    stretchContrastInPlace(uniform);
+    expect(Array.from(uniform.slice(0, 4))).toEqual([200, 200, 200, 255]);
   });
 });

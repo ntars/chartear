@@ -14,6 +14,7 @@ import { extractGeometry } from "@chartear/extract-geo";
 import {
   measureSharpness,
   parseNumberText,
+  recognizeBrightLabelCandidates,
   recognizeCropCandidates,
   recognizeRegion,
   recognizeRotatedRegion,
@@ -447,6 +448,85 @@ async function analyzeBitmap(bitmap: ImageBitmap, options: AnalyzeOptions): Prom
   };
 
   /**
+   * 未标定柱状图的深底亮字标签定向复核：海报/信息图风格（深蓝底白字）或低对比手写图上，
+   * 整页 OCR 常把柱顶数字读错/读丢（279 读 209、20 读 2、整条漏读）。这类图没有可读纵轴，
+   * 数值只能来自图上标签；对缺标签或低置信标签的柱，按柱顶 ROI 做多阈值反相二值化 + 投票识别，
+   * 只补/改柱顶标签条目，不改核验阈值（仍报 no_calibration，置信度上限 0.45）。
+   */
+  const recheckBarLabels = async (ir: ChartIR): Promise<boolean> => {
+    if (geo.chartType !== "bar" || !geo.bars || geo.bars.length < 2) return false;
+    if (geo.horizontal || geo.stacked) return false;
+    if (ir.yAxis?.calibrated || ir.yAxisRight?.calibrated) return false;
+    const W = geo.imageWidth;
+    const H = geo.imageHeight;
+    const bars = [...geo.bars].sort((a, b) => a.x0 - b.x0);
+    const points = ir.series[0]?.points ?? [];
+    if (points.length !== bars.length) return false;
+    let changed = false;
+    for (let i = 0; i < bars.length; i += 1) {
+      const bar = bars[i]!;
+      const point = points[i]!;
+      const cx = (bar.x0 + bar.x1) / 2;
+      const barW = Math.max(4, bar.x1 - bar.x0);
+      const nearItems = observed.filter((item) => {
+        if (item.value === null) return false;
+        const icx = item.bbox.x + item.bbox.width / 2;
+        const icy = item.bbox.y + item.bbox.height / 2;
+        return Math.abs(icx - cx) <= barW * 0.9 && icy <= bar.yTop + 8 && icy >= bar.yTop - 46;
+      });
+      const existing = nearItems.sort(
+        (a, b) =>
+          Math.abs(a.bbox.y + a.bbox.height / 2 - (bar.yTop - 10)) -
+          Math.abs(b.bbox.y + b.bbox.height / 2 - (bar.yTop - 10)),
+      )[0];
+      const lowConf = !existing || existing.confidence < 0.8;
+      const disputed = (point.flags ?? []).some(
+        (flag) => flag === "label_mismatch" || flag === "label_soft",
+      );
+      if (!lowConf && !disputed) continue;
+      const marginX = Math.max(4, barW * 0.4);
+      const x0 = Math.max(0, Math.floor(bar.x0 - marginX));
+      const x1 = Math.min(W, Math.ceil(bar.x1 + marginX));
+      const y0 = Math.max(0, Math.floor(bar.yTop - 44));
+      const y1 = Math.min(H, Math.ceil(bar.yTop + 2));
+      if (x1 - x0 < 6 || y1 - y0 < 6) continue;
+      let candidates;
+      try {
+        candidates = await recognizeBrightLabelCandidates(
+          bitmap,
+          { x: x0, y: y0, width: x1 - x0, height: y1 - y0 },
+          ocrOptions,
+        );
+      } catch {
+        continue;
+      }
+      const best = candidates[0];
+      if (!best || best.value === null || best.confidence < 0.6) continue;
+      if (existing && existing.value === best.value && existing.text === best.text) continue;
+      if (existing) {
+        existing.text = best.text;
+        existing.value = best.value;
+        existing.confidence = Math.max(existing.confidence, best.confidence);
+      } else {
+        const w = Math.min(barW, 28);
+        observed.push({
+          text: best.text,
+          value: best.value,
+          bbox: {
+            x: Math.max(0, cx - w / 2),
+            y: Math.max(0, bar.yTop - 20),
+            width: w,
+            height: 14,
+          },
+          confidence: best.confidence,
+        });
+      }
+      changed = true;
+    }
+    return changed;
+  };
+
+  /**
    * 有争议标签的局部复核（系统自检 → 定向复核）：
    * 整页 OCR 偶发把模糊/低清小字读错（90 读 390、16 读 7、25 读 2）时，核验会报标签与几何不一致；
    * 此时做两种裁剪复核：① 按 OCR 框紧裁；② 按几何位置锚定的 ROI（柱顶/点上方完整标注区域，
@@ -547,17 +627,20 @@ async function analyzeBitmap(bitmap: ImageBitmap, options: AnalyzeOptions): Prom
       const roi = roiFor();
       if (roi) await tryCrop(roi);
       const itemForMarker = bestIndex >= 0 ? observed[bestIndex] : undefined;
-      if (
-        itemForMarker &&
-        itemForMarker.bbox.width <= 12 &&
-        itemForMarker.bbox.height <= 12 &&
-        /^\d$/.test(itemForMarker.text.trim()) &&
-        crops.length === 0
-      ) {
-        // 小方块单字 OCR 多是折线圆点标记被误认成数字（裁剪复核也读不出文字）：删掉该伪标签
-        observed.splice(bestIndex, 1);
-        changed = true;
-        continue;
+      if (itemForMarker && /^\d$/.test(itemForMarker.text.trim())) {
+        const tinySquare =
+          itemForMarker.bbox.width <= 12 && itemForMarker.bbox.height <= 12 && crops.length === 0;
+        // 极扁/极窄的单字框（高 ≤6px 或宽 ≤5px）多是网格线/噪声碎片，不是数据标签；
+        // 仅当裁剪复核也没有任何与几何一致的读数且原置信度低（<0.5）时删除，避免留下假冲突。
+        const flatFragment =
+          (itemForMarker.bbox.height <= 6 || itemForMarker.bbox.width <= 5) &&
+          itemForMarker.confidence < 0.5 &&
+          !crops.some((crop) => agreesWithGeometry(crop.value, point.value));
+        if (tinySquare || flatFragment) {
+          observed.splice(bestIndex, 1);
+          changed = true;
+          continue;
+        }
       }
       if (crops.length === 0) continue;
 
@@ -1097,6 +1180,10 @@ async function analyzeBitmap(bitmap: ImageBitmap, options: AnalyzeOptions): Prom
       rechecked = true;
     }
     if (await recheckUncalibratedTicks(fused)) {
+      fused = fuseObserved();
+      rechecked = true;
+    }
+    if (await recheckBarLabels(fused)) {
       fused = fuseObserved();
       rechecked = true;
     }

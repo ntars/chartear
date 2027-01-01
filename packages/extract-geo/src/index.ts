@@ -220,6 +220,7 @@ function pickBars(
   const clusterTol = bottomTol ?? 5;
   // 先按实心（填充率 ≥0.72）找；找不到再放宽到彩铅/斜线填充手绘柱（填充率常 0.55–0.7），
   // 放宽轮额外要求同簇柱宽一致且互不重叠，避免把大号文字/装饰碎块当柱。
+  let bestResult: { bars: GeoBar[]; stacked: boolean } | null = null;
   for (const minFill of [0.72, 0.55]) {
     const relaxed = minFill < 0.72;
     const solids = comps.filter((c) => {
@@ -303,7 +304,7 @@ function pickBars(
     }
     const stackedCount = [...chains.values()].filter((chain) => chain.length >= 2).length;
     const stacked = stackedCount >= Math.max(2, Math.ceil(best.length * 0.5));
-    return {
+    const result = {
       bars: best
         .map((c) => {
           const chain = stacked ? (chains.get(c.id) ?? [c]) : [c];
@@ -319,8 +320,11 @@ function pickBars(
         .sort((a, b) => a.x0 - b.x0),
       stacked,
     };
+    // 严格轮（填充率 ≥0.72）找到后不直接返回：若放宽轮（≥0.55 且同簇柱宽一致、互不重叠）
+    // 能多找回填充率略低的真柱（如深色海报渐变柱 0.68），取柱数更多的一轮。
+    if (!bestResult || result.bars.length > bestResult.bars.length) bestResult = result;
   }
-  return { bars: [], stacked: false };
+  return bestResult ?? { bars: [], stacked: false };
 }
 
 /**
@@ -380,7 +384,38 @@ function pickBrightBars(
   for (let i = 0; i < total; i += 1) {
     if (data[i * 4 + 3]! >= 16 && lum[i]! > otsu) mask[i] = 1;
   }
-  const labeled = labelComponents(mask, width, height);
+  // 海报高光/背景亮线会把相邻亮柱在顶部连成一个连通域（柱间只隔一条 1–3px 亮线）。
+  // 按列亮像素数切开：每列亮像素远低于柱体（< 柱体最大列高的 15%）的列视为柱间空隙/光晕，
+  // 置 0 后重新标连通域，避免两根柱被并成一根宽块或整块因填充率过低被丢弃。
+  const initial = labelComponents(mask, width, height);
+  let splitAny = false;
+  for (const comp of initial.comps) {
+    const cw = comp.x1 - comp.x0 + 1;
+    const ch = comp.y1 - comp.y0 + 1;
+    if (cw < 14 || ch < 15 || comp.area < 80) continue;
+    const colCounts = new Int32Array(cw);
+    let maxCol = 0;
+    for (let x = comp.x0; x <= comp.x1; x += 1) {
+      let n = 0;
+      for (let y = comp.y0; y <= comp.y1; y += 1) {
+        if (initial.labels[y * width + x] === comp.id) n += 1;
+      }
+      colCounts[x - comp.x0] = n;
+      if (n > maxCol) maxCol = n;
+    }
+    if (maxCol < 20) continue;
+    const colThr = Math.max(2, Math.floor(maxCol * 0.15));
+    for (let x = comp.x0; x <= comp.x1; x += 1) {
+      if (colCounts[x - comp.x0]! > colThr) continue;
+      for (let y = comp.y0; y <= comp.y1; y += 1) {
+        if (initial.labels[y * width + x] === comp.id) {
+          mask[y * width + x] = 0;
+          splitAny = true;
+        }
+      }
+    }
+  }
+  const labeled = splitAny ? labelComponents(mask, width, height) : initial;
   return pickBars(labeled.comps, width, height, Math.max(5, Math.round(height * 0.09))).bars;
 }
 

@@ -582,6 +582,44 @@ export async function recognizeRotatedRegion(
   return mapped;
 }
 
+/**
+ * 灰度对比度拉伸（就地）：把低对比手写/翻拍照片的亮度分布按 2%–90% 分位拉伸到 0–255。
+ * 只处理灰度（OCR 不需要彩色），背景接近纯白、笔迹更黑，供后续二值化/识别使用。
+ */
+export function stretchContrastInPlace(data: Uint8ClampedArray): void {
+  const n = Math.floor(data.length / 4);
+  if (n <= 0) return;
+  const hist = new Array<number>(256).fill(0);
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3]! < 16) continue;
+    const lum = Math.round(0.299 * data[i]! + 0.587 * data[i + 1]! + 0.114 * data[i + 2]!);
+    hist[lum] = (hist[lum] ?? 0) + 1;
+  }
+  const total = hist.reduce((s, v) => s + v, 0);
+  if (total <= 0) return;
+  const percentile = (q: number): number => {
+    const target = Math.max(1, Math.floor(total * q));
+    let acc = 0;
+    for (let t = 0; t < 256; t += 1) {
+      acc += hist[t] ?? 0;
+      if (acc >= target) return t;
+    }
+    return 255;
+  };
+  const lo = percentile(0.02);
+  const hi = percentile(0.9);
+  if (hi - lo < 16) return;
+  const span = hi - lo;
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3]! < 16) continue;
+    const lum = 0.299 * data[i]! + 0.587 * data[i + 1]! + 0.114 * data[i + 2]!;
+    const v = Math.max(0, Math.min(255, ((lum - lo) / span) * 255));
+    data[i] = v;
+    data[i + 1] = v;
+    data[i + 2] = v;
+  }
+}
+
 export interface CropOcrResult {
   text: string;
   value: number | null;
@@ -698,7 +736,129 @@ export async function recognizeCropCandidates(
       }
     }
   }
+  if (results.length === 0) {
+    // 常规裁剪复核一个数值都没读出时，再试低对比度手写/翻拍增强：灰度对比度拉伸 + 拉伸后二值化。
+    // 只在常规路径无结果时兜底，不影响已有读数（真实错标在常规路径就能读出原错值，不会被替换）。
+    for (const scale of scales) {
+      for (const binarize of [false, true]) {
+        const { canvas, ctx } = makeCanvas(cw * scale, ch * scale);
+        ctx.imageSmoothingEnabled = true;
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, cw * scale, ch * scale);
+        ctx.drawImage(img, x0, y0, cw, ch, 0, 0, cw * scale, ch * scale);
+        const image = ctx.getImageData(0, 0, cw * scale, ch * scale);
+        stretchContrastInPlace(image.data);
+        if (binarize) binarizeCanvasInPlace(image.data);
+        ctx.putImageData(image, 0, 0);
+        add(await recognizeVariant(worker, canvas, { binarize: false, whitelist: true }));
+      }
+    }
+  }
   results.sort((a, b) => b.confidence - a.confidence);
+  return results;
+}
+
+/**
+ * 深色背景上的亮色数据标签（海报/信息图白字）：Tesseract 习惯黑字白底，直接识别白字深底
+ * 容易漏读或读错。先确认裁剪区背景偏暗（亮度中位数 < 120），再按多个亮度阈值把亮像素
+ * 反相成黑字白底（lum > thr → 黑，否则白），数字白名单识别并跨阈值投票，返回按票数/置信度
+ * 排序的候选。浅色背景直接返回空（不增加常规图表开销）。
+ */
+export async function recognizeBrightLabelCandidates(
+  img: ImageBitmap,
+  bbox: OcrBox,
+  options: OcrOptions = {},
+): Promise<CropOcrResult[]> {
+  // 调用方已按柱顶 ROI 留过边，这里只留 2px 防字形贴边，避免扩进相邻柱的标签
+  const padX = 2;
+  const padY = 2;
+  const x0 = Math.max(0, Math.floor(bbox.x - padX));
+  const y0 = Math.max(0, Math.floor(bbox.y - padY));
+  const x1 = Math.min(img.width, Math.ceil(bbox.x + bbox.width + padX));
+  const y1 = Math.min(img.height, Math.ceil(bbox.y + bbox.height + padY));
+  const cw = x1 - x0;
+  const ch = y1 - y0;
+  if (cw < 4 || ch < 4) return [];
+  const probe = makeCanvas(cw, ch);
+  probe.ctx.imageSmoothingEnabled = false;
+  probe.ctx.drawImage(img, x0, y0, cw, ch, 0, 0, cw, ch);
+  const probeData = probe.ctx.getImageData(0, 0, cw, ch).data;
+  const hist = new Array<number>(256).fill(0);
+  for (let i = 0; i < cw * ch; i += 1) {
+    const o = i * 4;
+    const lum = Math.round(
+      0.299 * probeData[o]! + 0.587 * probeData[o + 1]! + 0.114 * probeData[o + 2]!,
+    );
+    hist[lum] = (hist[lum] ?? 0) + 1;
+  }
+  let acc = 0;
+  let median = 255;
+  const half = (cw * ch) / 2;
+  for (let t = 0; t < 256; t += 1) {
+    acc += hist[t] ?? 0;
+    if (acc >= half) {
+      median = t;
+      break;
+    }
+  }
+  if (median >= 120) return [];
+  const h = Math.max(1, bbox.height);
+  const scale = Math.max(4, Math.min(12, Math.round(240 / h)));
+  const worker = await getWorker(options);
+  const thresholds = [110, 130, 170, 190, 210];
+  const votes = new Map<string, { text: string; value: number; count: number; conf: number }>();
+  for (const threshold of thresholds) {
+    const { canvas, ctx } = makeCanvas(cw * scale, ch * scale);
+    ctx.imageSmoothingEnabled = true;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, cw * scale, ch * scale);
+    ctx.drawImage(img, x0, y0, cw, ch, 0, 0, cw * scale, ch * scale);
+    const image = ctx.getImageData(0, 0, cw * scale, ch * scale);
+    const d = image.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const lum = 0.299 * d[i]! + 0.587 * d[i + 1]! + 0.114 * d[i + 2]!;
+      const v = lum > threshold ? 0 : 255;
+      d[i] = v;
+      d[i + 1] = v;
+      d[i + 2] = v;
+    }
+    ctx.putImageData(image, 0, 0);
+    let result: Tesseract.RecognizeResult;
+    try {
+      result = await worker.recognize(
+        canvas as unknown as Tesseract.ImageLike,
+        {
+          tessedit_char_whitelist: "0123456789.,%-",
+        } as unknown as Partial<Tesseract.RecognizeOptions>,
+        { blocks: false, text: true },
+      );
+    } catch {
+      continue;
+    }
+    const text = (result.data.text ?? "").trim().replace(/\s+/g, "");
+    if (!text) continue;
+    const value = parseNumberText(text);
+    if (value === null) continue;
+    const conf = Math.max(0, Math.min(1, (result.data.confidence ?? 0) / 100));
+    const key = String(Math.round(value * 1e6) / 1e6);
+    const prev = votes.get(key);
+    if (prev) {
+      prev.count += 1;
+      if (conf > prev.conf) {
+        prev.conf = conf;
+        prev.text = text;
+      }
+    } else {
+      votes.set(key, { text, value, count: 1, conf });
+    }
+  }
+  const results: CropOcrResult[] = [...votes.values()]
+    .sort((a, b) => b.count - a.count || b.conf - a.conf)
+    .map((v) => ({
+      text: v.text,
+      value: v.value,
+      confidence: Math.min(0.98, v.conf + Math.min(0.12, (v.count - 1) * 0.03)),
+    }));
   return results;
 }
 
@@ -706,7 +866,12 @@ export async function recognizeCropCandidates(
 async function recognizeVariant(
   worker: Tesseract.Worker,
   canvas: OffscreenCanvas | HTMLCanvasElement,
-  variant: { binarize: boolean; whitelist: boolean; threshold?: number; psm?: "single" },
+  variant: {
+    binarize: boolean;
+    whitelist: boolean;
+    threshold?: number;
+    psm?: "single" | "line";
+  },
 ): Promise<CropOcrResult | null> {
   if (variant.binarize) {
     const ctx = canvas.getContext("2d") as
@@ -739,7 +904,11 @@ async function recognizeVariant(
   const params: Partial<Tesseract.WorkerParams> = variant.whitelist
     ? {
         tessedit_char_whitelist: "0123456789.,%-+()",
-        ...(variant.psm === "single" ? { tessedit_pageseg_mode: Tesseract.PSM.SINGLE_WORD } : {}),
+        ...(variant.psm === "single"
+          ? { tessedit_pageseg_mode: Tesseract.PSM.SINGLE_WORD }
+          : variant.psm === "line"
+            ? { tessedit_pageseg_mode: Tesseract.PSM.SINGLE_LINE }
+            : {}),
       }
     : {};
   const result = await worker.recognize(

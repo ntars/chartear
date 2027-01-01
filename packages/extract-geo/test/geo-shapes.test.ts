@@ -1014,3 +1014,55 @@ describe("extract-geo 饼图微小伪分界合并", () => {
     expect(out).toHaveLength(5);
   });
 });
+
+describe("extract-geo 第二十三轮：深底亮柱连通域切分与放宽轮择优", () => {
+  it("相邻亮柱被顶部高光细线连成一块时按列亮像素数切开，仍分出 2 根独立柱", () => {
+    const w = 220;
+    const h = 200;
+    const data = blank(w, h);
+    for (let y = 0; y < h; y += 1)
+      for (let x = 0; x < w; x += 1) setPx(data, w, x, y, [15, 35, 80]);
+    const bright: [number, number, number] = [235, 245, 255];
+    for (const x0 of [50, 110]) {
+      for (let y = 40; y < 160; y += 1) {
+        for (let x = x0; x < x0 + 24; x += 1) setPx(data, w, x, y, bright);
+      }
+    }
+    // 顶部高光细线把两根柱连成一个连通域（宽 84、填充率 < 0.72）
+    for (let x = 50; x < 134; x += 1) setPx(data, w, x, 40, bright);
+    const geo = analyzePixels(data, w, h);
+    expect(geo.chartType).toBe("bar");
+    expect(geo.bars).toHaveLength(2);
+    const xs = geo.bars.map((b) => b.x0).sort((a, b) => a - b);
+    expect(xs[0]).toBeGreaterThanOrEqual(48);
+    expect(xs[0]).toBeLessThanOrEqual(52);
+    expect(xs[1]).toBeGreaterThanOrEqual(108);
+    expect(xs[1]).toBeLessThanOrEqual(112);
+  });
+
+  it("严格轮（填充率 ≥0.72）漏掉的略低填充亮柱，在放宽轮柱数更多且同宽不重叠时被找回", () => {
+    const w = 240;
+    const h = 200;
+    const data = blank(w, h);
+    for (let y = 0; y < h; y += 1)
+      for (let x = 0; x < w; x += 1) setPx(data, w, x, y, [15, 35, 80]);
+    const bright: [number, number, number] = [235, 245, 255];
+    // 两根满填充矩形柱
+    for (const x0 of [40, 90]) {
+      for (let y = 50; y < 160; y += 1) {
+        for (let x = x0; x < x0 + 24; x += 1) setPx(data, w, x, y, bright);
+      }
+    }
+    // 第三根上窄下宽（填充率约 0.65）：严格轮排除，放宽轮同宽（bbox 24）不重叠应纳入
+    for (let y = 50; y < 160; y += 1) {
+      const t = (y - 50) / 110;
+      const half = 3 + t * 9;
+      for (let x = Math.round(150 + 12 - half); x <= Math.round(150 + 12 + half); x += 1) {
+        setPx(data, w, x, y, bright);
+      }
+    }
+    const geo = analyzePixels(data, w, h);
+    expect(geo.chartType).toBe("bar");
+    expect(geo.bars).toHaveLength(3);
+  });
+});
