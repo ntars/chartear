@@ -4,6 +4,174 @@
 
 ## [Unreleased]
 
+### 1.0.0 第二十二轮：横轴类目旋转 OCR 与刻度位置对齐（2027-01-02，版本仍固定 `1.0.0`）
+
+### Added
+
+- **旋转区域 OCR**（`packages/extract-ocr`）：新增 `recognizeRotatedRegion`（裁剪 → 旋转去白边 → 自适应放大/反锐化/二值化 → PSM 11 稀疏文字 → 同行相邻词合并 → 坐标反旋折回），`recognizeRegion` 支持可选放大倍数，`recognizeVariant` 漂白后几乎无深色墨迹时退回未漂白像素（白底彩色数据标签可读）。
+- **横轴类目与刻度对齐**（`apps/web/src/pipeline.ts`、`packages/ir/src/fuse.ts`）：新增 `recheckXAxisLabels`（底部横向区域 OCR + 轴下 ±45° 旋转 OCR）与 `detectCategoryTicksFromBitmap`（局部自适应墨迹 + 固定阈值列峰、等距正则化、曲线范围过滤）；`FuseLineGeo.xTicks` 直接按刻度像素采样，同行相邻词合并、缺刻度等距补全、隔点类目展开容忍个别误读、候选行逐行尝试与宽度上限、重采样防变稀闸门；`recheckDisputedLabels` 覆盖全部系列并清理圆点标记伪标签。
+- 新增 5 条单测（34 文件 278 条）。
+
+### Verified
+
+- ChartArena 中文 72 张复跑：IR 100.0%、图型分类 100.0%、micro 52.9%→57.8% / macro 46.7%→47.1%、核验 pass 21 / warn 42 / fail 9 / 无 0 不变；折线 51.6%→59.8%、扫描印刷 70.7%→79.5%、随拍印刷 41.9%→42.9%（柱 53.3%、饼 57.2%、随拍手绘 21.1% 不变）；逐例 `17c79247` 149→195/224、`00071c7e` 19→22/42，其余 70 例零回退；中位 1541 ms / P90 5043 ms。
+- 同环境对照 main 基线：合成 300 例 5 例未通过（误报率 0.4%）、降质 60 例 13 例未通过（误报率 11.7%）、透视 30 例 0 例未通过（误报率 0%），三项与 main 一致、无新增回归；旧归档 `docs/bench.md`/`docs/bench-degraded.md` 未覆盖。
+- 门禁 `format:check` / `lint` / `typecheck` / `test`（34 文件 278 条）/ `build` 与 `pnpm e2e` 全通过。
+
+### Known limitations
+
+- `17c79247` 仍因斜排日期锚点与个别误读丢 29 个匹配；`20de364c`/`143ac331` 金标数值全中但标签配对假冲突仍 fail；`1d4955bc`/`160a072d` 双轴/低清多系列未解；手绘/低清未标定 18 例（184 个金标数值）保持未标定。
+- 外部 ChartArena 口径与自建合成/降质/透视集分开，不进 CI；真实手机翻拍/相机样本仍未验证。
+
+### 1.0.0 第二十一轮：饼图微小伪分界合并与折线中文类目重采样兜底（2027-01-02，版本仍固定 `1.0.0`）
+
+### Added
+
+- **饼图微小伪分界合并**（`packages/extract-geo`）：新增 `collapseTinyPieSlices`，把夹在两个 ≥2% 扇区之间的 <2%（7.2°）内部伪分界并入更大邻扇区，保留首尾与真实小扇区、总覆盖角度不变。
+- **折线中文类目重采样兜底**（`packages/ir`）：`resampleLineByCategoryTicks` 在无数字类目行时允许紧贴绘图区下方的等距中文类目行参与重采样，数字类目仍优先。
+- 新增 6 条单测。
+
+### Verified
+
+- ChartArena 中文 72 张复跑：micro 52.1%→52.9% / macro 45.5%→46.7%、核验 pass 21 / warn 42 / fail 9 / 无 0 不变；饼图 52.4%→57.2%、随拍印刷 39.2%→41.9%（柱 53.3%、折线 51.6%、扫描印刷 70.7%、随拍手绘 21.1% 不变）；`109c1c06` 4→6/10、`10f94e3f` 4→5/11、`25b92d9e` 4→5/10、`2600b276` 3→5/8、`28131f99` 2→4/10，其余 65 例零回退。
+- 同环境对照 main：合成 5 / 降质 13 / 透视 0 例未通过（误报率 0.4% / 11.7% / 0%），与 main 一致、无新增回归。
+
+### Known limitations
+
+- 手绘/低清未标定 18 例（184 个金标数值）与 `160a072d` 右轴未标定未解；`143ac331`/`20de364c` 金标数值全中但标签配对假冲突仍 fail；`17c79247` 横轴日期缺失仍按 12 类目重采样。
+
+### 1.0.0 第二十轮：折线双轴右轴标定与手绘/低清刻度标定增强（2027-01-02，版本仍固定 `1.0.0`）
+
+### Added
+
+- **折线双轴右轴标定**（`packages/ir`）：折线图复用右轴刻度列检测与 `calibrateY` 标定，写入 `yAxisRight` 并按标签更接近哪组刻度归属右轴、标 `right_axis`；标定失败才明示 `dual_axis`（封顶 0.6），无标签点默认左轴。
+- **手绘/低清刻度标定增强**（`packages/ir`、`apps/web/src/pipeline.ts`）：柱纵轴刻度栏上方候选放宽；刻度可疑且已有 ≥3 个刻度时先对左刻度栏做区域 OCR 复核再重建模型；`rebuildTickModel` 支持 3/4/6/8 整数步长；未标定图增加左侧刻度列裁剪多候选 + 圆整步长模型重建（证据不足保持未标定）。
+- 新增 5 条单测。
+
+### Verified
+
+- ChartArena 中文 72 张复跑指标持平：micro 52.1% / macro 45.5%、pass 21 / warn 42 / fail 9 / 无 0、柱 53.3% / 折线 51.6% / 饼 52.4%、扫描印刷 70.7% / 随拍印刷 39.2% / 随拍手绘 21.1%，逐例零回退（`1d4955bc` 刻度由 18/30/42 重建为 12..42 步长 6，其余 71 例不变）。
+- 同环境对照 main 基线：合成 5 / 降质 13 / 透视 0 例未通过（误报率 0.4% / 11.7% / 0%），无新增回归。
+
+### Known limitations
+
+- 外部集 `160a072d` 右轴刻度 OCR 读残仍只按左轴读；手绘柱/折线纵轴手写刻度读不出保持未标定；`1d4955bc`/`13d7a61f` 多系列未拆、`17c79247` 横轴日期缺失。
+
+### 1.0.0 第十九轮：饼图链路与手绘场景改进（2027-01-01，版本仍固定 `1.0.0`）
+
+### Added
+
+- **手绘/灰阶饼图与标注匹配**（`packages/extract-geo`、`packages/ir`、`packages/verify`）：彩色饼窄段吸收/同色相笔触合并/深描边分离；灰阶/花纹/爆炸饼旧版严格校验闸门 + RANSAC 椭圆 + 外缘点拟合 + 极坐标脊线/白缝切分 + 多楔块并集；饼外环绕标注按角度配对、单数字碎片不再当百分比、低置信明确「数字%」可作候选、零图注话术区分完全没读到。
+- 新增 5 条单测。
+
+### Verified
+
+- ChartArena 中文 72 张复跑：IR 100.0%、图型分类 100.0%、micro 50.4%→52.1% / macro 42.6%→45.5%、核验 pass/warn/fail/无 20/31/21/0→21/42/9/0；饼图 42.2%→52.4%（pass/warn/fail 0/12/12→1/23/0）、柱 53.3%、折线 51.6%；扫描印刷 70.0%→70.7%、随拍印刷 35.8%→39.2%、随拍手绘 19.5%→21.1%；`077942e4` 5→8/8、`1948a4ed` 8→9/9、`109c1c06` 0→4/10、`11ad3a9f` 2→7/10、`0527eb57` warn→pass，其余零跨题型回退。
+- 同环境对照 main：合成 5 / 降质 13 / 透视 0 例未通过（误报率 0.4% / 11.7% / 0%），无新增回归。
+
+### Known limitations
+
+- `1d4955bc`/`13d7a61f` 低清与网格干扰下仍未拆出；`072d9b35` 第三条虚线、`00071c7e` 灰线左半、`160a072d` 双轴右轴未标定；`17c79247` 横轴日期 OCR 缺失；手绘彩色饼手写百分比 OCR 读不出、绘制角度与标注差 1–3pp 无法判 pass。
+
+### 1.0.0 第十八轮：黑白线型/虚线多系列拆分、多系列点数对齐与透视阈值放宽（2026-12-31，版本仍固定 `1.0.0`）
+
+### Added
+
+- **黑白/同色线型多系列拆分**（`packages/extract-geo`）：新增 `labelComponents8`、`buildNeutralLineMask`（局部对比度 Otsu + 网格/横线/文字清理）、`traceNeutralCurve`（种子斜率追踪 + 交叉穿越）、`extractDashedNeutralCurves`（虚线短划串链）、`extractNeutralLineSeries`（迭代取种子 → 追踪 → 验收 → 擦除走廊）并在彩色系列不足 2 条时回退调用。
+- **多系列点数对齐与类目解析**（`packages/ir`）：`resampleLineByCategoryTicks` 支持小数与前后缀类目（`1998.6`、`23日`、`第1天`）；`fuseLineChart` 多系列点数/x 不一致时按参考 x 序列在各自 trace 上线性插值对齐（越界按端点夹紧），消除 `point_count` 误报。
+- **透视触发阈值**（`apps/web/src/perspective.ts`）：`MIN_STRENGTH` 0.012→0.02，避免扫描/印刷边缘噪声误拉正。
+- 新增 4 条单测。
+
+### Verified
+
+- ChartArena 中文 72 张复跑：IR 100.0%、图型分类 100.0%、核验 pass 20 / warn 31 / fail 21 / 无 0（前 18/32/22/0）、micro 50.4% / macro 42.6%（前 32.8% / 40.1%）；柱 53.3% / 折线 51.6% / 饼 42.2%；扫描印刷 70.0% / 随拍印刷 35.8% / 随拍手绘 19.5%；`17c79247` warn 0/224、9 条 → pass 149/224、14 条，`21269f28` pass 8/14→14/14，`00071c7e` fail 10/42→pass 19/42，`072d9b35` pass 6/24→13/24，`160a072d` fail 5/32→12/32，其余 66 例零回归。
+- 同环境对照 main：合成 5 / 降质 13 / 透视 0 例未通过（误报率 0.4% / 11.7% / 0%），无新增回归。
+
+### Known limitations
+
+- `1d4955bc`/`13d7a61f` 低清/网格干扰下仍只出单序列或未拆出；`072d9b35` 第三条虚线、`00071c7e` 细灰线左半、`160a072d` 双轴未按右轴标定；`17c79247` 各系列已对齐但横轴日期 OCR 缺失仍按 12 类目重采样（149/224）；手绘未标定与爆炸/灰度饼仍低。
+
+### 1.0.0 机构离线包分发与可复现校验（2027-01-02，版本仍固定 `1.0.0`）
+
+### Added
+
+- **机构离线包**（`scripts/package-institution.ts`、`scripts/lib/institution.ts`、`scripts/lib/zip.ts`）：`pnpm package:institution` 在离线包之上产出 `apps/web/dist-institution/`（13 文件 10.44 MB，含 `chartear.html`、`ocr/`、`samples/`、机构版 `README.txt`、`manifest.json` 版本/构建时间/文件清单+SHA-256、`SHA256SUMS`）与 zip，支持 `SOURCE_DATE_EPOCH` 固定构建时间可复现。
+- **校验与冒烟**（`scripts/check-institution.ts`）：`pnpm check:institution` 校验 manifest / 大小 / SHA-256 / zip 逐字节一致，并用无头 Chromium 从 `dist-institution/` 静态托管打开 `chartear.html` 冒烟（概览出现、页面异常 0、非预期外网请求 0）；CI 已纳入打包+校验；部署与手工校验说明见 `docs/offline-deploy.md`。
+- 新增 8 条单测。
+
+### Verified
+
+- `pnpm package:institution` 实测：`dist-institution/` 13 文件 10.44 MB，`SHA256SUMS` 覆盖除自身外全部 12 个文件，zip 逐项一致；`pnpm check:institution` 通过（含无头冒烟）。
+- 门禁 `format:check` / `lint` / `typecheck` / `test` / `build` 与 `pnpm e2e` 全通过。
+
+### Known limitations
+
+- 直接 `file://` 双击打开只能降级（浏览器限制 Worker 与跨文件 fetch），完整功能需本机/内网 HTTP；`manifest.json` 的 `builtAt` 默认取当前时间，需逐字节复现 zip 时设置 `SOURCE_DATE_EPOCH`；未验证三设备/真机兼容矩阵。
+
+### 1.0.0 探索画布多系列覆盖（2027-01-02，版本仍固定 `1.0.0`）
+
+### Added
+
+- **系列切换与叠加层**（`apps/web/src/explore/series.ts`、`apps/web/src/ui/ExplorePanel.tsx`、`packages/media`）：`createExplorer` 维护当前系列状态，`[`/`]`、Shift+←→ 或按钮循环切换（保持类目位置，切换播报「第 2 条线（华南），2021 年，10」）；叠加层/冲突圈按当前系列绘制；`point()` 多系列自然措辞、单系列不回归。
+- **定位与问答联动**（`apps/web/src/ui/VerifyPanel.tsx`、`apps/web/src/app.tsx`、`apps/web/src/ui/AskPanel.tsx`、`packages/narrate`）：核验「在图上定位」按 `seriesId` 定位对应系列点；AskPanel 钉住提示带系列。
+- 新增 11 条单测与多系列无头 E2E。
+
+### Verified
+
+- `pnpm e2e` 覆盖多系列探索（系列切换/叠加层/定位/播报）；门禁 `format:check` / `lint` / `typecheck` / `test` / `build` 全通过。
+
+### Known limitations
+
+- 手势命中不自动识别系列；axe 多系列状态未单扫；多系列折线仍受外部集残留限制。
+
+### 1.0.0 规则问答与播报多系列/不确定数据增强（2027-01-01，版本仍固定 `1.0.0`）
+
+### Added
+
+- **多系列问答与播报**（`packages/narrate`、`apps/web/src/qa`、`apps/web/src/ui/AskPanel.tsx`）：未点名系列时逐系列概括（极值/求和/趋势/差值/排名/占比/点数），点名系列只答该系列且引用带系列名，预设问句同步适配；多系列 `overview`/`answer` 与系列名提示。
+- **不确定数据如实表达**（`packages/narrate`、`apps/web/src/ui/AskPanel.tsx`）：缺值/未标定不编数字改说相对位置并提醒只能相对比较；饼图 `label_missing` 按角度估标并指出缺标注块；`vlm_only`/低置信点提示只作参考；「哪些不确定/为什么」逐条读 `VerifyReport` 带目标点与具体原因。
+- 新增 `packages/narrate/test/uncertain-multi.test.ts` 13 条单测。
+
+### Verified
+
+- 门禁 `format:check` / `lint` / `typecheck` / `test` / `build` 与 `pnpm e2e` 全通过。
+
+### Known limitations
+
+- 问答仍为规则问答（10 类意图），不做开放式推理；多系列手势命中不自动识别系列；低置信点只作参考、不覆盖几何/OCR 读数。
+
+### 1.0.0 Tier 1 VLM 多样本定量对照（2027-01-01，版本仍固定 `1.0.0`）
+
+### Added
+
+- **多样本探针**（`scripts/probe-vlm.ts`、`scripts/lib/vlm-suite.ts`、`scripts/lib/vlm-report.ts`）：`pnpm probe:vlm` 扩为 13 样本（示例 3 + 合成干净 3 + 注入故障 5 + 缺值 1 + 降质 1），对比 Tier 0 真实管线、Tier 1 原始读数与补缺消融，并输出耗时/回退/逐样本明细；新增 `scripts/vlm-suite.test.ts`。
+- **截断 JSON 解析修复**（`packages/extract-vlm`）：`parseVlmOutput` 在每个 `{` 起点先试尾切片补全再收缩右花括号，修复 `max_new_tokens=160` 截断数字数组时直接返回空读数的问题，并补单测。
+
+### Verified
+
+- 有头 Chrome 159 + Apple Metal-3 实跑（`docs/bench-tier1.md`）：Tier 0 图型 13/13、数值命中 63/70（按序 59/70、全对 10/13）vs Tier 1 原始读数 4/70（按序 2/70、图型 0/13，解析成功 2/13、为空 10、超时回退 1）；补缺净增益 +0（仅 1 例补标题/轴名）；单例耗时中位 772 ms vs 7785 ms。
+- 结论：Tier 1 仍只作 `vlm_only` 补缺参考、不接入自检；仅单机型 13 样本，非统计显著。
+
+### Known limitations
+
+- 样本量固定 13 例、每样本单次推理无重复方差；模型 0.5B 级中文标题/轴语义常乱码、读数漏读/错序/空输出；仅单机型有头 Chrome + Apple Metal-3，不代表其他设备/模型。
+
+### 1.0.0 无障碍自动化审计（axe-core WCAG 2.2 A/AA）（2026-12-31，版本仍固定 `1.0.0`）
+
+### Added
+
+- **审计脚本与报告**（`scripts/check-a11y.ts`、`docs/a11y-audit.md`）：`pnpm check:a11y` 用 axe-core 4.14.1（MPL-2.0，仅 devDependency）+ 无头 Chromium 对 PWA 构建与离线包在 1280×900（浅色+深色）与 390×844 视口按 WCAG 2.2 A/AA 扫描 66 次（教程、空闲、三张示例图四页签、设置、最近记录、读屏接管、冲突核验、错误态）；支持 `--all` / `--offline` / `--no-write`；CI 已纳入 `check:a11y --all --no-write`。
+- **修复首次基线问题**（`apps/web/src/styles.css`、`apps/web/src/ui/VerifyPanel.tsx`）：窄屏滚动区键盘不可达（`scrollable-region-focusable`）、证据芯片容器 `aria-label` 无效（`aria-prohibited-attr`）、深色徽章 2 处对比度不足（`color-contrast`）、窄屏表头背景不可判定（`color-contrast` incomplete）。
+
+### Verified
+
+- 66 次扫描通过规则/实例 926 / 8705（每种构建），**0 违规（critical/serious/moderate/minor 全 0）/ 0 待复核**；`docs/a11y-audit.md` 由脚本生成。
+- 口径声明：**自动化审计 ≠ VoiceOver / TalkBack 人工走查**；`docs/a11y-walkthrough.md` 人工清单仍待填。
+
+### Known limitations
+
+- 不覆盖真实读屏软件的朗读顺序/语速/手势/焦点陷阱与系统级交互；不验证 TTS 实际发声与语音听写权限流程；390×844 为 Chromium 视口仿真，非真机；axe 多系列状态未单扫。
+
 ### 1.0.0 几何/融合第十七轮：图例色点原型拆多色折线与彩色水平直线放宽（2026-12-30，版本仍固定 `1.0.0`）
 
 ### Added
