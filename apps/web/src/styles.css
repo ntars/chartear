@@ -411,7 +411,17 @@ body {
 
 .qa-form {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
+}
+
+.voice-btn[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+}
+
+.voice-status {
+  min-height: 1.4em;
 }
 
 .text-input {

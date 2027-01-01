@@ -546,6 +546,195 @@ try {
   );
   console.log("  ✓ 核验面板「在图上定位」切到探索并钉住第 2 条线的对应点");
 
+  // 语音提问（mock SpeechRecognition）：验证隐私说明、点击才启动、中文配置、结果自动提交、错误提示与重试
+  const voice = await browser.newContext({
+    viewport: { width: 1024, height: 800 },
+    locale: "zh-CN",
+  });
+  try {
+    await voice.addInitScript(`
+      (() => {
+        window.__voiceMock = { created: 0, starts: 0, lang: "", interim: null, continuous: null, nextError: null };
+        class MockSpeechRecognition {
+          constructor() {
+            window.__voiceMock.created += 1;
+            this.lang = "";
+            this.interimResults = true;
+            this.continuous = true;
+            this.onresult = null;
+            this.onerror = null;
+            this.onend = null;
+          }
+          start() {
+            window.__voiceMock.starts += 1;
+            window.__voiceMock.lang = this.lang;
+            window.__voiceMock.interim = this.interimResults;
+            window.__voiceMock.continuous = this.continuous;
+            const mock = window.__voiceMock;
+            if (mock.nextError) {
+              const code = mock.nextError;
+              mock.nextError = null;
+              setTimeout(() => {
+                if (this.onerror) this.onerror({ error: code });
+                if (this.onend) this.onend();
+              }, 30);
+            } else {
+              setTimeout(() => {
+                if (this.onresult) {
+                  this.onresult({
+                    results: [{ 0: { transcript: "最高是哪年" }, isFinal: true }],
+                    resultIndex: 0,
+                  });
+                }
+                if (this.onend) this.onend();
+              }, 30);
+            }
+          }
+          stop() {}
+          abort() {}
+        }
+        window.SpeechRecognition = MockSpeechRecognition;
+      })();
+    `);
+    const vpage = await voice.newPage();
+    const vErrors: string[] = [];
+    vpage.on("pageerror", (error) => vErrors.push(error.message));
+    await vpage.route("**/*", (route) => {
+      const url = route.request().url();
+      if (url.startsWith(origin) || url.startsWith("data:") || url.startsWith("blob:")) {
+        return route.continue();
+      }
+      return route.abort();
+    });
+    await vpage.goto(baseUrl, { waitUntil: "domcontentloaded" });
+    await vpage.waitForSelector("#app-title", { timeout: 15_000 });
+    const vtutorial = vpage.locator("#tutorial");
+    if (await vtutorial.isVisible().catch(() => false)) {
+      await vpage.getByRole("button", { name: "知道了" }).click();
+    }
+    await vpage.getByRole("button", { name: "示例柱状图", exact: true }).click();
+    await vpage.waitForFunction(
+      () => {
+        const el = document.querySelector("#overview-panel .summary");
+        return Boolean(el && (el.textContent ?? "").includes("柱状图"));
+      },
+      undefined,
+      { timeout: 30_000 },
+    );
+    await vpage.getByRole("tab", { name: "提问" }).click();
+    await vpage.waitForSelector("#ask-panel", { state: "visible", timeout: 10_000 });
+    const privacyNote = (await vpage.textContent("#ask-panel #voice-privacy-note")) ?? "";
+    if (
+      !privacyNote.includes("厂商识别服务") ||
+      !privacyNote.includes("不点语音按钮就不会使用麦克风")
+    ) {
+      throw new Error(`语音隐私说明缺失：${privacyNote}`);
+    }
+    const createdBeforeClick = await vpage.evaluate(
+      () => (window as unknown as { __voiceMock: { created: number } }).__voiceMock.created,
+    );
+    if (createdBeforeClick !== 0) {
+      throw new Error(`未点击语音按钮就创建了识别器：${createdBeforeClick}`);
+    }
+    const voiceBtn = vpage.locator("#ask-panel .voice-btn");
+    await voiceBtn.click();
+    await vpage.waitForFunction(
+      () => {
+        const btn = document.querySelector("#ask-panel .voice-btn");
+        const status = document.querySelector("#ask-panel .voice-status");
+        return (
+          btn?.getAttribute("aria-pressed") === "true" &&
+          (status?.textContent ?? "").includes("正在聆听")
+        );
+      },
+      undefined,
+      { timeout: 5000 },
+    );
+    await vpage.waitForFunction(
+      () => {
+        const input = document.querySelector("#ask-panel .text-input") as HTMLInputElement | null;
+        const answer = document.querySelector("#ask-panel p.answer");
+        return (
+          input?.value === "最高是哪年" &&
+          Boolean(answer && (answer.textContent ?? "").trim().length > 0)
+        );
+      },
+      undefined,
+      { timeout: 10_000 },
+    );
+    await vpage.waitForFunction(
+      () =>
+        document.querySelector("#ask-panel .voice-btn")?.getAttribute("aria-pressed") === "false",
+      undefined,
+      { timeout: 5000 },
+    );
+    const voiceMock = await vpage.evaluate(() => {
+      const mock = (
+        window as unknown as {
+          __voiceMock: {
+            created: number;
+            starts: number;
+            lang: string;
+            interim: boolean;
+            continuous: boolean;
+          };
+        }
+      ).__voiceMock;
+      return {
+        created: mock.created,
+        starts: mock.starts,
+        lang: mock.lang,
+        interim: mock.interim,
+        continuous: mock.continuous,
+      };
+    });
+    if (
+      voiceMock.created !== 1 ||
+      voiceMock.starts !== 1 ||
+      voiceMock.lang !== "zh-CN" ||
+      voiceMock.interim !== false ||
+      voiceMock.continuous !== false
+    ) {
+      throw new Error(`语音识别配置异常：${JSON.stringify(voiceMock)}`);
+    }
+    await vpage.evaluate(() => {
+      (window as unknown as { __voiceMock: { nextError: string | null } }).__voiceMock.nextError =
+        "not-allowed";
+    });
+    await voiceBtn.click();
+    await vpage.waitForFunction(
+      () => {
+        const status = document.querySelector("#ask-panel .voice-status");
+        const btn = document.querySelector("#ask-panel .voice-btn");
+        return (
+          (status?.textContent ?? "").includes("麦克风权限") &&
+          btn?.getAttribute("aria-pressed") === "false"
+        );
+      },
+      undefined,
+      { timeout: 5000 },
+    );
+    await voiceBtn.click();
+    await vpage.waitForFunction(
+      () =>
+        document.querySelector("#ask-panel .voice-btn")?.getAttribute("aria-pressed") === "true",
+      undefined,
+      { timeout: 5000 },
+    );
+    await vpage.waitForFunction(
+      () =>
+        document.querySelector("#ask-panel .voice-btn")?.getAttribute("aria-pressed") === "false",
+      undefined,
+      { timeout: 10_000 },
+    );
+    if (vErrors.length > 0) throw new Error(`语音提问页面异常：${vErrors.join(" | ")}`);
+    console.log(
+      "  ✓ 语音提问（mock SpeechRecognition）：隐私说明、点击才启动、中文配置、结果自动提交、权限错误提示与重试",
+    );
+  } finally {
+    await voice.close().catch(() => undefined);
+  }
+
   // 窄屏视口仿真（390×844，非真机）：示例图能识别、无横向溢出、主按钮高度 ≥ 44px
   const mobile = await browser.newContext({
     viewport: { width: 390, height: 844 },
