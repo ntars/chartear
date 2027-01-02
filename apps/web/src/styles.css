@@ -227,6 +227,11 @@ body {
   gap: 8px;
 }
 
+/* 为概览末尾的 HTML 导出按钮留出键盘焦点环的滚动空间。 */
+#overview-panel > .toolbar:last-child > .action:last-child {
+  scroll-margin-block: 8px;
+}
+
 .transcript {
   margin: 0;
   padding: 12px;
@@ -413,6 +418,11 @@ body {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.qa-form .text-input {
+  flex-basis: 14rem;
+  min-width: 0;
 }
 
 .voice-btn[aria-pressed="true"] {

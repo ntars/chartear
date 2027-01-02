@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { CHART_IR_VERSION } from "@chartear/ir";
 import {
   VLM_DEFAULT_REMOTE_HOST,
@@ -22,6 +22,8 @@ import { loadSettings, normalizeSettings, saveSettings, type Settings } from "./
 import type { SeriesPointTarget } from "./explore/series";
 import type { ChartState, ReadingMode } from "./types";
 import { loadBitmapFromDataUrl, loadSampleImage, makeThumbnail, pickChartImage } from "./ui/upload";
+import { createWaitIntent, type WaitIntent } from "./ui/resultFocus";
+import { createRetryGate, decodeReadSource, runHistoryDecode } from "./ui/readRound";
 import { ExplorePanel } from "./ui/ExplorePanel";
 import { AskPanel } from "./ui/AskPanel";
 import { VerifyPanel } from "./ui/VerifyPanel";
@@ -98,8 +100,13 @@ export function App() {
   const [vlmReason, setVlmReason] = useState("");
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const pickerOpenerRef = useRef<HTMLButtonElement | null>(null);
+  const overviewTitleRef = useRef<HTMLHeadingElement>(null);
   const abortRef = useRef<AbortController | null>(null);
-  const lastBitmapRef = useRef<ImageBitmap | null>(null);
+  /** 可重试来源门：只有本轮成功解码、分析失败的原图才可重试（见 ui/readRound.ts）。 */
+  const retryGateRef = useRef(createRetryGate());
+  /** 本轮的等待意图：仅手选/重试创建；读图成功后按它决定是否移焦（见 ui/resultFocus.ts）。 */
+  const waitIntentRef = useRef<WaitIntent | null>(null);
   const runIdRef = useRef(0);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -239,24 +246,34 @@ export function App() {
     };
   }, [vlmStatus, settings.basicOnly, chart]);
 
+  const cancelWaitIntent = useCallback(() => {
+    waitIntentRef.current?.cancel();
+    waitIntentRef.current = null;
+  }, []);
+
   useEffect(
     () => () => {
       abortRef.current?.abort();
       vlmAbortRef.current?.abort();
+      cancelWaitIntent();
       audio.stop();
       if (typeof speechSynthesis !== "undefined") speechSynthesis.cancel();
     },
-    [audio],
+    [audio, cancelWaitIntent],
   );
 
   const runPipeline = useCallback(
-    async (bitmap: ImageBitmap) => {
+    async (source: ImageBitmap | (() => Promise<ImageBitmap>), opener?: HTMLButtonElement) => {
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
       const runId = runIdRef.current + 1;
       runIdRef.current = runId;
-      lastBitmapRef.current = bitmap;
+      // 新一轮开始：上一轮可重试的原图与等待意图立即失效，只允许本轮成功解码的原图被重试。
+      retryGateRef.current.invalidate();
+      cancelWaitIntent();
+      // 仅用户发起的读取（手选、重试）创建等待意图；示例、历史、后台更新不创建，不夺焦。
+      waitIntentRef.current = opener ? createWaitIntent({ runId, opener }) : null;
 
       stopSpeaking();
       setStatus("loading");
@@ -269,6 +286,29 @@ export function App() {
       setMode("overview");
       setTranscript("正在看这张图…");
       speak("正在看这张图");
+
+      // 解码放在本轮之内：后一次选图会让本轮立即失效（runId 判断），迟到的解码结果直接丢弃。
+      let bitmap: ImageBitmap;
+      if (typeof source === "function") {
+        const decoded = await decodeReadSource(
+          source,
+          () => runIdRef.current === runId && !controller.signal.aborted,
+        );
+        if (!decoded.ok) {
+          if (decoded.stale) return;
+          // 解码失败：本轮作废等待意图；不留下可重试的原图（retryGate 此前已失效）。
+          cancelWaitIntent();
+          const message = decoded.message;
+          setError(message);
+          setStatus("error");
+          speak(message);
+          return;
+        }
+        bitmap = decoded.bitmap;
+      } else {
+        if (runIdRef.current !== runId || controller.signal.aborted) return;
+        bitmap = source;
+      }
       try {
         const result = await analyzeChart(bitmap, {
           assetBase: `${import.meta.env.BASE_URL}ocr`,
@@ -305,26 +345,45 @@ export function App() {
         if (err instanceof ChartReadError && err.code === "aborted") return;
         if (err instanceof Error && err.name === "AbortError") return;
         const message = err instanceof Error ? err.message : String(err);
+        // 只有本轮成功解码、分析失败的原图可以重试；解码失败的图不会被留作重试对象。
+        retryGateRef.current.retain(bitmap);
+        cancelWaitIntent();
         setError(message);
         setStatus("error");
         speak(message);
         notifyEmbed({ type: "chartear:error", message });
       }
     },
-    [refreshRecent, speak, stopSpeaking],
+    [cancelWaitIntent, refreshRecent, speak, stopSpeaking],
   );
+
+  // 读图成功后，仅当存在本轮等待意图且用户确实仍在等待时，把焦点送到概览标题并消费一次。
+  // 依赖只看 status：后台增强回写 chart（chart 变化但 status 不变）不会再次触发；意图消费后即失效。
+  // 用户主动离开/切页/取消/失败/新一轮都会让意图失效（见 runPipeline、cancelAnalysis 与 ui/resultFocus.ts）。
+  useLayoutEffect(() => {
+    if (status !== "ready") return;
+    const intent = waitIntentRef.current;
+    waitIntentRef.current = null;
+    if (!intent) return;
+    if (intent.runId !== runIdRef.current) {
+      intent.cancel();
+      return;
+    }
+    intent.consume(overviewTitleRef.current);
+  }, [status]);
 
   const cancelAnalysis = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
     runIdRef.current += 1;
+    cancelWaitIntent();
     stopSpeaking();
     setStatus("idle");
     setProgress("");
     setError(null);
     setTranscript("已取消");
     setLiveText("已取消");
-  }, [stopSpeaking]);
+  }, [cancelWaitIntent, stopSpeaking]);
 
   const dismissTutorial = useCallback(() => {
     markTutorialDone();
@@ -332,15 +391,8 @@ export function App() {
   }, []);
 
   const onPickSample = useCallback(
-    async (kind: "bar" | "line" | "pie") => {
-      try {
-        const bitmap = await loadSampleImage(`${import.meta.env.BASE_URL}samples/${kind}.svg`);
-        await runPipeline(bitmap);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-        setStatus("error");
-      }
-    },
+    (kind: "bar" | "line" | "pie") =>
+      runPipeline(() => loadSampleImage(`${import.meta.env.BASE_URL}samples/${kind}.svg`)),
     [runPipeline],
   );
 
@@ -349,27 +401,31 @@ export function App() {
     void onPickSample("bar");
   }, [dismissTutorial, onPickSample]);
 
+  const openPicker = useCallback((ev: MouseEvent) => {
+    pickerOpenerRef.current = ev.currentTarget as HTMLButtonElement;
+    fileInputRef.current?.click();
+  }, []);
+
   const onFileChange = useCallback(
-    async (ev: Event) => {
+    (ev: Event) => {
       const input = ev.currentTarget as HTMLInputElement;
       const file = input.files?.[0];
+      // 手选是用户发起的等待：把上传按钮作为发起控件，成功后按等待意图决定是否移焦。
+      const opener = pickerOpenerRef.current;
+      pickerOpenerRef.current = null;
       input.value = "";
-      if (!file) return;
-      try {
-        const bitmap = await pickChartImage(file);
-        await runPipeline(bitmap);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-        setStatus("error");
-      }
+      if (file) void runPipeline(() => pickChartImage(file), opener ?? undefined);
     },
     [runPipeline],
   );
 
-  const onRetry = useCallback(() => {
-    const bitmap = lastBitmapRef.current;
-    if (bitmap) void runPipeline(bitmap);
-  }, [runPipeline]);
+  const onRetry = useCallback(
+    (ev: MouseEvent) => {
+      const bitmap = retryGateRef.current.source();
+      if (bitmap) void runPipeline(bitmap, ev.currentTarget as HTMLButtonElement);
+    },
+    [runPipeline],
+  );
 
   const switchMode = useCallback(
     (next: ReadingMode) => {
@@ -417,19 +473,29 @@ export function App() {
   const openRecent = useCallback(
     async (record: RecentRecord) => {
       abortRef.current?.abort();
-      runIdRef.current += 1;
+      const runId = runIdRef.current + 1;
+      runIdRef.current = runId;
+      // 历史入口：解码前即作废本轮等待意图，历史不夺焦；同时作废旧轮可重试来源。
+      cancelWaitIntent();
       stopSpeaking();
       setError(null);
-      const bitmap = await loadBitmapFromDataUrl(record.thumbnail);
-      if (!bitmap) {
-        setError("这条历史记录的缩略图读不出来，请重新上传原图。");
-        setStatus("error");
+      const outcome = await runHistoryDecode(
+        {
+          invalidate: () => retryGateRef.current.invalidate(),
+          isCurrent: () => runIdRef.current === runId,
+        },
+        () => loadBitmapFromDataUrl(record.thumbnail),
+      );
+      if (!outcome.ok) {
+        if (outcome.reason === "failed") {
+          setError("这条历史记录的缩略图读不出来，请重新上传原图。");
+          setStatus("error");
+        }
         return;
       }
-      lastBitmapRef.current = bitmap;
       setChart({
         ir: record.ir,
-        bitmap,
+        bitmap: outcome.bitmap,
         timings: { geoMs: 0, ocrMs: 0, fuseMs: 0, totalMs: 0 },
         fromHistory: true,
       });
@@ -440,7 +506,7 @@ export function App() {
       setHover(null);
       speak(overview(record.ir));
     },
-    [speak, stopSpeaking],
+    [cancelWaitIntent, speak, stopSpeaking],
   );
 
   const handleExportJson = useCallback(() => {
@@ -550,7 +616,7 @@ export function App() {
             type="button"
             class="action primary"
             disabled={status === "loading"}
-            onClick={() => fileInputRef.current?.click()}
+            onClick={openPicker}
           >
             拍照 / 上传图表
           </button>
@@ -575,7 +641,7 @@ export function App() {
           accept="image/*"
           capture="environment"
           aria-label="选择图表图片"
-          onChange={(ev) => void onFileChange(ev)}
+          onChange={onFileChange}
         />
         <p class="note">
           支持柱状图、折线图、饼图：几何 + 文字识别 + 融合核验 + 语音播报 + 触摸/键盘探索 +
@@ -596,16 +662,12 @@ export function App() {
         <div class="error-box" role="alert">
           <p class="error-message">{error}</p>
           <div class="toolbar">
-            {lastBitmapRef.current && (
+            {retryGateRef.current.source() && (
               <button type="button" class="action small" onClick={onRetry}>
                 重试
               </button>
             )}
-            <button
-              type="button"
-              class="action small"
-              onClick={() => fileInputRef.current?.click()}
-            >
+            <button type="button" class="action small" onClick={openPicker}>
               换一张
             </button>
             <button type="button" class="action small" onClick={() => void onPickSample("bar")}>
@@ -643,7 +705,9 @@ export function App() {
               role="tabpanel"
               aria-labelledby="mode-overview"
             >
-              <h2 id="overview-title">图表概览</h2>
+              <h2 id="overview-title" ref={overviewTitleRef} tabIndex={-1}>
+                图表概览
+              </h2>
               <p class="summary">{overview(chart.ir)}</p>
               <p class="meta-line">
                 {chart.ir.title?.text ? `标题：${chart.ir.title.text} · ` : ""}
