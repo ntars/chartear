@@ -22,6 +22,7 @@ import { loadSettings, normalizeSettings, saveSettings, type Settings } from "./
 import type { SeriesPointTarget } from "./explore/series";
 import type { ChartState, ReadingMode } from "./types";
 import { loadBitmapFromDataUrl, loadSampleImage, makeThumbnail, pickChartImage } from "./ui/upload";
+import { createRetryGate, decodeReadSource, runHistoryDecode } from "./ui/readRound";
 import { ExplorePanel } from "./ui/ExplorePanel";
 import { AskPanel } from "./ui/AskPanel";
 import { VerifyPanel } from "./ui/VerifyPanel";
@@ -99,7 +100,8 @@ export function App() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
-  const lastBitmapRef = useRef<ImageBitmap | null>(null);
+  /** 可重试来源门：只有本轮成功解码、分析失败的原图才可重试（见 ui/readRound.ts）。 */
+  const retryGateRef = useRef(createRetryGate());
   const runIdRef = useRef(0);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -250,13 +252,14 @@ export function App() {
   );
 
   const runPipeline = useCallback(
-    async (bitmap: ImageBitmap) => {
+    async (source: ImageBitmap | (() => Promise<ImageBitmap>)) => {
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
       const runId = runIdRef.current + 1;
       runIdRef.current = runId;
-      lastBitmapRef.current = bitmap;
+      // 新一轮开始：上一轮可重试的原图立即失效，只允许本轮成功解码的原图被重试。
+      retryGateRef.current.invalidate();
 
       stopSpeaking();
       setStatus("loading");
@@ -269,6 +272,28 @@ export function App() {
       setMode("overview");
       setTranscript("正在看这张图…");
       speak("正在看这张图");
+
+      // 解码放在本轮之内：后一次选图会让本轮立即失效（runId 判断），迟到的解码结果直接丢弃。
+      let bitmap: ImageBitmap;
+      if (typeof source === "function") {
+        const decoded = await decodeReadSource(
+          source,
+          () => runIdRef.current === runId && !controller.signal.aborted,
+        );
+        if (!decoded.ok) {
+          if (decoded.stale) return;
+          // 解码失败：不留下可重试的原图（retryGate 此前已失效）。
+          const message = decoded.message;
+          setError(message);
+          setStatus("error");
+          speak(message);
+          return;
+        }
+        bitmap = decoded.bitmap;
+      } else {
+        if (runIdRef.current !== runId || controller.signal.aborted) return;
+        bitmap = source;
+      }
       try {
         const result = await analyzeChart(bitmap, {
           assetBase: `${import.meta.env.BASE_URL}ocr`,
@@ -305,6 +330,8 @@ export function App() {
         if (err instanceof ChartReadError && err.code === "aborted") return;
         if (err instanceof Error && err.name === "AbortError") return;
         const message = err instanceof Error ? err.message : String(err);
+        // 只有本轮成功解码、分析失败的原图可以重试；解码失败的图不会被留作重试对象。
+        retryGateRef.current.retain(bitmap);
         setError(message);
         setStatus("error");
         speak(message);
@@ -332,15 +359,8 @@ export function App() {
   }, []);
 
   const onPickSample = useCallback(
-    async (kind: "bar" | "line" | "pie") => {
-      try {
-        const bitmap = await loadSampleImage(`${import.meta.env.BASE_URL}samples/${kind}.svg`);
-        await runPipeline(bitmap);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-        setStatus("error");
-      }
-    },
+    (kind: "bar" | "line" | "pie") =>
+      runPipeline(() => loadSampleImage(`${import.meta.env.BASE_URL}samples/${kind}.svg`)),
     [runPipeline],
   );
 
@@ -350,24 +370,17 @@ export function App() {
   }, [dismissTutorial, onPickSample]);
 
   const onFileChange = useCallback(
-    async (ev: Event) => {
+    (ev: Event) => {
       const input = ev.currentTarget as HTMLInputElement;
       const file = input.files?.[0];
       input.value = "";
-      if (!file) return;
-      try {
-        const bitmap = await pickChartImage(file);
-        await runPipeline(bitmap);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-        setStatus("error");
-      }
+      if (file) void runPipeline(() => pickChartImage(file));
     },
     [runPipeline],
   );
 
   const onRetry = useCallback(() => {
-    const bitmap = lastBitmapRef.current;
+    const bitmap = retryGateRef.current.source();
     if (bitmap) void runPipeline(bitmap);
   }, [runPipeline]);
 
@@ -417,19 +430,28 @@ export function App() {
   const openRecent = useCallback(
     async (record: RecentRecord) => {
       abortRef.current?.abort();
-      runIdRef.current += 1;
+      const runId = runIdRef.current + 1;
+      runIdRef.current = runId;
+      // 历史入口：解码前即作废旧轮可重试来源。
       stopSpeaking();
       setError(null);
-      const bitmap = await loadBitmapFromDataUrl(record.thumbnail);
-      if (!bitmap) {
-        setError("这条历史记录的缩略图读不出来，请重新上传原图。");
-        setStatus("error");
+      const outcome = await runHistoryDecode(
+        {
+          invalidate: () => retryGateRef.current.invalidate(),
+          isCurrent: () => runIdRef.current === runId,
+        },
+        () => loadBitmapFromDataUrl(record.thumbnail),
+      );
+      if (!outcome.ok) {
+        if (outcome.reason === "failed") {
+          setError("这条历史记录的缩略图读不出来，请重新上传原图。");
+          setStatus("error");
+        }
         return;
       }
-      lastBitmapRef.current = bitmap;
       setChart({
         ir: record.ir,
-        bitmap,
+        bitmap: outcome.bitmap,
         timings: { geoMs: 0, ocrMs: 0, fuseMs: 0, totalMs: 0 },
         fromHistory: true,
       });
@@ -575,7 +597,7 @@ export function App() {
           accept="image/*"
           capture="environment"
           aria-label="选择图表图片"
-          onChange={(ev) => void onFileChange(ev)}
+          onChange={onFileChange}
         />
         <p class="note">
           支持柱状图、折线图、饼图：几何 + 文字识别 + 融合核验 + 语音播报 + 触摸/键盘探索 +
@@ -596,7 +618,7 @@ export function App() {
         <div class="error-box" role="alert">
           <p class="error-message">{error}</p>
           <div class="toolbar">
-            {lastBitmapRef.current && (
+            {retryGateRef.current.source() && (
               <button type="button" class="action small" onClick={onRetry}>
                 重试
               </button>
